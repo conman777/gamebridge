@@ -1,0 +1,1057 @@
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+index b0b2392..466e679 100644
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -1189,8 +1189,12 @@ static BOOL import_dll( WINE_MODREF *wm, const IMAGE_IMPORT_DESCRIPTOR *descr, L
+     while (import_list[protect_size].u1.Ordinal) protect_size++;
+     protect_base = thunk_list;
+     protect_size *= sizeof(*thunk_list);
+-    NtProtectVirtualMemory( NtCurrentProcess(), &protect_base,
+-                            &protect_size, PAGE_READWRITE, &protect_old );
++    if (NtProtectVirtualMemory( NtCurrentProcess(), &protect_base,
++                               &protect_size, PAGE_READWRITE, &protect_old ))
++    {
++        ERR( "cannot make import address table writable for %s\n", debugstr_a(name) );
++        return FALSE;
++    }
+ 
+     imp_mod = wmImp->ldr.DllBase;
+     exports = RtlImageDirectoryEntryToData( imp_mod, TRUE, IMAGE_DIRECTORY_ENTRY_EXPORT, &exp_size );
+diff --git a/dlls/ntdll/ntdll.spec b/dlls/ntdll/ntdll.spec
+index 2c66313..6e5ff2a 100644
+--- a/dlls/ntdll/ntdll.spec
++++ b/dlls/ntdll/ntdll.spec
+@@ -213,7 +213,7 @@
+ @ stdcall -syscall NtCreateTransaction(ptr long ptr ptr long long long long ptr ptr)
+ @ stdcall -syscall NtCreateUserProcess(ptr ptr long long ptr ptr long long ptr ptr ptr)
+ # @ stub NtCreateWaitablePort
+-@ stdcall -arch=i386 NtCurrentTeb()
++@ stdcall -arch=i386,arm64,arm64ec NtCurrentTeb()
+ @ stdcall -syscall NtDebugActiveProcess(long long)
+ @ stdcall -syscall NtDebugContinue(long ptr long)
+ @ stdcall -syscall=0x0034 NtDelayExecution(long ptr)
+@@ -1771,6 +1771,7 @@
+ @ extern -private __wine_unix_call_dispatcher
+ @ extern -private -arch=arm64ec __wine_unix_call_dispatcher_arm64ec
+ @ extern -private __wine_unixlib_handle
++@ extern -private -arch=arm64,arm64ec __wine_get_current_teb
+ 
+ # Debugging
+ @ stdcall -norelay __wine_dbg_write(ptr long)
+diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
+index 24d3b6d..9d96ea2 100644
+--- a/dlls/ntdll/signal_arm64ec.c
++++ b/dlls/ntdll/signal_arm64ec.c
+@@ -61,6 +61,11 @@ static BOOLEAN emulated_processor_features[PROCESSOR_FEATURE_MAX];
+ static BYTE KiUserExceptionDispatcher_orig[16]; /* to detect patching */
+ extern void KiUserExceptionDispatcher_thunk(void) asm("EXP+#KiUserExceptionDispatcher");
+ 
++/* Process-wide data is stable across threads; unlike the TEB it may be cached.
++ * Naked call guards must not call into the host or overwrite Darwin's x18. */
++static PEB *gamebridge_arm64ec_peb __attribute__((used));
++static const UINT64 *gamebridge_ec_code_bitmap __attribute__((used));
++
+ static inline CHPE_V2_CPU_AREA_INFO *get_arm64ec_cpu_area(void)
+ {
+     return NtCurrentTeb()->ChpeV2CpuAreaInfo;
+@@ -231,6 +236,8 @@ NTSTATUS arm64ec_process_init( HMODULE module )
+     }
+     if (!status && pThreadInit) status = pThreadInit();
+     leave_syscall_callback();
++    gamebridge_ec_code_bitmap = (const UINT64 *)gamebridge_arm64ec_peb->EcCodeBitMap;
++    if (!gamebridge_ec_code_bitmap) return STATUS_INVALID_ADDRESS;
+     __os_arm64x_check_call = arm64x_check_call;
+     __os_arm64x_check_icall = arm64x_check_call;
+     __os_arm64x_check_icall_cfg = arm64x_check_call;
+@@ -1372,7 +1379,8 @@ __ASM_GLOBAL_FUNC( "#KiUserCallbackDispatcher",
+                    ".seh_handler user_callback_handler, @except\n\t"
+                    "ldr x0, [sp]\n\t"             /* args */
+                    "ldp w1, w2, [sp, #0x08]\n\t"  /* len, id */
+-                   "ldr x3, [x18, 0x60]\n\t"      /* peb */
++                   "adrp x3, gamebridge_arm64ec_peb\n\t"
++                   "ldr x3, [x3, #:lo12:gamebridge_arm64ec_peb]\n\t"
+                    "ldr x3, [x3, 0x58]\n\t"       /* peb->KernelCallbackTable */
+                    "ldr x15, [x3, x2, lsl #3]\n\t"
+                    "blr x15\n\t"
+@@ -1898,9 +1906,9 @@ static void __attribute__((naked)) arm64x_check_call(void)
+     asm( ".seh_proc \"#arm64x_check_call\"\n\t"
+          ".seh_endprologue\n\t"
+          /* check for EC code */
+-         "ldr x16, [x18, #0x60]\n\t"        /* peb */
++         "adrp x16, gamebridge_ec_code_bitmap\n\t"
++         "ldr x16, [x16, #:lo12:gamebridge_ec_code_bitmap]\n\t"
+          "lsr x17, x11, #18\n\t"            /* dest / page_size / 64 */
+-         "ldr x16, [x16, #0x368]\n\t"       /* peb->EcCodeBitMap */
+          "lsr x9, x11, #12\n\t"             /* dest / page_size */
+          "ldr x16, [x16, x17, lsl #3]\n\t"
+          "lsr x16, x16, x9\n\t"
+@@ -2058,7 +2066,8 @@ void __attribute((naked)) RtlRaiseException( EXCEPTION_RECORD *rec )
+          "add x1, sp, #0x20\n\t"       /* context pointer */
+          "ldr x2, [x1, #0xf8]\n\t"     /* ctx->Rip */
+          "str x2, [x0, #0x10]\n\t"     /* rec->ExceptionAddress */
+-         "ldr x3, [x18, #0x60]\n\t"    /* peb */
++         "adrp x3, gamebridge_arm64ec_peb\n\t"
++         "ldr x3, [x3, #:lo12:gamebridge_arm64ec_peb]\n\t"
+          "ldrb w2, [x3, #2]\n\t"       /* peb->BeingDebugged */
+          "cbnz w2, 1f\n\t"
+          "bl \"#dispatch_exception\"\n"
+@@ -2122,6 +2131,7 @@ void WINAPI LdrInitializeThunk( CONTEXT *arm_context, ULONG_PTR unk2, ULONG_PTR
+ 
+     if (!__os_arm64x_check_call)
+     {
++        gamebridge_arm64ec_peb = NtCurrentTeb()->Peb;
+         __os_arm64x_check_call = arm64x_check_call_early;
+         __os_arm64x_check_icall = arm64x_check_icall_early;
+         __os_arm64x_check_icall_cfg = arm64x_check_icall_early;
+@@ -2162,7 +2172,8 @@ void __attribute__((naked)) DbgUiRemoteBreakin( void *arg )
+          ".seh_save_fplr_x 16\n\t"
+          ".seh_endprologue\n\t"
+          ".seh_handler DbgUiRemoteBreakin_handler, @except\n\t"
+-         "ldr x0, [x18, #0x60]\n\t"  /* NtCurrentTeb()->Peb */
++         "adrp x0, gamebridge_arm64ec_peb\n\t"
++         "ldr x0, [x0, #:lo12:gamebridge_arm64ec_peb]\n\t"
+          "ldrb w0, [x0, 0x02]\n\t"   /* peb->BeingDebugged */
+          "cbz w0, 1f\n\t"
+          "bl \"#DbgBreakPoint\"\n"
+diff --git a/dlls/ntdll/thread.c b/dlls/ntdll/thread.c
+index 1c25c8f..eb445f8 100644
+--- a/dlls/ntdll/thread.c
++++ b/dlls/ntdll/thread.c
+@@ -37,6 +37,36 @@ WINE_DECLARE_DEBUG_CHANNEL(timestamp);
+ 
+ struct _KUSER_SHARED_DATA *user_shared_data = (void *)0x7ffe0000;
+ 
++#if (defined(__aarch64__) || defined(__arm64ec__)) && defined(__WINE_PE_BUILD)
++/* Filled by the Unix loader before the first PE entry.  The callback is native
++ * host code, not an ARM64EC/x64 function pointer: do not apply the EC call guard. */
++struct _TEB * (WINAPI *__wine_get_current_teb)(void) = NULL;
++
++#ifdef __arm64ec__
++TEB * WINAPI __attribute__((naked)) NtCurrentTeb(void)
++{
++    asm( ".seh_proc \"#NtCurrentTeb\"\n\t"
++         ".seh_endprologue\n\t"
++         "adrp x16, __wine_get_current_teb\n\t"
++         "ldr x16, [x16, #:lo12:__wine_get_current_teb]\n\t"
++         "cbz x16, 1f\n\t"
++         "br x16\n"
++         "1:\tmov x0, x18\n\t"
++         "ret\n\t"
++         ".seh_endproc" );
++}
++#else
++TEB * WINAPI NtCurrentTeb(void)
++{
++    TEB *teb;
++
++    if (__wine_get_current_teb) return __wine_get_current_teb();
++    __asm__("mov %0, x18" : "=r" (teb));
++    return teb;
++}
++#endif
++#endif
++
+ struct debug_info
+ {
+     unsigned int str_pos;       /* current position in strings buffer */
+diff --git a/dlls/ntdll/unix/loader.c b/dlls/ntdll/unix/loader.c
+index ebfb6af..75a256e 100644
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -1554,6 +1554,9 @@ static void load_ntdll_functions( HMODULE module )
+     void **p__wine_unix_call_dispatcher;
+     void **p__wine_unix_call_dispatcher_arm64ec = NULL;
+     unixlib_handle_t *p__wine_unixlib_handle;
++#if defined(__APPLE__) && defined(__aarch64__)
++    TEB * (WINAPI **p__wine_get_current_teb)(void) = NULL;
++#endif
+     const IMAGE_EXPORT_DIRECTORY *exports;
+ 
+     exports = get_module_data_dir( module, IMAGE_DIRECTORY_ENTRY_EXPORT, NULL );
+@@ -1575,6 +1578,9 @@ static void load_ntdll_functions( HMODULE module )
+     GET_FUNC( __wine_syscall_dispatcher );
+     GET_FUNC( __wine_unix_call_dispatcher );
+     GET_FUNC( __wine_unixlib_handle );
++#if defined(__APPLE__) && defined(__aarch64__)
++    if (gamebridge_portable_mode) GET_FUNC( __wine_get_current_teb );
++#endif
+     if (is_arm64ec())
+     {
+         GET_FUNC( __wine_unix_call_dispatcher_arm64ec );
+@@ -1582,6 +1588,13 @@ static void load_ntdll_functions( HMODULE module )
+     }
+     *p__wine_syscall_dispatcher = __wine_syscall_dispatcher;
+     *p__wine_unixlib_handle = (UINT_PTR)unix_call_funcs;
++#if defined(__APPLE__) && defined(__aarch64__)
++    if (gamebridge_portable_mode)
++    {
++        if (!p__wine_get_current_teb) fatal_error( "portable ARM64/ARM64EC TEB bridge is missing\n" );
++        *p__wine_get_current_teb = gamebridge_get_teb;
++    }
++#endif
+     if (p__wine_unix_call_dispatcher_arm64ec)
+     {
+         /* redirect __wine_unix_call_dispatcher to __wine_unix_call_dispatcher_arm64ec */
+@@ -1855,6 +1868,10 @@ static void start_main_thread(void)
+ 
+     server_init_process( data );
+     virtual_map_user_shared_data();
++#if defined(__APPLE__) && defined(__aarch64__)
++    if (gamebridge_portable_mode && getenv( "WINE_GAMEBRIDGE_PROBE" ) &&
++        !strcmp( getenv( "WINE_GAMEBRIDGE_PROBE" ), "usd" )) gamebridge_probe_shared_data();
++#endif
+     init_cpu_info();
+     init_files();
+     init_startup_info();
+diff --git a/dlls/ntdll/unix/signal_arm64.c b/dlls/ntdll/unix/signal_arm64.c
+index 576f76b..af36c96 100644
+--- a/dlls/ntdll/unix/signal_arm64.c
++++ b/dlls/ntdll/unix/signal_arm64.c
+@@ -55,6 +55,7 @@
+ #include "windef.h"
+ #include "winnt.h"
+ #include "winternl.h"
++#include "ddk/wdm.h"
+ #include "wine/asm.h"
+ #include "unix_private.h"
+ #include "wine/debug.h"
+@@ -796,7 +797,7 @@ static void setup_raise_exception( struct thread_data *data, ucontext_t *sigcont
+ 
+     SP_sig(sigcontext) = (ULONG_PTR)stack;
+     PC_sig(sigcontext) = (ULONG_PTR)pKiUserExceptionDispatcher;
+-    REGn_sig(18, sigcontext) = (ULONG_PTR)data->teb;
++    if (!gamebridge_portable_mode) REGn_sig(18, sigcontext) = (ULONG_PTR)data->teb;
+ }
+ 
+ 
+@@ -875,6 +876,117 @@ NTSTATUS call_user_exception_dispatcher( struct thread_data *data, EXCEPTION_REC
+ /***********************************************************************
+  *           call_user_mode_callback
+  */
++#ifdef __APPLE__
++/* NtCurrentTeb() uses public pthread TLS on Darwin. Preserve the Windows
++ * volatile state across that host ABI call, returning only the TEB in x16.
++ * The host platform register x18 is never modified by this veneer. */
++__ASM_GLOBAL_FUNC( gamebridge_get_teb_x16,
++                   "sub sp, sp, #0x2c0\n\t"
++                   __ASM_CFI(".cfi_def_cfa_offset 0x2c0\n\t")
++                   "stp x29, x30, [sp]\n\t"
++                   __ASM_CFI(".cfi_offset 29,-0x2c0\n\t")
++                   __ASM_CFI(".cfi_offset 30,-0x2b8\n\t")
++                   "stp x0, x1, [sp, #0x10]\n\t"
++                   "stp x2, x3, [sp, #0x20]\n\t"
++                   "stp x4, x5, [sp, #0x30]\n\t"
++                   "stp x6, x7, [sp, #0x40]\n\t"
++                   "stp x8, x9, [sp, #0x50]\n\t"
++                   "stp x10, x11, [sp, #0x60]\n\t"
++                   "stp x12, x13, [sp, #0x70]\n\t"
++                   "stp x14, x15, [sp, #0x80]\n\t"
++                   "stp x16, x17, [sp, #0x90]\n\t"
++                   "stp q0, q1, [sp, #0xa0]\n\t"
++                   "stp q2, q3, [sp, #0xc0]\n\t"
++                   "stp q4, q5, [sp, #0xe0]\n\t"
++                   "stp q6, q7, [sp, #0x100]\n\t"
++                   "stp q8, q9, [sp, #0x120]\n\t"
++                   "stp q10, q11, [sp, #0x140]\n\t"
++                   "stp q12, q13, [sp, #0x160]\n\t"
++                   "stp q14, q15, [sp, #0x180]\n\t"
++                   "stp q16, q17, [sp, #0x1a0]\n\t"
++                   "stp q18, q19, [sp, #0x1c0]\n\t"
++                   "stp q20, q21, [sp, #0x1e0]\n\t"
++                   "stp q22, q23, [sp, #0x200]\n\t"
++                   "stp q24, q25, [sp, #0x220]\n\t"
++                   "stp q26, q27, [sp, #0x240]\n\t"
++                   "stp q28, q29, [sp, #0x260]\n\t"
++                   "stp q30, q31, [sp, #0x280]\n\t"
++                   "mrs x0, NZCV\n\t"
++                   "mrs x1, FPCR\n\t"
++                   "str x0, [sp, #0x2a0]\n\t"
++                   "str x1, [sp, #0x2a8]\n\t"
++                   "mrs x0, FPSR\n\t"
++                   "str x0, [sp, #0x2b0]\n\t"
++                   "bl " __ASM_NAME("NtCurrentTeb") "\n\t"
++                   "mov x16, x0\n\t"
++                   "ldr x0, [sp, #0x2a0]\n\t"
++                   "ldr x1, [sp, #0x2a8]\n\t"
++                   "msr NZCV, x0\n\t"
++                   "msr FPCR, x1\n\t"
++                   "ldr x0, [sp, #0x2b0]\n\t"
++                   "msr FPSR, x0\n\t"
++                   "ldp q0, q1, [sp, #0xa0]\n\t"
++                   "ldp q2, q3, [sp, #0xc0]\n\t"
++                   "ldp q4, q5, [sp, #0xe0]\n\t"
++                   "ldp q6, q7, [sp, #0x100]\n\t"
++                   "ldp q8, q9, [sp, #0x120]\n\t"
++                   "ldp q10, q11, [sp, #0x140]\n\t"
++                   "ldp q12, q13, [sp, #0x160]\n\t"
++                   "ldp q14, q15, [sp, #0x180]\n\t"
++                   "ldp q16, q17, [sp, #0x1a0]\n\t"
++                   "ldp q18, q19, [sp, #0x1c0]\n\t"
++                   "ldp q20, q21, [sp, #0x1e0]\n\t"
++                   "ldp q22, q23, [sp, #0x200]\n\t"
++                   "ldp q24, q25, [sp, #0x220]\n\t"
++                   "ldp q26, q27, [sp, #0x240]\n\t"
++                   "ldp q28, q29, [sp, #0x260]\n\t"
++                   "ldp q30, q31, [sp, #0x280]\n\t"
++                   "ldp x0, x1, [sp, #0x10]\n\t"
++                   "ldp x2, x3, [sp, #0x20]\n\t"
++                   "ldp x4, x5, [sp, #0x30]\n\t"
++                   "ldp x6, x7, [sp, #0x40]\n\t"
++                   "ldp x8, x9, [sp, #0x50]\n\t"
++                   "ldp x10, x11, [sp, #0x60]\n\t"
++                   "ldp x12, x13, [sp, #0x70]\n\t"
++                   "ldp x14, x15, [sp, #0x80]\n\t"
++                   "ldr x17, [sp, #0x98]\n\t"
++                   "ldp x29, x30, [sp]\n\t"
++                   "add sp, sp, #0x2c0\n\t"
++                   __ASM_CFI(".cfi_def_cfa_offset 0\n\t")
++                   "ret" )
++/* ARM64EC preserves more SIMD state than the Darwin C ABI. Reuse the full-state
++ * veneer and return its result in the ordinary C result register, x0. */
++__ASM_GLOBAL_FUNC( gamebridge_get_teb,
++                   "stp x16, x30, [sp, #-16]!\n\t"
++                   __ASM_CFI(".cfi_def_cfa_offset 16\n\t")
++                   __ASM_CFI(".cfi_offset 30,-8\n\t")
++                   "bl " __ASM_NAME("gamebridge_get_teb_x16") "\n\t"
++                   "mov x0, x16\n\t"
++                   "ldp x16, x30, [sp], #16\n\t"
++                   __ASM_CFI(".cfi_def_cfa_offset 0\n\t")
++                   "ret" )
++#define GAMEBRIDGE_LOAD_TEB_X16 \
++                   "str x30, [sp, #-16]!\n\t" \
++                   "bl " __ASM_NAME("gamebridge_get_teb_x16") "\n\t" \
++                   "ldr x30, [sp], #16\n\t"
++#define GAMEBRIDGE_RESTORE_TEB_X19 \
++                   "adrp x17, " __ASM_NAME("gamebridge_portable_mode") "@PAGE\n\t" \
++                   "ldr w17, [x17, " __ASM_NAME("gamebridge_portable_mode") "@PAGEOFF]\n\t" \
++                   "cbnz w17, 9f\n\t" \
++                   "ldr x18, [sp, #0x90]\n" \
++                   "9:\tldr x19, [sp, #0x98]\n\t"
++#define GAMEBRIDGE_SET_TEB_FROM_X19 \
++                   "adrp x17, " __ASM_NAME("gamebridge_portable_mode") "@PAGE\n\t" \
++                   "ldr w17, [x17, " __ASM_NAME("gamebridge_portable_mode") "@PAGEOFF]\n\t" \
++                   "cbnz w17, 9f\n\t" \
++                   "mov x18, x19\n" \
++                   "9:\n\t"
++#else
++#define GAMEBRIDGE_LOAD_TEB_X16 "mov x16, x18\n\t"
++#define GAMEBRIDGE_RESTORE_TEB_X19 "ldp x18, x19, [sp, #0x90]\n\t"
++#define GAMEBRIDGE_SET_TEB_FROM_X19 "mov x18, x19\n\t"
++#endif
++
+ extern NTSTATUS call_user_mode_callback( ULONG64 user_sp, void **ret_ptr, ULONG *ret_len,
+                                          void *func, TEB *teb );
+ __ASM_GLOBAL_FUNC( call_user_mode_callback,
+@@ -904,33 +1016,33 @@ __ASM_GLOBAL_FUNC( call_user_mode_callback,
+                    "stp d12, d13, [x29, #0x80]\n\t"
+                    "stp d14, d15, [x29, #0x90]\n\t"
+                    "stp x1, x2, [x29, #0xa0]\n\t" /* ret_ptr, ret_len */
+-                   "mov x18, x4\n\t"              /* teb */
++                   "mov x19, x4\n\t"              /* teb */
++                   GAMEBRIDGE_SET_TEB_FROM_X19
+                    "mrs x1, fpcr\n\t"
+                    "mrs x2, fpsr\n\t"
+                    "bfi x1, x2, #0, #32\n\t"
+-                   "ldr x2, [x18]\n\t"            /* teb->Tib.ExceptionList */
++                   "ldr x2, [x19]\n\t"            /* teb->Tib.ExceptionList */
+                    "stp x1, x2, [x29, #0xb0]\n\t"
+ 
+-                   "ldr x7, [x18, #0x378]\n\t"    /* thread_data->syscall_frame */
++                   "ldr x7, [x19, #0x378]\n\t"    /* thread_data->syscall_frame */
+                    "sub x1, sp, #0x330\n\t"       /* sizeof(struct syscall_frame) */
+-                   "str x1, [x18, #0x378]\n\t"    /* thread_data->syscall_frame */
++                   "str x1, [x19, #0x378]\n\t"    /* thread_data->syscall_frame */
+                    "add x8, x29, #0xd0\n\t"
+                    "stp x7, x8, [x1, #0x110]\n\t" /* frame->prev_frame,syscall_cfa */
+-                   "ldr w11, [x18, #0x380]\n\t"   /* thread_data->syscall_trace */
++                   "ldr w11, [x19, #0x380]\n\t"   /* thread_data->syscall_trace */
+                    "cbnz x11, 2f\n\t"
+                    /* switch to user stack */
+                    "1:mov sp, x0\n\t"             /* user_sp */
+                    __ASM_LOCAL_LABEL("call_user_mode_callback_user_stack") ":\n\t"
+                    "br x3\n"
+-                   "2:\tmov x19, x18\n\t"         /* teb */
+-                   "mov x20, x0\n\t"              /* user_sp */
++                   "2:\tmov x20, x0\n\t"          /* user_sp */
+                    "mov x21, x3\n\t"              /* func */
+                    "mov sp, x1\n\t"
+                    "ldr x1, [x20]\n\t"            /* args */
+                    "ldp w2, w0, [x20, #8]\n\t"    /* len, id */
+                    "str x0, [x29, #0xc0]\n\t"     /* id */
+                    "bl " __ASM_NAME("trace_usercall") "\n\t"
+-                   "mov x18, x19\n\t"             /* teb */
++                   GAMEBRIDGE_SET_TEB_FROM_X19
+                    "mov x0, x20\n\t"              /* user_sp */
+                    "mov x3, x21\n\t"
+                    "b 1b" )
+@@ -1114,7 +1226,7 @@ static BOOL handle_syscall_fault( struct thread_data *data, ucontext_t *context,
+     {
+         TRACE( "returning to user mode ip=%p ret=%08x\n", (void *)frame->pc, rec->ExceptionCode );
+         REGn_sig(0, context)  = rec->ExceptionCode;
+-        REGn_sig(18, context) = (ULONG_PTR)data->teb;
++        if (!gamebridge_portable_mode) REGn_sig(18, context) = (ULONG_PTR)data->teb;
+         SP_sig(context)       = (ULONG_PTR)frame;
+         PC_sig(context)       = (ULONG_PTR)__wine_syscall_dispatcher_return;
+         return TRUE;
+@@ -1123,6 +1235,266 @@ static BOOL handle_syscall_fault( struct thread_data *data, ucontext_t *context,
+ }
+ 
+ 
++static BOOL gamebridge_emulate_user_shared_data_read( siginfo_t *siginfo, ucontext_t *context,
++                                                       DWORD64 esr )
++{
++    static const ULONG ldr_unsigned[4] = {0x39400000, 0x79400000, 0xb9400000, 0xf9400000};
++    const ULONG_PTR canonical = 0x7ffe0000;
++    const ULONG_PTR canonical_size = 0x1000;
++    ULONG_PTR pc, base, address, offset, imm;
++    ULONG insn, rn, rt, size, i;
++    UINT64 value = 0;
++
++    if (!gamebridge_portable_mode || !gamebridge_shared_data_ready || !user_shared_data) return FALSE;
++    if (ESR_ELx_EC(esr) != ESR_ELx_EC_DABT_LOW && ESR_ELx_EC(esr) != ESR_ELx_EC_DABT_CUR)
++        return FALSE;
++    if (ESR_ELx_ISS_DABT_WNR(esr)) return FALSE;
++
++    address = (ULONG_PTR)siginfo->si_addr;
++    if (address < canonical || address - canonical >= canonical_size) return FALSE;
++    pc = PC_sig(context);
++    if (pc & 3) return FALSE;
++    insn = *(const ULONG *)pc;
++    size = insn >> 30;
++    if ((insn & 0xffc00000) != ldr_unsigned[size]) return FALSE;
++
++    rn = (insn >> 5) & 31;
++    rt = insn & 31;
++    if (rt == 18 || rt == 31) return FALSE;
++    if (rn == 31) base = SP_sig(context);
++    else if (rn == 30) base = LR_sig(context);
++    else if (rn == 29) base = FP_sig(context);
++    else base = REGn_sig(rn, context);
++    imm = ((insn >> 10) & 0xfff) << size;
++    if (base > ~(ULONG_PTR)0 - imm) return FALSE;
++    address = base + imm;
++    if (address != (ULONG_PTR)siginfo->si_addr) return FALSE;
++    offset = address - canonical;
++    if (offset > canonical_size - (1u << size)) return FALSE;
++
++    /* Preserve single-copy atomicity for naturally aligned scalar loads.
++     * Unaligned reads remain a narrow byte-assembly fallback; no general x86
++     * memory-model guarantee is implied by this ARM64 fault decoder. */
++    if (!(offset & ((1u << size) - 1)))
++    {
++        const BYTE *alias = (const BYTE *)user_shared_data + offset;
++        switch (size)
++        {
++        case 0: value = __atomic_load_n( (const BYTE *)alias, __ATOMIC_RELAXED ); break;
++        case 1: value = __atomic_load_n( (const USHORT *)alias, __ATOMIC_RELAXED ); break;
++        case 2: value = __atomic_load_n( (const ULONG *)alias, __ATOMIC_RELAXED ); break;
++        case 3: value = __atomic_load_n( (const UINT64 *)alias, __ATOMIC_RELAXED ); break;
++        }
++    }
++    else for (i = 0; i < (1u << size); i++)
++        value |= (UINT64)((volatile BYTE *)user_shared_data)[offset + i] << (i * 8);
++
++    if (rt == 30) LR_sig(context) = value;
++    else if (rt == 29) FP_sig(context) = value;
++    else REGn_sig(rt, context) = value;  /* W loads are zero-extending by definition. */
++    PC_sig(context) = pc + 4;
++    return TRUE;
++}
++
++#ifdef __APPLE__
++static volatile sig_atomic_t gamebridge_probe_fault_failed;
++static volatile sig_atomic_t gamebridge_probe_fault_handled;
++
++static void gamebridge_probe_fault_handler( int signal, siginfo_t *siginfo, void *_context )
++{
++    ucontext_t *context = _context;
++
++    if (!gamebridge_emulate_user_shared_data_read( siginfo, context, get_fault_esr( context ) ))
++    {
++        gamebridge_probe_fault_failed = signal;
++        _exit(90);
++    }
++    ++gamebridge_probe_fault_handled;
++}
++
++#define GAMEBRIDGE_CANONICAL_READ(type, offset, insn) \
++    ({ type value; ULONG_PTR base = 0x7ffe0000 + (offset); \
++       __asm__ volatile (insn : "=r" (value) : "r" (base), "i" (0) : "memory"); value; })
++
++static UINT64 gamebridge_probe_ksystem_time( BOOL tick )
++{
++    ULONG high1, low, high2, retries = 100;
++
++    do
++    {
++        if (tick)
++        {
++            high1 = GAMEBRIDGE_CANONICAL_READ( ULONG, offsetof(KUSER_SHARED_DATA, TickCount.High1Time), "ldr %w0, [%1, %c2]" );
++            low   = GAMEBRIDGE_CANONICAL_READ( ULONG, offsetof(KUSER_SHARED_DATA, TickCount.LowPart), "ldr %w0, [%1, %c2]" );
++            high2 = GAMEBRIDGE_CANONICAL_READ( ULONG, offsetof(KUSER_SHARED_DATA, TickCount.High2Time), "ldr %w0, [%1, %c2]" );
++        }
++        else
++        {
++            high1 = GAMEBRIDGE_CANONICAL_READ( ULONG, offsetof(KUSER_SHARED_DATA, SystemTime.High1Time), "ldr %w0, [%1, %c2]" );
++            low   = GAMEBRIDGE_CANONICAL_READ( ULONG, offsetof(KUSER_SHARED_DATA, SystemTime.LowPart), "ldr %w0, [%1, %c2]" );
++            high2 = GAMEBRIDGE_CANONICAL_READ( ULONG, offsetof(KUSER_SHARED_DATA, SystemTime.High2Time), "ldr %w0, [%1, %c2]" );
++        }
++    } while (high1 != high2 && --retries);
++    return retries ? ((UINT64)high1 << 32) | low : 0;
++}
++
++static UINT64 gamebridge_probe_alias_time( const volatile KSYSTEM_TIME *time )
++{
++    ULONG high1, low, high2, retries = 100;
++
++    do
++    {
++        high1 = time->High1Time;
++        low = time->LowPart;
++        high2 = time->High2Time;
++    } while (high1 != high2 && --retries);
++    return retries ? ((UINT64)high1 << 32) | low : 0;
++}
++
++void gamebridge_probe_shared_data(void)
++{
++    struct sigaction action = {0}, old_bus, old_segv;
++    const ULONG_PTR stable = offsetof(KUSER_SHARED_DATA, SystemTime);
++    ucontext_t after = {0};
++    struct __darwin_mcontext64 test_mcontext = {0}, saved_mcontext;
++    siginfo_t info = {0};
++    ULONG fake_insn;
++    ULONG_PTR saved_pc, saved_x0;
++    UINT64 system1, system2, tick1, tick2, alias_before, alias_after;
++    BYTE b; USHORT h; ULONG w; UINT64 x;
++    BOOL installed_bus = FALSE, installed_segv = FALSE, pass = TRUE;
++
++    action.sa_sigaction = gamebridge_probe_fault_handler;
++    action.sa_flags = SA_SIGINFO;
++    sigemptyset( &action.sa_mask );
++    if (!sigaction( SIGBUS, &action, &old_bus )) installed_bus = TRUE;
++    if (!sigaction( SIGSEGV, &action, &old_segv )) installed_segv = TRUE;
++    if (!installed_bus || !installed_segv) pass = FALSE;
++
++    if (pass)
++    {
++        unsigned int width, attempt, i;
++        for (width = 1; width <= 8; width *= 2)
++        {
++            BOOL matched = FALSE;
++            for (attempt = 0; attempt < 100 && !matched; attempt++)
++            {
++                UINT64 before_value = 0, after_value = 0, actual = 0;
++                for (i = 0; i < width; i++) before_value |= (UINT64)((volatile BYTE *)user_shared_data)[stable + i] << (8 * i);
++                switch (width)
++                {
++                case 1: b = GAMEBRIDGE_CANONICAL_READ( BYTE, stable, "ldrb %w0, [%1, %c2]" ); actual = b; break;
++                case 2: h = GAMEBRIDGE_CANONICAL_READ( USHORT, stable, "ldrh %w0, [%1, %c2]" ); actual = h; break;
++                case 4: w = GAMEBRIDGE_CANONICAL_READ( ULONG, stable, "ldr %w0, [%1, %c2]" ); actual = w; break;
++                case 8: x = GAMEBRIDGE_CANONICAL_READ( UINT64, stable, "ldr %0, [%1, %c2]" ); actual = x; break;
++                }
++                for (i = 0; i < width; i++) after_value |= (UINT64)((volatile BYTE *)user_shared_data)[stable + i] << (8 * i);
++                if (before_value == after_value)
++                {
++                    if (actual != before_value) { pass = FALSE; break; }
++                    matched = TRUE;
++                }
++            }
++            pass = pass && matched;
++        }
++
++        alias_before = gamebridge_probe_alias_time( &user_shared_data->SystemTime );
++        system1 = gamebridge_probe_ksystem_time( FALSE );
++        alias_after = gamebridge_probe_alias_time( &user_shared_data->SystemTime );
++        pass = pass && alias_before <= system1 && system1 <= alias_after;
++        alias_before = gamebridge_probe_alias_time( &user_shared_data->TickCount );
++        tick1 = gamebridge_probe_ksystem_time( TRUE );
++        alias_after = gamebridge_probe_alias_time( &user_shared_data->TickCount );
++        pass = pass && alias_before <= tick1 && tick1 <= alias_after;
++        usleep( 50000 );
++        alias_before = gamebridge_probe_alias_time( &user_shared_data->SystemTime );
++        system2 = gamebridge_probe_ksystem_time( FALSE );
++        alias_after = gamebridge_probe_alias_time( &user_shared_data->SystemTime );
++        pass = pass && alias_before <= system2 && system2 <= alias_after;
++        alias_before = gamebridge_probe_alias_time( &user_shared_data->TickCount );
++        tick2 = gamebridge_probe_ksystem_time( TRUE );
++        alias_after = gamebridge_probe_alias_time( &user_shared_data->TickCount );
++        pass = pass && alias_before <= tick2 && tick2 <= alias_after;
++        pass = pass && system1 && tick1 && system2 > system1 && tick2 > tick1;
++
++        /* Decoder rejection tests use a real ucontext but never execute their instruction. */
++        after.uc_mcontext = &test_mcontext;
++        fake_insn = 0xf9000020; /* STR X0,[X1] */
++        PC_sig(&after) = (ULONG_PTR)&fake_insn;
++        REGn_sig(1, &after) = 0x7ffe0000;
++        info.si_addr = (void *)0x7ffe0000;
++        saved_pc = PC_sig(&after); saved_x0 = REGn_sig(0, &after);
++        saved_mcontext = test_mcontext;
++        pass = pass && !gamebridge_emulate_user_shared_data_read( &info, &after,
++                    ((DWORD64)ESR_ELx_EC_DABT_LOW << 26) | (1 << 6) ) &&
++               PC_sig(&after) == saved_pc && REGn_sig(0, &after) == saved_x0 &&
++               !memcmp( &test_mcontext, &saved_mcontext, sizeof(test_mcontext) );
++        fake_insn = 0xd503201f; /* NOP: unsupported encoding */
++        saved_pc = PC_sig(&after); saved_x0 = REGn_sig(0, &after);
++        saved_mcontext = test_mcontext;
++        pass = pass && !gamebridge_emulate_user_shared_data_read( &info, &after,
++                    (DWORD64)ESR_ELx_EC_DABT_LOW << 26 ) &&
++               PC_sig(&after) == saved_pc && REGn_sig(0, &after) == saved_x0 &&
++               !memcmp( &test_mcontext, &saved_mcontext, sizeof(test_mcontext) );
++        fake_insn = 0xf9400020; /* LDR X0,[X1], but crossing canonical page end. */
++        REGn_sig(1, &after) = 0x7ffe0fff;
++        info.si_addr = (void *)0x7ffe0fff;
++        saved_pc = PC_sig(&after); saved_x0 = REGn_sig(0, &after);
++        saved_mcontext = test_mcontext;
++        pass = pass && !gamebridge_emulate_user_shared_data_read( &info, &after,
++                    (DWORD64)ESR_ELx_EC_DABT_LOW << 26 ) &&
++               PC_sig(&after) == saved_pc && REGn_sig(0, &after) == saved_x0 &&
++               !memcmp( &test_mcontext, &saved_mcontext, sizeof(test_mcontext) );
++        gamebridge_shared_data_ready = FALSE;
++        REGn_sig(1, &after) = 0x7ffe0000;
++        info.si_addr = (void *)0x7ffe0000;
++        saved_pc = PC_sig(&after); saved_x0 = REGn_sig(0, &after);
++        saved_mcontext = test_mcontext;
++        pass = pass && !gamebridge_emulate_user_shared_data_read( &info, &after,
++                    (DWORD64)ESR_ELx_EC_DABT_LOW << 26 ) &&
++               PC_sig(&after) == saved_pc && REGn_sig(0, &after) == saved_x0 &&
++               !memcmp( &test_mcontext, &saved_mcontext, sizeof(test_mcontext) );
++        gamebridge_shared_data_ready = TRUE;
++    }
++
++    pass = pass && gamebridge_probe_fault_handled >= 16 && !gamebridge_probe_fault_failed;
++    if (installed_segv && sigaction( SIGSEGV, &old_segv, NULL )) pass = FALSE;
++    if (installed_bus && sigaction( SIGBUS, &old_bus, NULL )) pass = FALSE;
++    if (pass) fprintf( stderr, "GAMEBRIDGE_USD_PROBE_PASS WindowsPE=false widths=1,2,4,8 live_time=true handled=%d\n", gamebridge_probe_fault_handled );
++    _exit( pass ? 0 : 1 );
++}
++#else
++void gamebridge_probe_shared_data(void) { _exit(1); }
++#endif
++
++#undef GAMEBRIDGE_CANONICAL_READ
++
++#ifdef __APPLE__
++/* Bounded diagnostics for faults that neither the VM nor syscall machinery handles.
++ * Use only stack storage and write(), never stdio or instruction-memory reads. */
++static void gamebridge_log_unhandled_fault( siginfo_t *info, ucontext_t *context, DWORD64 esr )
++{
++    static volatile sig_atomic_t reported;
++    static const char *const labels[] = { "GAMEBRIDGE_FAULT pc=", " lr=", " sp=", " x18=", " address=", " esr=" };
++    const ULONG64 values[] = { PC_sig(context), LR_sig(context), SP_sig(context),
++                               REGn_sig(18, context), (ULONG_PTR)info->si_addr, esr };
++    static const char hex[] = "0123456789abcdef";
++    char buffer[256], *out = buffer;
++    unsigned int i, n;
++    if (!gamebridge_portable_mode || reported >= 8) return;
++    reported++;
++    for (i = 0; i < ARRAY_SIZE(values); i++)
++    {
++        const char *label = labels[i];
++        while (*label) *out++ = *label++;
++        for (n = 0; n < 16; n++) *out++ = hex[(values[i] >> (60 - n * 4)) & 15];
++    }
++    *out++ = '\n';
++    write( STDERR_FILENO, buffer, out - buffer );
++}
++#endif
++
++
+ /**********************************************************************
+  *		segv_handler
+  *
+@@ -1165,8 +1537,12 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
+     rec.ExceptionInformation[1] = (ULONG_PTR)siginfo->si_addr;
+     rec.NumberParameters = 2;
+ 
++    if (gamebridge_emulate_user_shared_data_read( siginfo, sigcontext, esr )) return;
+     if (!virtual_handle_fault( data, &rec, (void *)SP_sig(sigcontext) )) return;
+     if (handle_syscall_fault( data, sigcontext, &rec )) return;
++#ifdef __APPLE__
++    gamebridge_log_unhandled_fault( siginfo, sigcontext, esr );
++#endif
+ 
+     save_context( &context, sigcontext );
+     setup_raise_exception( data, sigcontext, &rec, &context );
+@@ -1721,8 +2097,9 @@ __ASM_GLOBAL_FUNC( signal_start_thread,
+  */
+ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
+                    "hint 34\n\t" /* bti c */
+-                   "ldr x10, [x18, #0x378]\n\t" /* thread_data->syscall_frame */
+-                   "stp x18, x19, [x10, #0x90]\n\t"
++                   GAMEBRIDGE_LOAD_TEB_X16
++                   "ldr x10, [x16, #0x378]\n\t" /* thread_data->syscall_frame */
++                   "stp x16, x19, [x10, #0x90]\n\t"
+                    "stp x20, x21, [x10, #0xa0]\n\t"
+                    "stp x22, x23, [x10, #0xb0]\n\t"
+                    "stp x24, x25, [x10, #0xc0]\n\t"
+@@ -1774,7 +2151,8 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
+                    __ASM_CFI_CFA_IS_AT2(x22, 0x98, 0x02) /* frame->syscall_cfa */
+                    "and x20, x8, #0xfff\n\t"    /* syscall number */
+                    "ubfx x21, x8, #12, #2\n\t"  /* syscall table number */
+-                   "ldr x16, [x18, #0x370]\n\t" /* thread_data->syscall_table */
++                   "ldr x16, [x22, #0x90]\n\t" /* virtual Windows teb */
++                   "ldr x16, [x16, #0x370]\n\t" /* thread_data->syscall_table */
+                    "add x21, x16, x21, lsl #5\n\t"
+                    "ldr x16, [x21, #16]\n\t"    /* table->ServiceLimit */
+                    "cmp x20, x16\n\t"
+@@ -1792,7 +2170,8 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
+                    "cbnz x9, 1b\n"
+                    "2:\tldr x16, [x21]\n\t"     /* table->ServiceTable */
+                    "ldr x23, [x16, x20, lsl 3]\n\t"
+-                   "ldr w11, [x18, #0x380]\n\t" /* thread_data->syscall_trace */
++                   "ldr x11, [x22, #0x90]\n\t" /* virtual Windows teb */
++                   "ldr w11, [x11, #0x380]\n\t" /* thread_data->syscall_trace */
+                    "cbnz x11, " __ASM_LOCAL_LABEL("trace_syscall") "\n\t"
+                    "blr x23\n\t"
+                    "mov sp, x22\n"
+@@ -1816,7 +2195,8 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
+                    "ldp x10, x11, [sp, #0x50]\n\t"
+                    "ldp x12, x13, [sp, #0x60]\n\t"
+                    "ldp x14, x15, [sp, #0x70]\n"
+-                   "2:\tldp x18, x19, [sp, #0x90]\n\t"
++                   "2:\t"
++                   GAMEBRIDGE_RESTORE_TEB_X19
+                    "ldp x20, x21, [sp, #0xa0]\n\t"
+                    "ldp x22, x23, [sp, #0xb0]\n\t"
+                    "ldp x24, x25, [sp, #0xc0]\n\t"
+@@ -1882,7 +2262,8 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
+                    "b " __ASM_LOCAL_LABEL("__wine_syscall_dispatcher_return") )
+ 
+ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher_return,
+-                   "ldr w11, [x18, #0x380]\n\t" /* thread_data->syscall_trace */
++                   GAMEBRIDGE_LOAD_TEB_X16
++                   "ldr w11, [x16, #0x380]\n\t" /* thread_data->syscall_trace */
+                    "cbnz x11, " __ASM_LOCAL_LABEL("trace_syscall_ret") "\n\t"
+                    "b " __ASM_LOCAL_LABEL("__wine_syscall_dispatcher_return") )
+ 
+@@ -1892,8 +2273,9 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher_return,
+  */
+ __ASM_GLOBAL_FUNC( __wine_unix_call_dispatcher,
+                    "hint 34\n\t" /* bti c */
+-                   "ldr x10, [x18, #0x378]\n\t" /* thread_data->syscall_frame */
+-                   "stp x18, x19, [x10, #0x90]\n\t"
++                   GAMEBRIDGE_LOAD_TEB_X16
++                   "ldr x10, [x16, #0x378]\n\t" /* thread_data->syscall_frame */
++                   "stp x16, x19, [x10, #0x90]\n\t"
+                    "stp x20, x21, [x10, #0xa0]\n\t"
+                    "stp x22, x23, [x10, #0xb0]\n\t"
+                    "stp x24, x25, [x10, #0xc0]\n\t"
+@@ -1932,7 +2314,7 @@ __ASM_GLOBAL_FUNC( __wine_unix_call_dispatcher,
+                    "ldr w16, [sp, #0x10c]\n\t"  /* frame->restore_flags */
+                    "cbnz w16, " __ASM_LOCAL_LABEL("__wine_syscall_dispatcher_return") "\n\t"
+                    __ASM_CFI_CFA_IS_AT2(sp, 0x98, 0x02) /* frame->syscall_cfa */
+-                   "ldp x18, x19, [sp, #0x90]\n\t"
++                   GAMEBRIDGE_RESTORE_TEB_X19
+                    "ldp x16, x17, [sp, #0xf8]\n\t"
+                    /* switch to user stack */
+                    "mov sp, x16\n\t"
+diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
+index 9b6401e..1cde284 100644
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -101,6 +101,10 @@ static inline BOOL is_arm64ec(void)
+             main_image_info.Machine == IMAGE_FILE_MACHINE_AMD64);
+ }
+ 
++#if defined(__APPLE__) && defined(__aarch64__)
++extern TEB * WINAPI gamebridge_get_teb(void);
++#endif
++
+ static inline ULONG_PTR get_system_affinity_mask(void)
+ {
+     if (cpu_count >= sizeof(ULONG_PTR) * 8) return ~(ULONG_PTR)0;
+@@ -232,6 +236,11 @@ extern timeout_t server_start_time;
+ extern sigset_t server_block_set;
+ extern pthread_mutex_t fd_cache_mutex;
+ extern struct _KUSER_SHARED_DATA *user_shared_data;
++extern BOOL gamebridge_portable_mode;
++extern BOOL gamebridge_shared_data_ready;
++#if defined(__APPLE__) && defined(__aarch64__)
++extern void gamebridge_probe_shared_data(void);
++#endif
+ extern ULONG process_cookie;
+ 
+ extern void init_environment(void);
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index 38cab90..a58a50b 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -68,6 +68,7 @@
+ # include <mach/mach_init.h>
+ # include <mach/mach_vm.h>
+ # include <mach/task.h>
++# include <mach/task_info.h>
+ # include <mach/thread_state.h>
+ # include <mach/vm_map.h>
+ #undef host_page_size
+@@ -194,11 +195,14 @@ static void *working_set_limit   = (void *)0x7fff0000;
+ #endif
+ 
+ static void *host_addr_space_limit;  /* top of the host virtual address space */
++static void *host_addr_space_start;  /* minimum address accepted by the host */
+ 
+ static struct file_view *arm64ec_view;
+ 
+ ULONG_PTR user_space_wow_limit = 0;
+ struct _KUSER_SHARED_DATA *user_shared_data = (void *)0x7ffe0000;
++BOOL gamebridge_portable_mode;
++BOOL gamebridge_shared_data_ready;
+ 
+ /* TEB allocation blocks */
+ static void *teb_block;
+@@ -615,6 +619,8 @@ static void *anon_mmap_tryfixed( void *start, size_t size, int prot, int flags )
+     }
+     else
+     {
++        if (gamebridge_portable_mode && ret != KERN_NO_SPACE)
++            ERR( "portable fixed mapping rejected: address=%p size=%#lx kernel_status=%d\n", start, size, ret );
+         errno = (ret == KERN_NO_SPACE ? EEXIST : ENOMEM);
+         ptr = MAP_FAILED;
+     }
+@@ -1980,7 +1986,11 @@ static inline int mprotect_exec( void *base, size_t size, int unix_prot )
+         if (!(unix_prot & PROT_WRITE)) return -1;
+     }
+ 
+-    return mprotect( base, size, unix_prot );
++    int ret = mprotect( base, size, unix_prot );
++    if (ret && gamebridge_portable_mode)
++        ERR( "portable mprotect rejected: base=%p size=%#lx prot=%#x error=%s\n",
++             base, (unsigned long)size, unix_prot, strerror(errno) );
++    return ret;
+ }
+ 
+ 
+@@ -2019,7 +2029,7 @@ static int mprotect_range( void *base, size_t size, BYTE set, BYTE clear )
+  *
+  * Change the protection of a range of pages.
+  */
+-static BOOL set_vprot( struct file_view *view, void *base, size_t size, BYTE vprot )
++static void stage_vprot( struct file_view *view, void *base, size_t size, BYTE vprot )
+ {
+     if (!use_kernel_writewatch && view->protect & VPROT_WRITEWATCH)
+     {
+@@ -2032,6 +2042,11 @@ static BOOL set_vprot( struct file_view *view, void *base, size_t size, BYTE vpr
+         else if (use_kernel_writewatch && view->protect & VPROT_WRITEWATCH) vprot &= ~VPROT_WRITEWATCH;
+         set_page_vprot( base, size, vprot );
+     }
++}
++
++static BOOL set_vprot( struct file_view *view, void *base, size_t size, BYTE vprot )
++{
++    stage_vprot( view, base, size, vprot );
+     return !mprotect_range( base, size, 0, 0 );
+ }
+ 
+@@ -2283,6 +2298,7 @@ static NTSTATUS map_view( struct file_view **view_ret, void *base, size_t size,
+     if (base)
+     {
+         if (is_beyond_limit( base, size, user_space_limit )) return STATUS_INVALID_PARAMETER;
++        if (base < host_addr_space_start) return STATUS_CONFLICTING_ADDRESSES;
+         if (limit_low && base < (void *)limit_low) return STATUS_CONFLICTING_ADDRESSES;
+         if (limit_high && is_beyond_limit( base, size, (void *)limit_high )) return STATUS_CONFLICTING_ADDRESSES;
+         if (is_beyond_limit( base, size, host_addr_space_limit )) return STATUS_CONFLICTING_ADDRESSES;
+@@ -2292,13 +2308,15 @@ static NTSTATUS map_view( struct file_view **view_ret, void *base, size_t size,
+     }
+     else
+     {
+-        void *start = address_space_start;
++        void *start = max( address_space_start, host_addr_space_start );
+         void *end = min( user_space_limit, host_addr_space_limit );
+         size_t host_size = ROUND_SIZE( 0, size, host_page_mask );
+         size_t unmap_size, view_size = host_size + align_mask + 1;
+ 
+         if (limit_low && (void *)limit_low > start) start = (void *)limit_low;
+         if (limit_high && (void *)limit_high < end) end = (char *)limit_high + 1;
++        if (start >= end || (SIZE_T)((char *)end - (char *)start) < host_size)
++            return STATUS_NO_MEMORY;
+ 
+         if ((ptr = map_reserved_area( start, end, host_size, top_down, unix_prot, align_mask )))
+         {
+@@ -2306,7 +2324,7 @@ static NTSTATUS map_view( struct file_view **view_ret, void *base, size_t size,
+             goto done;
+         }
+ 
+-        if (start > address_space_start || end < host_addr_space_limit || top_down)
++        if (start > max( address_space_start, host_addr_space_start ) || end < host_addr_space_limit || top_down)
+         {
+             if (!(ptr = map_free_area( start, end, host_size, top_down, unix_prot, align_mask )))
+                 return STATUS_NO_MEMORY;
+@@ -3092,6 +3110,12 @@ static NTSTATUS map_image_into_view( struct file_view *view, const UNICODE_STRIN
+ 
+     if (image_info->image_flags & IMAGE_FLAGS_ImageMappedFlat)
+     {
++        if (gamebridge_portable_mode)
++        {
++            ERR( "portable flat image W+X mapping is not supported: %s\n", debugstr_us(nt_name) );
++            status = STATUS_NOT_SUPPORTED;
++            goto done;
++        }
+         /* unaligned sections, this happens for native subsystem binaries */
+         /* in that case Windows simply maps in the whole file */
+ 
+@@ -3251,7 +3275,14 @@ static NTSTATUS map_image_into_view( struct file_view *view, const UNICODE_STRIN
+ 
+     /* set the image protections */
+ 
+-    set_vprot( view, ptr, ROUND_SIZE( 0, header_size, align_mask ), VPROT_COMMITTED | VPROT_READ );
++    if (gamebridge_portable_mode)
++    {
++        /* Gaps and the rounded host-page tail must not retain loader W+X metadata. */
++        set_page_vprot( ptr, ROUND_SIZE( 0, total_size, host_page_mask ), 0 );
++        stage_vprot( view, ptr, ROUND_SIZE( 0, header_size, align_mask ), VPROT_COMMITTED | VPROT_READ );
++    }
++    else
++        set_vprot( view, ptr, ROUND_SIZE( 0, header_size, align_mask ), VPROT_COMMITTED | VPROT_READ );
+ 
+     for (i = 0; i < nt->FileHeader.NumberOfSections; i++)
+     {
+@@ -3267,9 +3298,41 @@ static NTSTATUS map_image_into_view( struct file_view *view, const UNICODE_STRIN
+         if (sec[i].Characteristics & IMAGE_SCN_MEM_WRITE)   vprot |= VPROT_WRITECOPY;
+         if (sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE) vprot |= VPROT_EXEC;
+ 
+-        if (!set_vprot( view, ptr + sec[i].VirtualAddress, size, vprot ) && (vprot & VPROT_EXEC))
+-            ERR( "failed to set %08x protection on %s section %.8s, noexec filesystem?\n",
+-                 sec[i].Characteristics, debugstr_us(nt_name), sec[i].Name );
++        if (gamebridge_portable_mode)
++        {
++            /* Establish all guest permissions before computing their host-page union.
++             * A later 4 KB section may share this 16 KB host page; its temporary
++             * loader write permission must not create a transient W+X request. */
++            stage_vprot( view, ptr + sec[i].VirtualAddress, size, vprot );
++        }
++        else if (!set_vprot( view, ptr + sec[i].VirtualAddress, size, vprot ))
++        {
++            if (vprot & VPROT_EXEC)
++                ERR( "failed to set %08x protection on %s section %.8s: %s\n",
++                     sec[i].Characteristics, debugstr_us(nt_name), sec[i].Name, strerror(errno) );
++        }
++    }
++
++    if (gamebridge_portable_mode)
++    {
++        SIZE_T offset;
++        for (offset = 0; offset < total_size; offset += host_page_size)
++        {
++            int prot = get_unix_prot( get_host_page_vprot( ptr + offset ) );
++            if ((prot & (PROT_WRITE | PROT_EXEC)) == (PROT_WRITE | PROT_EXEC))
++            {
++                ERR( "portable image has writable/executable host-page overlap at RVA %#lx: %s\n",
++                     (unsigned long)offset, debugstr_us(nt_name) );
++                status = STATUS_NOT_SUPPORTED;
++                goto done;
++            }
++        }
++        if (mprotect_range( ptr, total_size, 0, 0 ))
++        {
++            ERR( "cannot apply final portable image protections for %s\n", debugstr_us(nt_name) );
++            status = STATUS_ACCESS_DENIED;
++            goto done;
++        }
+     }
+ 
+ #ifdef VALGRIND_LOAD_PDB_DEBUGINFO
+@@ -3675,6 +3738,11 @@ void virtual_init(void)
+     int i;
+     pthread_mutexattr_t attr;
+ 
++#if defined(__APPLE__) && defined(__aarch64__)
++    const char *portable = getenv( "WINE_GAMEBRIDGE_PORTABLE" );
++    gamebridge_portable_mode = portable && !strcmp( portable, "1" );
++#endif
++
+     pthread_key_create( &thread_data_key, NULL );
+     pthread_mutexattr_init( &attr );
+     pthread_mutexattr_settype( &attr, PTHREAD_MUTEX_RECURSIVE );
+@@ -3689,6 +3757,22 @@ void virtual_init(void)
+ 
+ #ifdef _WIN64
+     host_addr_space_limit = get_host_addr_space_limit();
++#if defined(__APPLE__) && defined(__aarch64__)
++    if (gamebridge_portable_mode)
++    {
++        task_vm_info_data_t info;
++        mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
++        kern_return_t result = task_info( mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count );
++        if (result != KERN_SUCCESS || count < TASK_VM_INFO_REV2_COUNT || info.max_address <= info.min_address)
++        {
++            ERR( "cannot determine portable process VM limits: %d count %u\n", result, count );
++            exit(1);
++        }
++        host_addr_space_limit = min( host_addr_space_limit, (void *)info.max_address );
++        host_addr_space_start = (void *)info.min_address;
++        fprintf( stderr, "GAMEBRIDGE_HOST_VM min=%#llx max=%#llx\n", info.min_address, info.max_address );
++    }
++#endif
+     TRACE( "host addr space limit: %p\n", host_addr_space_limit );
+ #else
+     host_addr_space_limit = address_space_limit;
+@@ -4117,14 +4201,31 @@ struct thread_data *virtual_alloc_first_thread_data(void)
+     struct thread_data *thread_data;
+     struct file_view *view;
+ 
+-    /* reserve space for shared user data */
+-    status = map_view( &view, user_shared_data, page_size, 0, VPROT_READ | VPROT_COMMITTED, 0, 0, 0 );
++    /* Experimental ordinary ARM64 macOS layout. Own a complete host page so
++     * the subsequent MAP_FIXED of the section cannot replace a neighboring view.
++     * Canonical guest reads are handled separately by the signal path. */
++    status = map_view( &view, gamebridge_portable_mode ? NULL : user_shared_data,
++                       gamebridge_portable_mode ? host_page_size : page_size, 0,
++                       VPROT_READ | VPROT_COMMITTED,
++                       0, 0, 0 );
+     if (status)
+     {
+         ERR( "wine: failed to map the shared user data: %08x\n", status );
+         exit(1);
+     }
+ 
++    if (gamebridge_portable_mode)
++    {
++        user_shared_data = view->base;
++        if ((ULONG_PTR)user_shared_data < limit_4g)
++        {
++            ERR( "portable shared-data allocation unexpectedly below 4 GB\n" );
++            exit(1);
++        }
++        fprintf( stderr, "GAMEBRIDGE_USD_RESERVED high=%p host_page=%lu\n",
++                 user_shared_data, (unsigned long)host_page_size );
++    }
++
+     status = map_view( &view, NULL, signal_stack_mask + 1 + kernel_stack_size, MEM_TOP_DOWN,
+                        VPROT_READ | VPROT_WRITE | VPROT_COMMITTED, limit_4g, 0, 0 );
+     assert( !status );
+@@ -4564,6 +4665,15 @@ void virtual_map_user_shared_data(void)
+     }
+     if (needs_close) close( fd );
+     NtClose( section );
++    if (gamebridge_portable_mode)
++    {
++        /* Only the first 4 KB is the Windows shared-data contract. The rest
++         * is reserved to own the complete macOS page, not guest readable data. */
++        if (host_page_size > page_size)
++            set_page_vprot( (char *)user_shared_data + page_size, host_page_size - page_size, 0 );
++        gamebridge_shared_data_ready = TRUE;
++        fprintf( stderr, "GAMEBRIDGE_USD_LIVE high=%p canonical=0x7ffe0000\n", user_shared_data );
++    }
+ }
+ 
+ 
+diff --git a/include/winnt.h b/include/winnt.h
+index 0cde7ab..ad1b02d 100644
+--- a/include/winnt.h
++++ b/include/winnt.h
+@@ -2596,6 +2596,14 @@ static FORCEINLINE struct _TEB * WINAPI NtCurrentTeb(void)
+ {
+     return (struct _TEB *)__readfsdword( 0x18 );
+ }
++#elif (defined(__aarch64__) || defined(__arm64ec__)) && defined(__WINE_PE_BUILD)
++/* Darwin reserves x18 for the platform runtime.  The native ARM64 PE ntdll
++ * loader patches the implementation's host callback before either PE ABI runs. */
++# if defined(__GNUC__) || defined(__clang__)
++NTSYSAPI struct _TEB * WINAPI NtCurrentTeb(void) __attribute__((pure));
++# else
++NTSYSAPI struct _TEB * WINAPI NtCurrentTeb(void);
++# endif
+ #elif (defined(__aarch64__) || defined(__arm64ec__)) && defined(__GNUC__)
+ register struct _TEB *__wine_current_teb __asm__("x18");
+ static FORCEINLINE struct _TEB * WINAPI NtCurrentTeb(void)

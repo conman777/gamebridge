@@ -1,0 +1,14 @@
+{
+  "base": "7b3fff76fa5178f6ce0141b2c776afa2a822f101",
+  "patch_sha256": "7d8c69fa6abc88dc482b1f1726521e32e3c95bbeab21100d3ca20c2e725b1958",
+  "windows_arm64_threads_verified": true,
+  "x64_fex_verified": false,
+  "steam": false,
+  "cs2": false,
+  "evidence": [
+    "portable-probe/20260922-135312-boundary-aarch64-hostpages/result.json",
+    "portable-probe/20260922-135331-boundary-aarch64-mixed/result.json",
+    "portable-probe/20260922-135334-boundary-aarch64/result.json",
+    "portable-probe/20260922-135024-usd-aarch64/result.json"
+  ]
+}

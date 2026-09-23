@@ -1,0 +1,26 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ classes = {};
+ objectVersion = 56;
+ objects = {
+  A00000000000000000000001 = { isa = PBXProject; buildConfigurationList = A00000000000000000000002; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; knownRegions = (en, Base); mainGroup = A00000000000000000000003; productRefGroup = A00000000000000000000004; projectDirPath = ""; projectRoot = ""; targets = (A00000000000000000000005); };
+  A00000000000000000000002 = { isa = XCConfigurationList; buildConfigurations = (A00000000000000000000006, A00000000000000000000007); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+  A00000000000000000000003 = { isa = PBXGroup; children = (A00000000000000000000008, A00000000000000000000009, A0000000000000000000000A, A00000000000000000000004); sourceTree = "<group>"; };
+  A00000000000000000000004 = { isa = PBXGroup; children = (A0000000000000000000000B); name = Products; sourceTree = "<group>"; };
+  A00000000000000000000005 = { isa = PBXNativeTarget; buildConfigurationList = A0000000000000000000000C; buildPhases = (A0000000000000000000000D); buildRules = (); dependencies = (); name = GameBridgeARM64Prototype; productName = GameBridgeARM64Prototype; productReference = A0000000000000000000000B; productType = "com.apple.product-type.application"; };
+  A00000000000000000000006 = { isa = XCBuildConfiguration; buildSettings = { ARCHS = arm64; CLANG_ENABLE_MODULES = YES; GCC_C_LANGUAGE_STANDARD = gnu17; GCC_TREAT_WARNINGS_AS_ERRORS = YES; MACOSX_DEPLOYMENT_TARGET = 26.5; SDKROOT = macosx; }; name = Debug; };
+  A00000000000000000000007 = { isa = XCBuildConfiguration; buildSettings = { ARCHS = arm64; CLANG_ENABLE_MODULES = YES; GCC_C_LANGUAGE_STANDARD = gnu17; GCC_TREAT_WARNINGS_AS_ERRORS = YES; MACOSX_DEPLOYMENT_TARGET = 26.5; SDKROOT = macosx; }; name = Release; };
+  A00000000000000000000008 = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "platform-probe.c"; sourceTree = "<group>"; };
+  A00000000000000000000009 = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "spawn-probe.c"; sourceTree = "<group>"; };
+  A0000000000000000000000A = { isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = FreeRuntime.entitlements; sourceTree = "<group>"; };
+  A0000000000000000000000B = { isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GameBridgeARM64Prototype.app; sourceTree = BUILT_PRODUCTS_DIR; };
+  A0000000000000000000000C = { isa = XCConfigurationList; buildConfigurations = (A0000000000000000000000E, A0000000000000000000000F); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+  A0000000000000000000000D = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000010, A00000000000000000000011); runOnlyForDeploymentPostprocessing = 0; };
+  A0000000000000000000000E = { isa = XCBuildConfiguration; buildSettings = { CODE_SIGN_ENTITLEMENTS = FreeRuntime.entitlements; CODE_SIGN_STYLE = Automatic; DEVELOPMENT_TEAM = ""; ENABLE_APP_SANDBOX = NO; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_LSBackgroundOnly = YES; OTHER_LDFLAGS = ("$(inherited)", "-Wl,-x86_64_layout_emulation"); PRODUCT_BUNDLE_IDENTIFIER = local.gamebridge.arm64prototype; PRODUCT_NAME = "$(TARGET_NAME)"; }; name = Debug; };
+  A0000000000000000000000F = { isa = XCBuildConfiguration; buildSettings = { CODE_SIGN_ENTITLEMENTS = FreeRuntime.entitlements; CODE_SIGN_STYLE = Automatic; DEVELOPMENT_TEAM = ""; ENABLE_APP_SANDBOX = NO; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_LSBackgroundOnly = YES; OTHER_LDFLAGS = ("$(inherited)", "-Wl,-x86_64_layout_emulation"); PRODUCT_BUNDLE_IDENTIFIER = local.gamebridge.arm64prototype; PRODUCT_NAME = "$(TARGET_NAME)"; }; name = Release; };
+  A00000000000000000000010 = { isa = PBXBuildFile; fileRef = A00000000000000000000008; };
+  A00000000000000000000011 = { isa = PBXBuildFile; fileRef = A00000000000000000000009; };
+ };
+ rootObject = A00000000000000000000001;
+}

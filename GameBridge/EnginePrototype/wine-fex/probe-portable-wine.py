@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Exercise the isolated ordinary-ARM64 Wine host; never a game pass."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import struct
+import time
+from process_group import run_bounded
+
+def digest(path):
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--probe", choices=["boundary", "usd"], default="boundary")
+    parser.add_argument("--fixture", choices=["integration", "aarch64", "x86_64", "aarch64-hostpages", "aarch64-mixed"], default="aarch64")
+    parser.add_argument("--trace", action="store_true", help="Trace module loading and exceptions in this isolated process")
+    parser.add_argument("--program", type=Path, help="Diagnose startup of an existing executable; never reports a game pass")
+    parser.add_argument("--fex", action="store_true", help="Install the verified local FEX build into this isolated prefix")
+    args = parser.parse_args()
+    if args.program and (args.probe != "boundary" or args.fixture != "aarch64"):
+        parser.error("--program must be used without --fixture or a non-boundary probe")
+    root = Path(__file__).resolve().parents[3]
+    lab = root / "work/gamebridge-wine-fex"
+    assert lab.resolve().is_relative_to(Path.home() / "Library/Application Support/GameBridge/Development")
+    build = lab / "build/wine-arm64"
+    label = "program" if args.program else args.fixture
+    out = lab / "portable-probe" / (time.strftime("%Y%m%d-%H%M%S") + "-" + args.probe + "-" + label)
+    out.mkdir(parents=True)
+    host = build / "loader/wine-16k-standard"
+    server = build / "server/wineserver"
+    ntdll = build / "dlls/ntdll/ntdll.so"
+    program_machine = None
+    if args.program:
+        fixture = args.program.resolve(strict=True)
+        with fixture.open("rb") as stream:
+            if stream.read(2) != b"MZ":
+                raise SystemExit("Program is not a Windows PE executable")
+            stream.seek(0x3c)
+            offset = struct.unpack("<I", stream.read(4))[0]
+            stream.seek(offset)
+            signature, program_machine = struct.unpack("<4sH", stream.read(6))
+            if signature != b"PE\0\0":
+                raise SystemExit("Program has no PE header")
+        fixture_args = []
+    elif args.fixture == "integration":
+        fixture = lab / "fixture/gamebridge-integration.exe"
+        receipt = json.loads((lab / "fixture/build-result.json").read_text())
+        if not receipt.get("build_passed") or digest(fixture) != receipt.get("sha256"):
+            raise SystemExit("Fixture differs from passing build receipt")
+        fixture_args = ["--cpu-only"]
+    else:
+        fixture = lab / "fixture/smoke" / (args.fixture + ".exe")
+        receipt = json.loads((lab / "fixture/smoke/build-result.json").read_text())
+        variant = next(item for item in receipt["variants"] if item.get("name", item["arch"]) == args.fixture)
+        if variant.get("exit") != 0 or digest(fixture) != variant["sha256"]:
+            raise SystemExit("Smoke fixture differs from passing build receipt")
+        fixture_args = []
+    build_receipt = json.loads((lab / "wine-build-host-result.json").read_text())
+    if not build_receipt.get("phase_passed"):
+        raise SystemExit("Latest host build failed")
+    pe_build_receipt = None
+    if args.probe == "boundary":
+        pe_build_receipt = json.loads((lab / "wine-build-pe-core-result.json").read_text())
+        if not pe_build_receipt.get("phase_passed"):
+            raise SystemExit("Latest Windows system-library build failed")
+    prefix = (lab / "prefixes/gamebridge-portable").resolve()
+    prefix.mkdir(parents=True, exist_ok=True)
+    fex_receipt = None
+    if args.fex:
+        fex_receipt = json.loads((lab / "fex-build-result.json").read_text())
+        fex_dll = lab / "build/fex-arm64ec/Bin/libarm64ecfex.dll"
+        if not fex_receipt.get("phase_passed") or digest(fex_dll) != fex_receipt.get("artifact", {}).get("sha256"):
+            raise SystemExit("FEX DLL differs from passing build receipt")
+        target = prefix / "drive_c/windows/system32/libarm64ecfex.dll"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.is_symlink():
+            if target.resolve() != fex_dll.resolve():
+                raise SystemExit("Unexpected FEX DLL symlink in isolated prefix")
+        elif target.exists():
+            raise SystemExit("Refusing to replace an existing FEX DLL")
+        else:
+            target.symlink_to(fex_dll.resolve())
+        # All runs are serial and clean this prefix's wineserver on exit. This
+        # registry belongs exclusively to the disposable development runtime.
+        registry = prefix / "system.reg"
+        contents = registry.read_text() if registry.exists() else "WINE REGISTRY Version 2\n\n#arch=win64\n"
+        key = r"[Software\\Microsoft\\Wow64\\amd64]"
+        value = '@="libarm64ecfex.dll"'
+        if key not in contents:
+            if registry.exists() and not registry.with_suffix(".reg.pre-fex").exists():
+                registry.with_suffix(".reg.pre-fex").write_text(contents)
+            registry.write_text(contents + "\n" + key + "\n" + value + "\n")
+        else:
+            section = contents.split(key, 1)[1].split("\n[", 1)[0]
+            if value not in section:
+                raise SystemExit("Isolated prefix already selects a different x64 translator")
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("WINE", "DXMT", "DXVK", "FEX", "DYLD", "Steam", "STEAM"))}
+    env.update(WINEPREFIX=str(prefix), WINESERVER=str(server), WINELOADER=str(host),
+               WINELOADERNOEXEC="1", WINE_GAMEBRIDGE_PORTABLE="1",
+               WINEDEBUG="-all,err+all", DYLD_PRINT_LIBRARIES="1")
+    if args.trace:
+        env["WINEDEBUG"] += ",trace+seh,trace+module"
+    if args.probe != "boundary":
+        env["WINE_GAMEBRIDGE_PROBE"] = args.probe
+    command = [str(host), str(fixture), *fixture_args]
+    pe_modules = [build / "dlls" / name / "aarch64-windows" / (name + ".dll")
+                  for name in ("ntdll", "kernelbase", "kernel32", "apisetschema")]
+    if args.probe == "boundary":
+        system32 = prefix / "drive_c/windows/system32"
+        system32.mkdir(parents=True, exist_ok=True)
+        for module in pe_modules:
+            target = system32 / module.name
+            if target.is_symlink():
+                if target.resolve() != module.resolve():
+                    raise SystemExit("Unexpected system DLL symlink in isolated prefix: " + str(target))
+            elif target.exists():
+                raise SystemExit("Refusing to replace a system DLL in isolated prefix: " + str(target))
+            else:
+                target.symlink_to(module.resolve())
+    result = {"scope": "isolated native Wine startup only", "probe": args.probe,
+              "program_startup_only": bool(args.program), "program_machine": program_machine,
+              "prefix_setup": "minimal real Wine system DLL links; full wineboot installation unverified",
+              "fixture_arch": None if args.program else args.fixture, "windows_fixture_verified": False, "fex_verified": False,
+              "steam": False, "cs2": False, "wrapper_reexec_skipped": True,
+              "command": command, "prefix": str(prefix),
+              "script_sha256": digest(__file__),
+              "build_receipt": build_receipt,
+              "pe_build_receipt": pe_build_receipt,
+              "fex_build_receipt": fex_receipt,
+              "binaries": {str(p): digest(p) for p in (host, server, ntdll, fixture)},
+              "pe_modules": {str(p): digest(p) for p in pe_modules if p.is_file()}}
+    log_path = out / "runtime.log"
+    with log_path.open("w") as log:
+        try:
+            run = run_bounded(command, cwd=fixture.parent if args.program else lab, env=env, stdout=log,
+                              stderr=subprocess.STDOUT, timeout=20)
+            result["exit"] = run.returncode
+        except subprocess.TimeoutExpired:
+            result["exit"] = "timeout"
+        finally:
+            # Kill only this task's isolated wineserver, including daemonized children.
+            cleanup_env = dict(env)
+            cleanup_env.pop("DYLD_PRINT_LIBRARIES", None)
+            try:
+                cleanup = run_bounded([str(server), "-k"], env=cleanup_env,
+                    capture_output=True, text=True, timeout=5)
+                result["server_cleanup_exit"] = cleanup.returncode
+            except subprocess.TimeoutExpired:
+                result["server_cleanup_exit"] = "timeout"
+    output = log_path.read_text()
+    result.update(log=str(log_path), log_sha256=digest(log_path),
+                  reserved="GAMEBRIDGE_USD_RESERVED" in output,
+                  live_mapping="GAMEBRIDGE_USD_LIVE" in output,
+                  canonical_reads_verified="GAMEBRIDGE_USD_PROBE_PASS" in output and result["exit"] == 0,
+                  loaded_ntdll=any("dyld[" in line and "dlls/ntdll/ntdll.so" in line for line in output.splitlines()))
+    result["fex_image_mapped"] = any("mapping PE file" in line and "libarm64ecfex.dll" in line for line in output.splitlines())
+    result["windows_fixture_verified"] = (not args.program and args.probe == "boundary" and args.fixture != "integration"
+        and result["exit"] == 0 and "GAMEBRIDGE_WINDOWS_ENTRY_PASS kernel32=real" in output)
+    result["writable_executable_overlap_rejected"] = (args.probe == "boundary"
+        and args.fixture == "aarch64-mixed" and isinstance(result["exit"], int) and result["exit"] != 0
+        and "portable image has writable/executable host-page overlap" in output
+        and "GAMEBRIDGE_WINDOWS_ENTRY_PASS" not in output)
+    (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+    print("Report: " + str(out / "result.json"), flush=True)
+    print(json.dumps({k: result[k] for k in ("exit", "reserved", "live_mapping", "canonical_reads_verified", "windows_fixture_verified", "loaded_ntdll", "server_cleanup_exit")}), flush=True)
+    print("\n".join(line for line in output.splitlines() if not line.startswith("dyld["))[-7000:])
+    return 0 if (result["canonical_reads_verified"] or result["windows_fixture_verified"]
+                 or result["writable_executable_overlap_rejected"]) else 1
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,21 @@
+.DS_Store
+.swiftpm/
+*.xcuserstate
+*.xcuserdata/
+__pycache__/
+*.pyc
+*.log
+*.dSYM/
+
+# Local builds and app bundles
+GameBridge/.build
+GameBridge/.build 2/
+GameBridge/dist/
+GameBridge.app
+
+# Machine-specific development data and verification records
+work
+folder-migration.json
+GameBridge/*verification.json
+GameBridge/*migration.json
+GameBridge/Development.plist

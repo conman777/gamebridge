@@ -1,0 +1,34 @@
+{
+  "base": "7b3fff76fa5178f6ce0141b2c776afa2a822f101",
+  "patch_sha256": "cdacc6d064f14f043ffca2f6c630665a4b84d57655c2863b7625f49113795123",
+  "cs2_previous_teb_crash_resolved": true,
+  "windows_arm64_threads_verified": true,
+  "arm64ec_threads_verified": false,
+  "x64_fex_verified": false,
+  "steam": false,
+  "cs2_playable": false,
+  "evidence": [
+    {
+      "path": "portable-probe/20260922-142559-boundary-program/result.json",
+      "result_sha256": "e52247a5d8c126aa768f5d56ee95ae7b95e79e7f8ee12d14ce4ff2e03dd1ddff",
+      "exit": 53
+    },
+    {
+      "path": "portable-probe/20260922-142637-boundary-aarch64-hostpages/result.json",
+      "result_sha256": "a713dab82ccc98ffb137ebb7adc34b2d58f7879d784f21e7a35bae527aa7eed5",
+      "exit": 0
+    },
+    {
+      "path": "portable-probe/20260922-143249-boundary-aarch64-mixed/result.json",
+      "result_sha256": "395e90519663a2eb9fa0465d22e635b556f87f135cf1997e59ca6e45fac992a8",
+      "exit": 53
+    },
+    {
+      "path": "portable-probe/20260922-143310-usd-aarch64/result.json",
+      "result_sha256": "20d2172c8856adec1096b93dc45415ddafe2d829e94ed29dae4fb2584c7840bf",
+      "exit": 0
+    }
+  ],
+  "fex_source_modified": false,
+  "next_dependency": "Explicit user approval for local FEX edits required by automatic approval review"
+}
