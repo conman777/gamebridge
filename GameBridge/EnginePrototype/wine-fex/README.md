@@ -7,15 +7,35 @@ IDs, TLS isolation and LastError through real kernel32, prints
 The Wine host and wineserver are thin arm64 Mach-O. This is an isolated
 development runtime, not a replacement for the app's existing runtime.
 
-**A real Wine prefix boots on this engine, and Steam's own client runs in it.**
-`wineboot` completes with 29 services (RpcSs, PlugPlay, nsiproxy) and network
-adapters are visible. The existing Steam client (`steam.exe`, 64-bit) and its
-Chromium browser (`steamwebhelper.exe` plus helper processes) start and stay up
-without crashes. Steam cannot connect yet: this Wine build has no GnuTLS, so
-Schannel/HTTPS is unavailable. Steam's two 32-bit graphics probes need FEX's
-WoW64 mode. CS2's `cs2.exe`, run standalone, still ends in its C runtime's
+**Steam's client runs on this engine with working TLS.** The prefix boots with
+29 services and network adapters; GnuTLS 3.8.13 (with Nettle 4.0 and GMP 6.3.0,
+built by `build-tls.py`) gives Schannel/HTTPS. Steam's Chromium browser starts,
+then overflows its main-thread stack in a callback loop: libcef calls win32u,
+which calls back into libcef through ntdll's user callback dispatcher, 585 times
+over. No window messages are involved; the frames near the top are DirectWrite.
+This Wine build has no FreeType, so it has no fonts at all, which is the
+leading suspect. CS2's `cs2.exe`, run standalone, still ends in its C runtime's
 `__fastfail(FAST_FAIL_INVALID_ARG)`. DXMT, graphics, input and performance
 remain unverified.
+
+## TLS and thread stacks — 23 September 2026
+
+- `build-tls.py` builds GMP, Nettle and GnuTLS from checksum-verified release
+  archives (checksums cross-checked with Homebrew's formulas) into
+  `stage/tls`. It compiles in `~/Library/Caches/GameBridge/tls-build`, because
+  libtool breaks on the "Application Support" path, and supplies a stand-in
+  `pkg-config` (this Mac has none; all library locations are passed explicitly).
+  Wine's configure picks it up and `run-portable.py` adds the stage to
+  `DYLD_FALLBACK_LIBRARY_PATH`, since Wine loads it by bare name.
+- The host TEB helper used by Wine's syscall dispatchers now reads the TSD slot
+  directly, using 16 bytes of stack instead of 704; both it and the PE-side
+  `NtCurrentTeb` return NULL for a thread without Wine thread data.
+- Portable mode reserves at least 8 MB per thread stack (address space only),
+  because FEX compiles on the guest thread's own stack.
+- On a stack overflow, portable mode logs the most frequent Windows-DLL
+  addresses on the stack, which exposes recursion loops.
+- Both runners disable Mono/Gecko by default: an automatic prefix update after a
+  Wine rebuild otherwise waits on their download dialog.
 
 ## Steam on the native engine — 23 September 2026
 

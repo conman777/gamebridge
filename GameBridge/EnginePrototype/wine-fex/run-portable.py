@@ -31,7 +31,10 @@ def main():
     parser.add_argument("--install-fex", action="store_true",
                         help="Install the 16 KB FEX build as this prefix's x64 translator (after wineboot)")
     parser.add_argument("--winedebug", default="-all,err+all")
-    parser.add_argument("--dll-overrides", help="WINEDLLOVERRIDES for this run, e.g. 'mscoree,mshtml=' to skip Mono/Gecko setup")
+    parser.add_argument("--dll-overrides", default="mscoree,mshtml=",
+                        help="WINEDLLOVERRIDES for this run. The default disables Mono/Gecko, which this "
+                             "engine does not ship; otherwise an automatic prefix update waits on their "
+                             "download dialog")
     parser.add_argument("--fex-env", action="append", default=[], metavar="FEX_NAME=VALUE")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -57,6 +60,10 @@ def main():
            if not k.startswith(("WINE", "DXMT", "DXVK", "FEX", "DYLD", "Steam", "STEAM"))}
     env.update(WINEPREFIX=str(prefix), WINESERVER=str(server), WINELOADER=str(host),
                WINELOADERNOEXEC="1", WINE_GAMEBRIDGE_PORTABLE="1", WINEDEBUG=args.winedebug, **fex_env)
+    tls = lab / "stage/tls/lib"
+    if (tls / "libgnutls.30.dylib").exists():
+        # Wine dlopens GnuTLS by bare name (build-tls.py stages it here).
+        env["DYLD_FALLBACK_LIBRARY_PATH"] = f"{tls}:/usr/local/lib:/usr/lib"
     if args.dll_overrides is not None:
         env["WINEDLLOVERRIDES"] = args.dll_overrides
 

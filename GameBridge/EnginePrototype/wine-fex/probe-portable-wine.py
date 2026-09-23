@@ -137,7 +137,8 @@ def main():
            if not k.startswith(("WINE", "DXMT", "DXVK", "FEX", "DYLD", "Steam", "STEAM"))}
     env.update(WINEPREFIX=str(prefix), WINESERVER=str(server), WINELOADER=str(host),
                WINELOADERNOEXEC="1", WINE_GAMEBRIDGE_PORTABLE="1",
-               WINEDEBUG="-all,err+all", DYLD_PRINT_LIBRARIES="1")
+               WINEDEBUG="-all,err+all", DYLD_PRINT_LIBRARIES="1",
+               WINEDLLOVERRIDES="mscoree,mshtml=")  # no Mono/Gecko: a prefix update would wait on them
     env.update(fex_env)
     if args.trace:
         env["WINEDEBUG"] += ",trace+seh,trace+module"

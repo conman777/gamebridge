@@ -52,6 +52,10 @@ def main():
                LDFLAGS=f'-arch arm64 -isysroot {sdk}',
                SDKROOT=sdk, GIT_TERMINAL_PROMPT="0", MAKEFLAGS="-j1", PWD=str(build))
     if args.phase == "configure":
+        tls = lab / "stage/tls"
+        if (tls / "lib/libgnutls.30.dylib").exists():
+            # No pkg-config here; point configure at the staged GnuTLS (build-tls.py).
+            env.update(GNUTLS_CFLAGS=f"-I{tls}/include", GNUTLS_LIBS=f"-L{tls}/lib -lgnutls")
         command = [str(source / "configure"), "--enable-archs=arm64ec,aarch64",
                    "--with-mingw=clang", "--without-x", "--disable-tests", "--without-freetype",
                    f"--prefix={lab / 'stage/wine-arm64'}"]
