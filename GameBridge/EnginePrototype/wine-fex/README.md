@@ -7,16 +7,32 @@ IDs, TLS isolation and LastError through real kernel32, prints
 The Wine host and wineserver are thin arm64 Mach-O. This is an isolated
 development runtime, not a replacement for the app's existing runtime.
 
-**A real Wine prefix now boots on this engine, and CS2 runs its own x64 code
-in it.** `wineboot -i` completes (exit 0) with services, explorer and 785 system
-files; the x64 fixture passes there too. CS2's `cs2.exe` loads USER32, GDI32,
-ADVAPI32 and the crypto stack (bcrypt, ncrypt, crypt32, wintrust), then its C
-runtime raises `__fastfail(FAST_FAIL_INVALID_ARG)` (c0000409 at 0x14001a294):
-some earlier call returned something CS2 did not expect. Which call is unknown;
-Wine's relay trace does not see calls from FEX-translated code. CS2 normally runs
-under Steam, so the next gate is Steam on this engine rather than more
-standalone runs. RpcSs still fails to open during boot. DXMT, graphics, input,
-networking and performance remain unverified.
+**A real Wine prefix boots on this engine, and Steam's own client runs in it.**
+`wineboot` completes with 29 services (RpcSs, PlugPlay, nsiproxy) and network
+adapters are visible. The existing Steam client (`steam.exe`, 64-bit) and its
+Chromium browser (`steamwebhelper.exe` plus helper processes) start and stay up
+without crashes. Steam cannot connect yet: this Wine build has no GnuTLS, so
+Schannel/HTTPS is unavailable. Steam's two 32-bit graphics probes need FEX's
+WoW64 mode. CS2's `cs2.exe`, run standalone, still ends in its C runtime's
+`__fastfail(FAST_FAIL_INVALID_ARG)`. DXMT, graphics, input and performance
+remain unverified.
+
+## Steam on the native engine — 23 September 2026
+
+Steam was started from its existing install folder (reached through `Z:`) in the
+isolated `full` prefix; the old engine's prefix is untouched. Fixes:
+
+- **Setup hung on Wine Mono.** `mscoree`'s registration waits for a Mono
+  download dialog. `run-portable.py --dll-overrides=mscoree,mshtml=` skips it;
+  `wineboot -u` then completes and registers all services, which also fixed
+  RpcSs and `GetAdaptersAddresses` (nsiproxy).
+- **`LDAPUR` shared-data reads.** FEX emits acquire loads for x86's ordering;
+  the emulator now decodes them. This got Chromium past `chrome_elf.dll`.
+- **Stack-free `NtCurrentTeb`.** The PE-side function now reads the TEB through
+  `TPIDRRO_EL0` and `__wine_teb_tsd_offset` directly. The previous host veneer
+  reserved 704 bytes per call and overflowed Chromium's 1 MB main stack.
+- Stack overflows and exhausted thread stacks are logged with the native symbol
+  and stack range in portable mode.
 
 ## Full prefix on the native engine — 23 September 2026
 

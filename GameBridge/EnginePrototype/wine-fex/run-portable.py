@@ -31,6 +31,7 @@ def main():
     parser.add_argument("--install-fex", action="store_true",
                         help="Install the 16 KB FEX build as this prefix's x64 translator (after wineboot)")
     parser.add_argument("--winedebug", default="-all,err+all")
+    parser.add_argument("--dll-overrides", help="WINEDLLOVERRIDES for this run, e.g. 'mscoree,mshtml=' to skip Mono/Gecko setup")
     parser.add_argument("--fex-env", action="append", default=[], metavar="FEX_NAME=VALUE")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -56,9 +57,11 @@ def main():
            if not k.startswith(("WINE", "DXMT", "DXVK", "FEX", "DYLD", "Steam", "STEAM"))}
     env.update(WINEPREFIX=str(prefix), WINESERVER=str(server), WINELOADER=str(host),
                WINELOADERNOEXEC="1", WINE_GAMEBRIDGE_PORTABLE="1", WINEDEBUG=args.winedebug, **fex_env)
+    if args.dll_overrides is not None:
+        env["WINEDLLOVERRIDES"] = args.dll_overrides
 
     result = {"engine": "native arm64 Wine + FEX (portable mode)", "prefix": str(prefix),
-              "command": args.command, "fex_env": fex_env}
+              "command": args.command, "fex_env": fex_env, "dll_overrides": args.dll_overrides}
     if args.install_fex:
         receipt = json.loads((lab / "fex-16k-build-result.json").read_text())
         dll = lab / "build/fex-arm64ec-16k/Bin/libarm64ecfex.dll"
