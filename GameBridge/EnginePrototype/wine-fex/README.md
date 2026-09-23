@@ -1,20 +1,97 @@
-# Native Wine/FEX integration status — 22 September 2026
+# Native Wine/FEX integration status — 23 September 2026
 
-A minimal **Windows ARM64 PE program now executes through the modified native Wine
-host**, using real Wine system libraries. It creates a second Windows thread,
-checks distinct thread IDs and TLS values across yields, checks LastError, writes
-its success marker through WriteFile, and exits 0. The passing fixture separates
-sections on 16 KB boundaries. This is an isolated development runtime, not a
-replacement for the app's existing runtime.
+**An x86-64 Windows program now runs through FEX on the native ARM64 Wine host,
+without Rosetta.** The x86_64 smoke fixture starts a second thread, checks thread
+IDs, TLS isolation and LastError through real kernel32, prints
+`GAMEBRIDGE_WINDOWS_ENTRY_PASS` and exits 0 (5/5 runs; `fex_verified: true`).
+The Wine host and wineserver are thin arm64 Mach-O. This is an isolated
+development runtime, not a replacement for the app's existing runtime.
 
-**CS2 now passes the former ARM64EC thread-data startup crash and reaches the
-x64 translator-loading step.** It then exits with `c0000135` because no translator
-is installed in the isolated prefix. The x64/FEX execution path, DXMT and Steam
-remain unverified. ARM64EC application execution and precompiled ARM64 binaries
-with direct x18 accesses remain unsupported.
-An ordinary 4 KB-aligned fixture still cannot temporarily make its import table
-writable when it shares a host page with executable code; it exits with a recorded
-error. The passing ARM64 fixture does not resolve that compatibility limit.
+**A real Wine prefix now boots on this engine, and CS2 runs its own x64 code
+in it.** `wineboot -i` completes (exit 0) with services, explorer and 785 system
+files; the x64 fixture passes there too. CS2's `cs2.exe` loads USER32, GDI32,
+ADVAPI32 and the crypto stack (bcrypt, ncrypt, crypt32, wintrust), then its C
+runtime raises `__fastfail(FAST_FAIL_INVALID_ARG)` (c0000409 at 0x14001a294):
+some earlier call returned something CS2 did not expect. Which call is unknown;
+Wine's relay trace does not see calls from FEX-translated code. CS2 normally runs
+under Steam, so the next gate is Steam on this engine rather than more
+standalone runs. RpcSs still fails to open during boot. DXMT, graphics, input,
+networking and performance remain unverified.
+
+## Full prefix on the native engine — 23 September 2026
+
+`build-wine.py build-all` builds the whole tree (8 jobs); `run-portable.py`
+runs any command in a named isolated prefix. Fixes needed to boot a prefix:
+
+- **Child processes used the wrong loader.** Running from a build tree, Wine
+  re-execs `loader/wine`, whose default Darwin layout is SIGKILLed on this Mac.
+  Portable mode now uses `loader/wine-16k-standard` beside it (`WINELOADER`
+  cannot be used: Wine rewrites it as a DOS path for children).
+- **execve EFAULT near the top of the address space.** Darwin's execve rejects
+  argument/environment strings in the top 1 MB of the address space even though
+  they are readable (verified in a standalone test). Wine put two environment
+  strings on a thread stack there; they are now static, and portable Wine keeps
+  a 2 MB margin below the host maximum. Exec failures are now logged with errno.
+- **win32u read the fixed shared-data address** with atomic loads. ntdll.so
+  exports `__wine_get_user_shared_data()` (the live mapping) and win32u uses it.
+- **Shared-data emulator coverage.** PE and translated code can read the
+  canonical page with any scalar load; the emulator now also decodes
+  register-offset, unscaled (`LDUR`) and load-acquire (`LDAR`, `LDAPR`) forms.
+  This fixed `RtlIsProcessorFeaturePresent`, which CS2 calls. Pair, vector and
+  sign-extending loads still fault.
+- **CPU ID registers from Wine itself.** Wine's macOS `get_core_id_regs_arm64`
+  stub now builds the values from `hw.optional.arm.FEAT_*` and
+  `hw.cachelinesize` (same mapping as `cpu-id-regs.c`), so wineboot writes the
+  registry keys FEX reads.
+- Unhandled-fault logs now name the native image and symbol for pc and lr.
+
+## x64 through FEX — 23 September 2026
+
+Four macOS obstacles stood between the built FEX DLL and running x64 code:
+
+1. **16 KB host pages.** Upstream FEX links with 4 KB sections, so code and
+   relocated data share a host page and relocation needs RWX. `build-fex.py
+   --align16k` links with `--section-alignment=16384` (build flag only).
+2. **x18 in static ARM64/ARM64EC code.** Darwin zeroes x18 on every kernel entry
+   (a busy loop is enough; verified locally). Wine now rewrites x18 reads when it
+   maps an image with native ARM code: `mov xd, x18`, `ldr/ldrh/ldrb [x18, #imm]`
+   and `add xd, x18, #imm` branch to stubs that load the TEB from
+   `*(TSD[thread_data_key])`, where the TSD base is `TPIDRRO_EL0 & ~7` (verified
+   against `pthread_getspecific` across 8 threads, 1.6M reads). Stubs live in the
+   zero tail of `.reloc`, which becomes executable; only ARM64/ARM64EC code-map
+   ranges are touched, never x64 ranges. 43 sites in ntdll and 71 in FEX
+   (including compiler-generated TLS accesses) are rewritten. ntdll exports the
+   slot offset as `__wine_teb_tsd_offset`.
+3. **x18 in FEX's generated code.** FEX's JIT emits TEB loads, so FEX itself
+   changes (`patches/fex-darwin-x18.patch`, 40 lines): `HostFeatures` carries
+   `WineTebTsdOffset`, filled from the ntdll export, and a `LoadTEB` emitter
+   helper uses it. With no offset it returns x18, so other hosts emit upstream code.
+4. **W+X memory.** Darwin refuses RWX mappings, `MAP_JIT` cannot be placed at a
+   fixed address (`EINVAL`) or re-protected, and a JIT mode switched inside a
+   signal handler is undone on return (all verified locally). Portable Wine
+   instead never asks the host for W+X: guest x64 pages are never executed by the
+   host, and ARM64EC pages that Windows marks W+X (FEX's code buffers) start
+   writable and flip between RW and RX on the fault that needs the other.
+
+Other fixes found on the way: ntdll's ARM64EC call guard now gets its cached EC
+bitmap in `LdrInitializeThunk`, because FEX's initialization makes guarded calls
+before `arm64ec_process_init` returns; the load-time W+X host-page rejection now
+applies only to images with native ARM code; and `cpu-id-regs.c` builds the
+AArch64 ID register values FEX needs (from `hw.optional.arm.FEAT_*` and
+`hw.cachelinesize`, since macOS traps EL0 reads of the ID registers and
+`CTR_EL0`). The runner writes them where wineboot would; Wine's own macOS
+implementation of that data is still a stub.
+
+Performance is unmeasured. Each newly compiled FEX block costs two page-protection
+faults, and threads sharing a code page can contend on its protection.
+
+Patches: `patches/portable-fex-x64.patch` (full Wine diff, superseding
+`portable-arm64ec-startup.patch`) and `patches/fex-darwin-x18.patch`. The FEX
+patch is AI-assisted and local to GameBridge: FEX's contribution policy forbids
+AI-generated code upstream, so it must not be submitted to FEX. Evidence:
+`portable-probe/20260923-080052-boundary-x86_64` (FEX pass, traced),
+`portable-probe/20260923-080109-boundary-program` (CS2 import stop). The earlier
+ARM64 thread, W+X rejection and live shared-data probes still pass.
 
 ## Verified locally
 

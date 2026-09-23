@@ -21,7 +21,15 @@ def main():
     parser.add_argument("--trace", action="store_true", help="Trace module loading and exceptions in this isolated process")
     parser.add_argument("--program", type=Path, help="Diagnose startup of an existing executable; never reports a game pass")
     parser.add_argument("--fex", action="store_true", help="Install the verified local FEX build into this isolated prefix")
+    parser.add_argument("--fex-16k", action="store_true", help="With --fex, use the 16 KB section-aligned FEX build")
+    parser.add_argument("--fex-env", action="append", default=[], metavar="FEX_NAME=VALUE",
+                        help="With --fex, pass an explicit FEX configuration variable (repeatable)")
     args = parser.parse_args()
+    if (args.fex_16k or args.fex_env) and not args.fex:
+        parser.error("--fex-16k and --fex-env require --fex")
+    fex_env = dict(item.split("=", 1) for item in args.fex_env if "=" in item)
+    if len(fex_env) != len(args.fex_env) or not all(k.startswith("FEX_") for k in fex_env):
+        parser.error("--fex-env takes FEX_NAME=VALUE")
     if args.program and (args.probe != "boundary" or args.fixture != "aarch64"):
         parser.error("--program must be used without --fixture or a non-boundary probe")
     root = Path(__file__).resolve().parents[3]
@@ -71,16 +79,25 @@ def main():
     prefix = (lab / "prefixes/gamebridge-portable").resolve()
     prefix.mkdir(parents=True, exist_ok=True)
     fex_receipt = None
+    result_cpu_id_regs = None
     if args.fex:
-        fex_receipt = json.loads((lab / "fex-build-result.json").read_text())
-        fex_dll = lab / "build/fex-arm64ec/Bin/libarm64ecfex.dll"
+        fex_builds = {False: ("fex-build-result.json", "build/fex-arm64ec"),
+                      True: ("fex-16k-build-result.json", "build/fex-arm64ec-16k")}
+        receipt_name, build_dir = fex_builds[args.fex_16k]
+        fex_receipt = json.loads((lab / receipt_name).read_text())
+        fex_dll = lab / build_dir / "Bin/libarm64ecfex.dll"
         if not fex_receipt.get("phase_passed") or digest(fex_dll) != fex_receipt.get("artifact", {}).get("sha256"):
             raise SystemExit("FEX DLL differs from passing build receipt")
         target = prefix / "drive_c/windows/system32/libarm64ecfex.dll"
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.is_symlink():
-            if target.resolve() != fex_dll.resolve():
+            known = {(lab / d / "Bin/libarm64ecfex.dll").resolve() for _, d in fex_builds.values()}
+            if target.resolve() not in known:
                 raise SystemExit("Unexpected FEX DLL symlink in isolated prefix")
+            if target.resolve() != fex_dll.resolve():
+                # Switch only between this lab's own verified FEX builds.
+                target.unlink()
+                target.symlink_to(fex_dll.resolve())
         elif target.exists():
             raise SystemExit("Refusing to replace an existing FEX DLL")
         else:
@@ -99,11 +116,29 @@ def main():
             section = contents.split(key, 1)[1].split("\n[", 1)[0]
             if value not in section:
                 raise SystemExit("Isolated prefix already selects a different x64 translator")
+        # FEX reads host ID registers from the processor key that wineboot normally
+        # creates; this minimal prefix has no wineboot, and Wine's macOS source is a stub.
+        helper = out / "cpu-id-regs"
+        subprocess.run(["/usr/bin/clang", "-Wall", "-Werror", "-O2", "-arch", "arm64",
+                        str(Path(__file__).with_name("cpu-id-regs.c")), "-o", str(helper)], check=True, timeout=60)
+        id_regs = dict(line.split() for line in subprocess.run([str(helper)], check=True, capture_output=True,
+                                                                text=True, timeout=10).stdout.splitlines())
+        cpu_key = r"[Hardware\\Description\\System\\CentralProcessor\\0]"
+        cpu_values = "".join('"CP %s"=hex(b):%s\n' % (reg.upper(), ",".join("%02x" % b for b in int(val, 16).to_bytes(8, "little")))
+                             for reg, val in sorted(id_regs.items()))
+        contents = registry.read_text()
+        if cpu_key in contents:
+            if cpu_values not in contents.split(cpu_key, 1)[1]:
+                raise SystemExit("Isolated prefix has different processor ID registers")
+        else:
+            registry.write_text(contents + "\n" + cpu_key + "\n" + cpu_values)
+        result_cpu_id_regs = id_regs
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("WINE", "DXMT", "DXVK", "FEX", "DYLD", "Steam", "STEAM"))}
     env.update(WINEPREFIX=str(prefix), WINESERVER=str(server), WINELOADER=str(host),
                WINELOADERNOEXEC="1", WINE_GAMEBRIDGE_PORTABLE="1",
                WINEDEBUG="-all,err+all", DYLD_PRINT_LIBRARIES="1")
+    env.update(fex_env)
     if args.trace:
         env["WINEDEBUG"] += ",trace+seh,trace+module"
     if args.probe != "boundary":
@@ -132,7 +167,7 @@ def main():
               "script_sha256": digest(__file__),
               "build_receipt": build_receipt,
               "pe_build_receipt": pe_build_receipt,
-              "fex_build_receipt": fex_receipt,
+              "fex_build_receipt": fex_receipt, "fex_env": fex_env, "cpu_id_regs": result_cpu_id_regs,
               "binaries": {str(p): digest(p) for p in (host, server, ntdll, fixture)},
               "pe_modules": {str(p): digest(p) for p in pe_modules if p.is_file()}}
     log_path = out / "runtime.log"
@@ -162,6 +197,8 @@ def main():
     result["fex_image_mapped"] = any("mapping PE file" in line and "libarm64ecfex.dll" in line for line in output.splitlines())
     result["windows_fixture_verified"] = (not args.program and args.probe == "boundary" and args.fixture != "integration"
         and result["exit"] == 0 and "GAMEBRIDGE_WINDOWS_ENTRY_PASS kernel32=real" in output)
+    # An x64 fixture can only reach its success marker through the translator.
+    result["fex_verified"] = bool(args.fex and args.fixture == "x86_64" and result["windows_fixture_verified"])
     result["writable_executable_overlap_rejected"] = (args.probe == "boundary"
         and args.fixture == "aarch64-mixed" and isinstance(result["exit"], int) and result["exit"] != 0
         and "portable image has writable/executable host-page overlap" in output

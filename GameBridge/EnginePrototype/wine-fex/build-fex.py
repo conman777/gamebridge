@@ -24,13 +24,16 @@ SUBMODULES = ["External/rpmalloc", "External/unordered_dense", "External/xxhash"
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("phase", choices=["prepare", "configure", "build"])
+    parser.add_argument("--align16k", action="store_true",
+                        help="Separate sections on 16 KB boundaries to match Apple Silicon host pages")
     args = parser.parse_args()
     workspace = Path(__file__).resolve().parents[3]
     lab = (workspace / "work/gamebridge-wine-fex").resolve()
     if not lab.is_relative_to(Path.home() / "Library/Application Support/GameBridge/Development"):
         raise SystemExit("Build output must remain outside iCloud in GameBridge Development")
     source = lab / "sources/FEX"
-    build = lab / "build/fex-arm64ec"
+    variant = "fex-16k" if args.align16k else "fex"
+    build = lab / ("build/fex-arm64ec-16k" if args.align16k else "build/fex-arm64ec")
     tools = workspace / "work/gamebridge-metal-lab/build-tools"
     cmake = tools / "lib/python3.9/site-packages/cmake/data/bin/cmake"
     ninja = tools / "bin/ninja"
@@ -50,7 +53,7 @@ def main():
     if any(line.startswith("??") for line in status.splitlines()):
         raise SystemExit("Untracked FEX sources must be recorded before building")
     (lab / "logs").mkdir(parents=True, exist_ok=True)
-    result = {"phase": args.phase, "source_sha": FEX_SHA, "workers": 1,
+    result = {"phase": args.phase, "variant": variant, "source_sha": FEX_SHA, "workers": 1,
               "source_status": status.splitlines(),
               "source_diff_sha256": hashlib.sha256(source_diff).hexdigest(),
               "phase_passed": False, "wine_fex_runtime_verified": False,
@@ -84,17 +87,20 @@ def main():
                    f"-DGIT_EXECUTABLE={git}",
                    f"-DCMAKE_INSTALL_PREFIX={lab / 'stage/fex-arm64ec'}",
                    "-DCMAKE_INSTALL_LIBDIR=lib/wine/aarch64-windows"]
+        if args.align16k:
+            # A 4 KB layout places code and relocated data in one 16 KB host page.
+            command.append("-DCMAKE_SHARED_LINKER_FLAGS=-Wl,--section-alignment=16384")
         timeout = 180
     else:
         command = [str(cmake), "--build", str(build), "--target", "arm64ecfex", "--parallel", "1"]
         timeout = 3600
     result["command"] = command
-    log_path = lab / "logs" / ("fex-" + args.phase + ".log")
+    log_path = lab / "logs" / (variant + "-" + args.phase + ".log")
     result["log"] = str(log_path)
-    patch_path = lab / "logs" / ("fex-" + args.phase + "-source.patch")
+    patch_path = lab / "logs" / (variant + "-" + args.phase + "-source.patch")
     patch_path.write_bytes(source_diff)
     result["source_patch"] = str(patch_path)
-    print(f"FEX {args.phase}; one worker; log: {log_path}", flush=True)
+    print(f"FEX {args.phase} ({variant}); one worker; log: {log_path}", flush=True)
     start = time.monotonic()
     with log_path.open("w") as log:
         try:
@@ -131,7 +137,8 @@ def main():
             machine = int.from_bytes(data[pe+4:pe+6], "little")
             if (data[:2] != b"MZ" or data[pe:pe+4] != b"PE\0\0" or
                 machine not in (0xA641, 0x8664) or
-                "Format: COFF-ARM64EC\n" not in inspection.stdout or not required <= actual):
+                "Format: COFF-ARM64EC\n" not in inspection.stdout or not required <= actual or
+                (args.align16k and "SectionAlignment: 16384\n" not in inspection.stdout)):
                 result.update(phase_passed=False, returncode=1,
                               error="FEX DLL architecture or exports do not match ARM64EC requirements")
             else:
@@ -139,7 +146,7 @@ def main():
                                            exports=sorted(actual))
         else:
             result.update(phase_passed=False, returncode=1, error="Expected DLL is missing")
-    (lab / ("fex-" + args.phase + "-result.json")).write_text(json.dumps(result, indent=2) + "\n")
+    (lab / (variant + "-" + args.phase + "-result.json")).write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2), flush=True)
     return result["returncode"]
 

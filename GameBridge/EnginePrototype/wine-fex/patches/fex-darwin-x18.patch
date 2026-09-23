@@ -1,0 +1,140 @@
+diff --git a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
+index 3ebadb5..fedf868 100644
+--- a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
++++ b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
+@@ -807,7 +807,7 @@ void Arm64Emitter::FillStaticRegs(FillStaticRegOptions Options) {
+ 
+ #ifdef ARCHITECTURE_arm64ec
+   // Load STATE in from the CPU area as x28 is not callee saved in the ARM64EC ABI.
+-  ldr(TmpReg.X(), ARMEmitter::Reg::r18, TEB_CPU_AREA_OFFSET);
++  ldr(TmpReg.X(), LoadTEB(TmpReg.X()), TEB_CPU_AREA_OFFSET);
+   ldr(STATE, TmpReg, CPU_AREA_EMULATOR_DATA_OFFSET);
+ #endif
+ 
+@@ -1012,6 +1012,21 @@ size_t Arm64Emitter::PushDynamicRegs(ARMEmitter::Register TmpReg) {
+   return SPOffset;
+ }
+ 
++#ifdef ARCHITECTURE_arm64ec
++ARMEmitter::XRegister Arm64Emitter::LoadTEB(ARMEmitter::XRegister Scratch) {
++  const auto Offset = EmitterCTX->HostFeatures.WineTebTsdOffset;
++  if (!Offset) {
++    return ARMEmitter::XReg::x18;
++  }
++  // The low bits of TPIDRRO_EL0 may carry the CPU number.
++  mrs(Scratch, ARMEmitter::SystemRegister::TPIDRRO_EL0);
++  and_(ARMEmitter::Size::i64Bit, Scratch, Scratch, ~7ULL);
++  ldr(Scratch, Scratch, Offset);
++  ldr(Scratch, Scratch, 0);
++  return Scratch;
++}
++#endif
++
+ void Arm64Emitter::PopDynamicRegs() {
+   const auto CanUseSVE256 = EmitterCTX->HostFeatures.SupportsSVE256;
+ 
+diff --git a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.h b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.h
+index 5ad6e7b..81517d2 100644
+--- a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.h
++++ b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.h
+@@ -193,6 +193,12 @@ protected:
+   void PopVectorRegisters(bool SVERegs, std::span<const ARMEmitter::VRegister> VRegs);
+   void PopGeneralRegisters(std::span<const ARMEmitter::Register> Regs);
+ 
++#ifdef ARCHITECTURE_arm64ec
++  // Returns a register holding the TEB: x18, or Scratch loaded through Wine's TSD slot
++  // when the host does not preserve x18.
++  ARMEmitter::XRegister LoadTEB(ARMEmitter::XRegister Scratch);
++#endif
++
+   // Returns stack size consumed for pushing dynamic registers.
+   size_t PushDynamicRegs(ARMEmitter::Register TmpReg);
+   void PopDynamicRegs();
+diff --git a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
+index b174dab..7d22d6e 100644
+--- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
+@@ -150,7 +150,7 @@ void Dispatcher::EmitDispatcher() {
+   // Clobbers TMP1/2
+   // Check the EC code bitmap incase we need to exit the JIT to call into native code.
+   ARMEmitter::ForwardLabel l_NotECCode;
+-  ldr(TMP1, ARMEmitter::XReg::x18, TEB_PEB_OFFSET);
++  ldr(TMP1, LoadTEB(TMP1), TEB_PEB_OFFSET);
+   ldr(TMP1, TMP1, PEB_EC_CODE_BITMAP_OFFSET);
+ 
+   lsr(ARMEmitter::Size::i64Bit, TMP2, RipReg, 18);
+@@ -258,7 +258,7 @@ void Dispatcher::EmitDispatcher() {
+ #endif
+ 
+ #ifdef ARCHITECTURE_arm64ec
+-    ldr(TMP2, ARMEmitter::XReg::x18, TEB_CPU_AREA_OFFSET);
++    ldr(TMP2, LoadTEB(TMP2), TEB_CPU_AREA_OFFSET);
+     LoadConstant(ARMEmitter::Size::i32Bit, TMP1, 1);
+     strb(TMP1.W(), TMP2, CPU_AREA_IN_SYSCALL_CALLBACK_OFFSET);
+ #endif
+@@ -266,7 +266,7 @@ void Dispatcher::EmitDispatcher() {
+     Body();
+ 
+ #ifdef ARCHITECTURE_arm64ec
+-    ldr(TMP2, ARMEmitter::XReg::x18, TEB_CPU_AREA_OFFSET);
++    ldr(TMP2, LoadTEB(TMP2), TEB_CPU_AREA_OFFSET);
+     strb(ARMEmitter::WReg::zr, TMP2, CPU_AREA_IN_SYSCALL_CALLBACK_OFFSET);
+ #endif
+ 
+diff --git a/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp b/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
+index 6e8df95..12907b2 100644
+--- a/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
+@@ -366,7 +366,7 @@ DEF_OP(MonoBackpatcherWrite) {
+   }
+ 
+ #ifdef ARCHITECTURE_arm64ec
+-  ldr(TMP2, ARMEmitter::XReg::x18, TEB_CPU_AREA_OFFSET);
++  ldr(TMP2, LoadTEB(TMP2), TEB_CPU_AREA_OFFSET);
+   LoadConstant(ARMEmitter::Size::i32Bit, TMP1, 1);
+   strb(TMP1.W(), TMP2, CPU_AREA_IN_SYSCALL_CALLBACK_OFFSET);
+ #endif
+@@ -379,7 +379,7 @@ DEF_OP(MonoBackpatcherWrite) {
+   }
+ 
+ #ifdef ARCHITECTURE_arm64ec
+-  ldr(TMP2, ARMEmitter::XReg::x18, TEB_CPU_AREA_OFFSET);
++  ldr(TMP2, LoadTEB(TMP2), TEB_CPU_AREA_OFFSET);
+   strb(ARMEmitter::WReg::zr, TMP2, CPU_AREA_IN_SYSCALL_CALLBACK_OFFSET);
+ #endif
+ 
+diff --git a/FEXCore/include/FEXCore/Core/HostFeatures.h b/FEXCore/include/FEXCore/Core/HostFeatures.h
+index 71e910e..3b9555d 100644
+--- a/FEXCore/include/FEXCore/Core/HostFeatures.h
++++ b/FEXCore/include/FEXCore/Core/HostFeatures.h
+@@ -87,6 +87,10 @@ struct HostFeatures {
+ 
+   // The Linux PID of this process. Useful for punching through perf-top information.
+   uint32_t ProcessPID {};
+-  uint32_t pad2 {};
++
++  // Darwin clears x18 on kernel entry, so Wine there publishes the byte offset of its
++  // thread data slot in the TSD array at TPIDRRO_EL0; that slot's first field is the TEB.
++  // Zero means x18 holds the TEB as on Windows and Linux.
++  uint32_t WineTebTsdOffset {};
+ };
+ } // namespace FEXCore
+diff --git a/Source/Windows/Common/CPUFeatures.cpp b/Source/Windows/Common/CPUFeatures.cpp
+index c033db8..10cb106 100644
+--- a/Source/Windows/Common/CPUFeatures.cpp
++++ b/Source/Windows/Common/CPUFeatures.cpp
+@@ -86,6 +86,14 @@ FEXCore::HostFeatures CPUFeatures::FetchHostFeatures(bool IsWine, FEXCore::HostF
+   HostFeatures.HostType = HostType;
+   HostFeatures.ProcessPID = ProcessPID;
+ 
++  if (IsWine) {
++    const auto* TebTsdOffset =
++      reinterpret_cast<const ULONG_PTR*>(GetProcAddress(GetModuleHandleA("ntdll.dll"), "__wine_teb_tsd_offset"));
++    if (TebTsdOffset) {
++      HostFeatures.WineTebTsdOffset = static_cast<uint32_t>(*TebTsdOffset);
++    }
++  }
++
+   if (HostType == FEXCore::HostFeatures::HostTypeEnum::Wow64) {
+     // AVX is unsupported for WOW64
+     HostFeatures.SupportsAVX = false;

@@ -15,7 +15,7 @@ WINE_SHA = "7b3fff76fa5178f6ce0141b2c776afa2a822f101"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=["configure", "build-host", "build-pe-core", "build-support", "version"])
+    parser.add_argument("phase", choices=["configure", "build-host", "build-pe-core", "build-support", "build-all", "version"])
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[3]
     # Preserve the no-space workspace symlink spelling for Autoconf/Make;
@@ -62,6 +62,12 @@ def main():
     elif args.phase == "build-pe-core":
         command = ["/usr/bin/make", "-j1", "dlls/ntdll/all", "dlls/kernelbase/all", "dlls/kernel32/all"]
         timeout = 1800
+    elif args.phase == "build-all":
+        # Every DLL and program (wineboot, services, explorer) for a real prefix.
+        # Parallel: the whole tree takes hours with one worker.
+        command = ["/usr/bin/make", "-j8"]
+        env["MAKEFLAGS"] = "-j8"
+        timeout = 4 * 3600
     elif args.phase == "build-support":
         command = ["/usr/bin/make", "-j1", "nls/all", "dlls/apisetschema/all"]
         timeout = 300
@@ -83,7 +89,7 @@ def main():
               "script_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
               "process_helper_sha256": hashlib.sha256(Path(__file__).with_name("process_group.py").read_bytes()).hexdigest(),
               "compiler_sha256": compiler_hash, "source_patch": str(patch_path),
-              "command": command, "workers": 1, "phase_passed": False,
+              "command": command, "workers": 8 if args.phase == "build-all" else 1, "phase_passed": False,
               "scope": "isolated Wine build targets; runtime execution unverified; font support omitted",
               "windows_fixture_verified": False, "wine_fex_dxmt_verified": False}
     print(f"Wine {args.phase}; one worker; log: {log_path}", flush=True)
