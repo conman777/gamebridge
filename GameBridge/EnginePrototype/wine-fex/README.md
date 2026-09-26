@@ -7,22 +7,36 @@ IDs, TLS isolation and LastError through real kernel32, prints
 The Wine host and wineserver are thin arm64 Mach-O. This is an isolated
 development runtime, not a replacement for the app's existing runtime.
 
-**Steam's client runs on this engine with working TLS.** The prefix boots with
-29 services and network adapters; GnuTLS 3.8.13 (with Nettle 4.0 and GMP 6.3.0,
-built by `build-tls.py`) gives Schannel/HTTPS. Steam's Chromium browser starts,
-then overflows its main-thread stack in a callback loop: libcef calls win32u,
-which calls back into libcef through ntdll's user callback dispatcher, 585 times
-over. No window messages are involved; the frames near the top are DirectWrite.
-This Wine build has no FreeType, so it has no fonts at all, which is the
-leading suspect. CS2's `cs2.exe`, run standalone, still ends in its C runtime's
-`__fastfail(FAST_FAIL_INVALID_ARG)`. DXMT, graphics, input and performance
-remain unverified.
+**Steam's client and its Chromium browser now run on this engine without
+crashing** for the length of a 4-minute test: TLS works (GnuTLS), fonts work
+(FreeType), the prefix boots with its services and network adapters, and
+Chromium's helper processes start. Whether Steam's window appears and renders
+has not been checked yet. CS2's `cs2.exe`, run standalone, still ends in its C
+runtime's `__fastfail(FAST_FAIL_INVALID_ARG)`. DXMT, graphics, input and
+performance remain unverified.
+
+## Fonts and thread contexts — 26 September 2026
+
+- `build-host-libs.py` (formerly `build-tls.py`) builds every native library
+  Wine loads at run time into `stage/host`, one table entry per library. It now
+  includes FreeType 2.14.3 (checksum-verified, macOS zlib/bzip2, no PNG,
+  HarfBuzz or Brotli); Wine is configured with FreeType instead of
+  `--without-freetype`. With fonts available, Chromium's win32u callback loop
+  is gone.
+- **Thread contexts erased the TEB.** Wine's syscall dispatcher saves the TEB
+  in the frame's x18 slot and reloads it from there. On Windows X18 is always
+  the TEB, but on Darwin a captured context carries x18 = 0, so
+  `NtSetContextThread` (used by suspend/resume in Chromium and FEX) overwrote
+  the slot and the next syscall read a NULL TEB. Portable mode no longer writes
+  X18 from a context, and the dispatcher re-reads the TEB with the TSD helper.
+  This removed the recursive exception storms and the resulting stack
+  overflows.
 
 ## TLS and thread stacks — 23 September 2026
 
-- `build-tls.py` builds GMP, Nettle and GnuTLS from checksum-verified release
+- `build-host-libs.py` builds GMP, Nettle and GnuTLS from checksum-verified release
   archives (checksums cross-checked with Homebrew's formulas) into
-  `stage/tls`. It compiles in `~/Library/Caches/GameBridge/tls-build`, because
+  `stage/host`. It compiles in `~/Library/Caches/GameBridge/host-libs-build`, because
   libtool breaks on the "Application Support" path, and supplies a stand-in
   `pkg-config` (this Mac has none; all library locations are passed explicitly).
   Wine's configure picks it up and `run-portable.py` adds the stage to

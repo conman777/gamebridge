@@ -52,12 +52,16 @@ def main():
                LDFLAGS=f'-arch arm64 -isysroot {sdk}',
                SDKROOT=sdk, GIT_TERMINAL_PROMPT="0", MAKEFLAGS="-j1", PWD=str(build))
     if args.phase == "configure":
-        tls = lab / "stage/tls"
-        if (tls / "lib/libgnutls.30.dylib").exists():
-            # No pkg-config here; point configure at the staged GnuTLS (build-tls.py).
-            env.update(GNUTLS_CFLAGS=f"-I{tls}/include", GNUTLS_LIBS=f"-L{tls}/lib -lgnutls")
+        # No pkg-config here; point configure at the libraries build-host-libs.py staged.
+        host = lab / "stage/host"
+        if (host / "lib/libgnutls.30.dylib").exists():
+            env.update(GNUTLS_CFLAGS=f"-I{host}/include", GNUTLS_LIBS=f"-L{host}/lib -lgnutls")
+        freetype = (host / "lib/libfreetype.6.dylib").exists()
+        if freetype:
+            env.update(FREETYPE_CFLAGS=f"-I{host}/include/freetype2", FREETYPE_LIBS=f"-L{host}/lib -lfreetype")
         command = [str(source / "configure"), "--enable-archs=arm64ec,aarch64",
-                   "--with-mingw=clang", "--without-x", "--disable-tests", "--without-freetype",
+                   "--with-mingw=clang", "--without-x", "--disable-tests",
+                   *([] if freetype else ["--without-freetype"]),
                    f"--prefix={lab / 'stage/wine-arm64'}"]
         timeout = 300
     elif args.phase == "build-host":
