@@ -31,17 +31,27 @@ def main():
     parser.add_argument("--install-fex", action="store_true",
                         help="Install the 16 KB FEX build as this prefix's x64 translator (after wineboot)")
     parser.add_argument("--winedebug", default="-all,err+all")
+    parser.add_argument("--keep-server", action="store_true",
+                        help="Leave the prefix's wineserver running, e.g. to inspect a program started by another run")
     parser.add_argument("--dll-overrides", default="mscoree,mshtml=",
                         help="WINEDLLOVERRIDES for this run. The default disables Mono/Gecko, which this "
                              "engine does not ship; otherwise an automatic prefix update waits on their "
                              "download dialog")
     parser.add_argument("--fex-env", action="append", default=[], metavar="FEX_NAME=VALUE")
+    parser.add_argument("--dll-path", action="append", default=[], type=Path,
+                        help="Add-on DLL directory searched before Wine's builtins (WINEDLLPATH), "
+                             "e.g. work/gamebridge-wine-fex/stage/dxmt")
+    parser.add_argument("--env", action="append", default=[], metavar="NAME=VALUE",
+                        help="Extra environment for the program (not WINE*/DYLD*), e.g. SDL_RENDER_DRIVER=software")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if not args.install_fex and not args.command:
         parser.error("give a command, --install-fex, or both")
     if not args.prefix.replace("-", "").isalnum():
         parser.error("prefix name must be alphanumeric")
+    extra_env = dict(item.split("=", 1) for item in args.env if "=" in item)
+    if len(extra_env) != len(args.env) or any(k.startswith(("WINE", "DYLD")) for k in extra_env):
+        parser.error("--env takes NAME=VALUE and cannot set WINE* or DYLD* variables")
     fex_env = dict(item.split("=", 1) for item in args.fex_env if "=" in item)
     if len(fex_env) != len(args.fex_env) or not all(k.startswith("FEX_") for k in fex_env):
         parser.error("--fex-env takes FEX_NAME=VALUE")
@@ -59,16 +69,28 @@ def main():
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("WINE", "DXMT", "DXVK", "FEX", "DYLD", "Steam", "STEAM"))}
     env.update(WINEPREFIX=str(prefix), WINESERVER=str(server), WINELOADER=str(host),
-               WINELOADERNOEXEC="1", WINE_GAMEBRIDGE_PORTABLE="1", WINEDEBUG=args.winedebug, **fex_env)
+               WINELOADERNOEXEC="1", WINE_GAMEBRIDGE_PORTABLE="1", WINEDEBUG=args.winedebug, **fex_env, **extra_env)
     host_libs = lab / "stage/host/lib"
     if host_libs.is_dir():
         # Wine dlopens GnuTLS, FreeType etc. by bare name (build-host-libs.py stages them).
         env["DYLD_FALLBACK_LIBRARY_PATH"] = f"{host_libs}:/usr/local/lib:/usr/lib"
+    addon_links = []
+    if args.dll_path:
+        env["WINEDLLPATH"] = ":".join(str(path.resolve()) for path in args.dll_path)
+        # Outside prefix bootstrap Wine loads a builtin only when system32 has a file of
+        # that name. Give add-on DLLs that Wine itself lacks (e.g. winemetal) an entry.
+        system32 = prefix / "drive_c/windows/system32"
+        for addon in (path / "aarch64-windows" for path in args.dll_path):
+            for dll in sorted(addon.glob("*.dll")):
+                target = system32 / dll.name
+                if system32.is_dir() and not target.exists() and not target.is_symlink():
+                    target.symlink_to(dll.resolve())
+                    addon_links.append(dll.name)
     if args.dll_overrides is not None:
         env["WINEDLLOVERRIDES"] = args.dll_overrides
 
     result = {"engine": "native arm64 Wine + FEX (portable mode)", "prefix": str(prefix),
-              "command": args.command, "fex_env": fex_env, "dll_overrides": args.dll_overrides}
+              "command": args.command, "fex_env": fex_env, "env": extra_env, "dll_path": [str(p) for p in args.dll_path], "addon_links": addon_links, "dll_overrides": args.dll_overrides}
     if args.install_fex:
         receipt = json.loads((lab / "fex-16k-build-result.json").read_text())
         dll = lab / "build/fex-arm64ec-16k/Bin/libarm64ecfex.dll"
@@ -107,8 +129,9 @@ def main():
                 result["exit"] = "timeout"
         result["log"] = str(log_path)
 
-    cleanup = run_bounded([str(server), "-k"], env=env, capture_output=True, timeout=10)
-    result["server_cleanup_exit"] = cleanup.returncode
+    if not args.keep_server:
+        cleanup = run_bounded([str(server), "-k"], env=env, capture_output=True, timeout=10)
+        result["server_cleanup_exit"] = cleanup.returncode
     (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     print("Report: " + str(out / "result.json"))
     print(json.dumps({k: result.get(k) for k in ("exit", "fex_registry_exit", "server_cleanup_exit")}))

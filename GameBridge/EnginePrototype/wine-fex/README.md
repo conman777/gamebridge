@@ -7,13 +7,39 @@ IDs, TLS isolation and LastError through real kernel32, prints
 The Wine host and wineserver are thin arm64 Mach-O. This is an isolated
 development runtime, not a replacement for the app's existing runtime.
 
-**Steam's client and its Chromium browser now run on this engine without
-crashing** for the length of a 4-minute test: TLS works (GnuTLS), fonts work
-(FreeType), the prefix boots with its services and network adapters, and
-Chromium's helper processes start. Whether Steam's window appears and renders
-has not been checked yet. CS2's `cs2.exe`, run standalone, still ends in its C
-runtime's `__fastfail(FAST_FAIL_INVALID_ARG)`. DXMT, graphics, input and
-performance remain unverified.
+**Direct3D 11 now works on this engine, with no Rosetta.** DXMT (Direct3D 11/10
+-> Metal) is built as ARM64EC with an arm64 `winemetal.so`. An x64 test program
+translated by FEX creates a feature level 11_0 device, compiles and runs Shader
+Model 5 shaders with correct pixels, presents 5,714 frames without device loss
+(present p50 1.4 ms, p99 8.3 ms) and passes all nine pixel checks across
+resizing and swap-chain recreation. Steam's client and Chromium browser run
+without crashing; Steam's window was black before Direct3D existed and has not
+been rechecked with DXMT. CS2 has not been run with DXMT yet. Input, audio,
+32-bit programs and performance remain unverified.
+
+## Direct3D 11 through DXMT — 1 October 2026
+
+- `build-llvm.py` builds LLVM 15 libraries for arm64 (DXMT's DXBC -> AIR shader
+  converter) from the pinned source in the Metal lab: no tools, no targets,
+  assertions off.
+- `build-dxmt.py` cross-builds pinned DXMT v0.80 (`589adb7`) in one Meson run:
+  ARM64EC `d3d11`, `dxgi`, `d3d10core`, `winemetal` (16 KB sections, static
+  libc++) and arm64 `winemetal.so` linked against this Wine. Changes
+  (`patches/dxmt-arm64ec.patch`): the window bridge uses Wine's exported Mac
+  driver functions instead of Wine 8's private structures; `page_size` option
+  (16384 natively, for Metal no-copy buffers); two missing standard includes; and
+  the public Metal atomic API instead of an internal builtin whose signature
+  changed.
+- Wine exports `OnMainThread`, `macdrv_get_cocoa_window` and the three Metal
+  view functions from `winemac.so`.
+- Portable mode searches `WINEDLLPATH` before the build tree, so add-ons such as
+  DXMT replace Wine's builtins. `run-portable.py --dll-path` sets it and links
+  add-on DLLs that Wine lacks (winemetal) into `system32`. Use with
+  `--dll-overrides='mscoree,mshtml=;d3d11,dxgi,d3d10core=b'`.
+- Wine's loader rewrote the x18 reads in DXMT's own DLLs too (6 in d3d11, 5 in
+  dxgi, 3 in winemetal), as intended for any ARM64EC code.
+- DXMT is ARM64EC-only: pure ARM64 Windows programs cannot load it (c000007b).
+  Games are x64, so this covers them; an ARM64X build would be needed otherwise.
 
 ## Fonts and thread contexts — 26 September 2026
 

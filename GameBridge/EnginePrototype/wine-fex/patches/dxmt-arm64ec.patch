@@ -1,0 +1,206 @@
+diff --git a/include/ftl.hpp b/include/ftl.hpp
+index c20f48f..63ecef2 100644
+--- a/include/ftl.hpp
++++ b/include/ftl.hpp
+@@ -3,6 +3,7 @@
+ #include <utility>
+ #include <vector>
+ #include <algorithm>
++#include <iterator>
+ 
+ template <class Tp, typename Func>
+ auto operator | (const std::vector<Tp> &vec, Func &&f)  {
+diff --git a/meson.build b/meson.build
+index e10c901..743d3d6 100644
+--- a/meson.build
++++ b/meson.build
+@@ -137,7 +137,8 @@ if dxmt_debug
+ add_project_arguments('-DDXMT_DEBUG=1', language: 'cpp')
+ endif
+ 
+-add_project_arguments('-DDXMT_PAGE_SIZE=4096', language: 'cpp')
++# Host page size for Metal no-copy buffers: 4 KB under Rosetta, 16 KB natively on Apple silicon.
++add_project_arguments('-DDXMT_PAGE_SIZE=' + get_option('page_size').to_string(), language: 'cpp')
+ 
+ dxmt_version = vcs_tag(
+   command: ['git', 'describe', '--always'],
+diff --git a/meson.options b/meson.options
+index b54c86e..cbdfd9f 100644
+--- a/meson.options
++++ b/meson.options
+@@ -7,4 +7,5 @@ option('wine_install_path', type : 'string')
+ option('wine_builtin_dll', type : 'boolean', value : true)
+ option('enable_tests', type : 'boolean', value : false)
+ option('enable_nvapi', type : 'boolean', value : false)
+-option('enable_nvngx', type : 'boolean', value : false)
+\ No newline at end of file
++option('enable_nvngx', type : 'boolean', value : false)
++option('page_size', type : 'integer', value : 4096, description : 'Alignment for Metal no-copy buffers; 16384 for native arm64 hosts')
+diff --git a/src/airconv/shaders/air_tessellation.metal b/src/airconv/shaders/air_tessellation.metal
+index 56ba86e..2546643 100644
+--- a/src/airconv/shaders/air_tessellation.metal
++++ b/src/airconv/shaders/air_tessellation.metal
+@@ -150,7 +150,8 @@ struct TessMeshWorkload {
+ 
+ int
+ get_next_index(threadgroup int *out_count) {
+-  return __metal_atomic_fetch_add_explicit(out_count, 1, int(memory_order_relaxed), __METAL_MEMORY_SCOPE_THREADGROUP__);
++  // Public API: the internal __metal_atomic builtin's signature changed in newer Metal compilers.
++  return atomic_fetch_add_explicit((threadgroup atomic_int *)out_count, 1, memory_order_relaxed);
+ }
+ 
+ template <partitioning partition>
+diff --git a/src/util/sha1/sha1_util.hpp b/src/util/sha1/sha1_util.hpp
+index 8197c5e..df80989 100644
+--- a/src/util/sha1/sha1_util.hpp
++++ b/src/util/sha1/sha1_util.hpp
+@@ -12,6 +12,7 @@
+ 
+ #include <cstdint>
+ #include <cstring>
++#include <functional>
+ #include <string>
+ #include "./sha1.h"
+ 
+diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_unix.c
+index 4744692..88e05b9 100644
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -1,4 +1,5 @@
+ #include <stdatomic.h>
++#include <stdio.h>
+ #include <dlfcn.h>
+ #import <Cocoa/Cocoa.h>
+ #import <ColorSync/ColorSync.h>
+@@ -1552,60 +1553,57 @@ typedef struct macdrv_opaque_window *macdrv_window;
+ typedef struct macdrv_opaque_window_data *macdrv_window_data;
+ typedef struct opaque_window_surface *window_surface;
+ typedef struct opaque_HWND *HWND;
+-struct macdrv_win_data {
+-  HWND hwnd; /* hwnd that this private data belongs to */
+-  macdrv_window cocoa_window;
+-  macdrv_view cocoa_view;
+-  macdrv_view client_cocoa_view;
+-};
+-
+-struct macdrv_functions_t {
+-  void (*macdrv_init_display_devices)(BOOL);
+-  struct macdrv_win_data *(*get_win_data)(HWND hwnd);
+-  void (*release_win_data)(struct macdrv_win_data *data);
+-  macdrv_window (*macdrv_get_cocoa_window)(HWND hwnd, BOOL require_on_screen);
+-  macdrv_metal_device (*macdrv_create_metal_device)(void);
+-  void (*macdrv_release_metal_device)(macdrv_metal_device d);
+-  macdrv_metal_view (*macdrv_view_create_metal_view)(macdrv_view v, macdrv_metal_device d);
+-  macdrv_metal_layer (*macdrv_view_get_metal_layer)(macdrv_metal_view v);
+-  void (*macdrv_view_release_metal_view)(macdrv_metal_view v);
+-  void (*on_main_thread)(dispatch_block_t b);
+-};
++static NTSTATUS
++metal_view_failure(const char *stage) {
++  fprintf(stderr, "GameBridge DXMT: Metal view creation failed at %s\n", stage);
++  return STATUS_UNSUCCESSFUL;
++}
+ 
+ static NTSTATUS
+ _CreateMetalViewFromHWND(void *obj) {
+   struct unixcall_create_metal_view_from_hwnd *params = obj;
+-
+-  struct macdrv_win_data *(*pfn_get_win_data)(HWND hwnd) = NULL;
+-  void (*pfn_release_win_data)(struct macdrv_win_data *data) = NULL;
+-  macdrv_metal_view (*pfn_macdrv_view_create_metal_view)(macdrv_view v, macdrv_metal_device d) = NULL;
+-  macdrv_metal_layer (*pfn_macdrv_view_get_metal_layer)(macdrv_metal_view v) = NULL;
+-
+-  struct macdrv_functions_t *macdrv_functions;
+-  if ((macdrv_functions = dlsym(RTLD_DEFAULT, "macdrv_functions"))) {
+-    pfn_get_win_data = macdrv_functions->get_win_data;
+-    pfn_release_win_data = macdrv_functions->release_win_data;
+-    pfn_macdrv_view_create_metal_view = macdrv_functions->macdrv_view_create_metal_view;
+-    pfn_macdrv_view_get_metal_layer = macdrv_functions->macdrv_view_get_metal_layer;
+-  } else {
+-    pfn_get_win_data = dlsym(RTLD_DEFAULT, "get_win_data");
+-    pfn_release_win_data = dlsym(RTLD_DEFAULT, "release_win_data");
+-    pfn_macdrv_view_create_metal_view = dlsym(RTLD_DEFAULT, "macdrv_view_create_metal_view");
+-    pfn_macdrv_view_get_metal_layer = dlsym(RTLD_DEFAULT, "macdrv_view_get_metal_layer");
+-  }
+-
+-  if (pfn_get_win_data && pfn_release_win_data && pfn_macdrv_view_create_metal_view &&
+-      pfn_macdrv_view_get_metal_layer) {
+-    struct macdrv_win_data *win_data = pfn_get_win_data((HWND)params->hwnd);
+-    macdrv_metal_view view =
+-        pfn_macdrv_view_create_metal_view(win_data->client_cocoa_view, (macdrv_metal_device)params->device);
+-    params->ret_view = (obj_handle_t)view;
+-    if (view) {
+-      params->ret_layer = (obj_handle_t)pfn_macdrv_view_get_metal_layer(view);
+-    }
+-    pfn_release_win_data(win_data);
++  params->ret_view = 0;
++  params->ret_layer = 0;
++
++  // The lab runtime is pinned to Wine 11.17. Its private win_data layout differs
++  // from Wine 8; use the explicitly exported window and Metal entry points.
++  macdrv_window (*get_window)(HWND, BOOL) = dlsym(RTLD_DEFAULT, "macdrv_get_cocoa_window");
++  macdrv_metal_view (*create_view)(macdrv_view, macdrv_metal_device) =
++      dlsym(RTLD_DEFAULT, "macdrv_view_create_metal_view");
++  macdrv_metal_layer (*get_layer)(macdrv_metal_view) = dlsym(RTLD_DEFAULT, "macdrv_view_get_metal_layer");
++  void (*release_view)(macdrv_metal_view) = dlsym(RTLD_DEFAULT, "macdrv_view_release_metal_view");
++  void (*on_main_thread)(dispatch_block_t) = dlsym(RTLD_DEFAULT, "OnMainThread");
++  if (!get_window || !create_view || !get_layer || !release_view || !on_main_thread)
++    return metal_view_failure("Wine exports");
++  if (!params->hwnd || !params->device)
++    return metal_view_failure("window/device arguments");
++  if ([NSThread isMainThread])
++    return metal_view_failure("unexpected AppKit thread");
++
++  // Experimental top-level HWND support: the caller must prevent reparenting
++  // and destruction throughout creation. Wine returns a borrowed NSWindow.
++  // Retain its content view until Wine has attached the Metal view.
++  NSWindow *window = (NSWindow *)get_window((HWND)params->hwnd, FALSE);
++  if (!window)
++    return metal_view_failure("Cocoa window lookup");
++  __block NSView *content_view = nil;
++  on_main_thread(^{ content_view = [[window contentView] retain]; });
++  if (!content_view)
++    return metal_view_failure("content view lookup");
++
++  // These Wine helpers dispatch internally; wrapping them in OnMainThread
++  // would deadlock the AppKit event thread.
++  macdrv_metal_view view = create_view((macdrv_view)content_view, (macdrv_metal_device)params->device);
++  on_main_thread(^{ [content_view release]; });
++  if (!view)
++    return metal_view_failure("Metal view attachment");
++  macdrv_metal_layer layer = get_layer(view);
++  if (!layer) {
++    release_view(view);
++    return metal_view_failure("Metal layer lookup");
+   }
+-
++  params->ret_view = (obj_handle_t)view;
++  params->ret_layer = (obj_handle_t)layer;
+   return STATUS_SUCCESS;
+ }
+ 
+@@ -1613,18 +1611,12 @@ static NTSTATUS
+ _ReleaseMetalView(void *obj) {
+   struct unixcall_generic_obj_noret *params = obj;
+ 
+-  void (*pfn_macdrv_view_release_metal_view)(macdrv_metal_view v) = NULL;
+-
+-  struct macdrv_functions_t *macdrv_functions;
+-  if ((macdrv_functions = dlsym(RTLD_DEFAULT, "macdrv_functions"))) {
+-    pfn_macdrv_view_release_metal_view = macdrv_functions->macdrv_view_release_metal_view;
+-  } else {
+-    pfn_macdrv_view_release_metal_view = dlsym(RTLD_DEFAULT, "macdrv_view_release_metal_view");
+-  }
+-
+-  if (pfn_macdrv_view_release_metal_view)
+-    pfn_macdrv_view_release_metal_view((macdrv_metal_view)params->handle);
+-
++  if (!params->handle)
++    return STATUS_SUCCESS;
++  void (*release_view)(macdrv_metal_view) = dlsym(RTLD_DEFAULT, "macdrv_view_release_metal_view");
++  if (!release_view || [NSThread isMainThread])
++    return STATUS_UNSUCCESSFUL;
++  release_view((macdrv_metal_view)params->handle);
+   return STATUS_SUCCESS;
+ }
+ 

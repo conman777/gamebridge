@@ -180,7 +180,7 @@ index 1c25c8f..e901956 100644
  {
      unsigned int str_pos;       /* current position in strings buffer */
 diff --git a/dlls/ntdll/unix/loader.c b/dlls/ntdll/unix/loader.c
-index ebfb6af..4fef411 100644
+index ebfb6af..92d4695 100644
 --- a/dlls/ntdll/unix/loader.c
 +++ b/dlls/ntdll/unix/loader.c
 @@ -391,6 +391,17 @@ static void init_paths(void)
@@ -223,7 +223,53 @@ index ebfb6af..4fef411 100644
  
      if (pe_info->wine_fakedll) res_start = res_end = 0;
      if (pe_info->image_flags & IMAGE_FLAGS_ComPlusNativeReady)
-@@ -1554,6 +1571,10 @@ static void load_ntdll_functions( HMODULE module )
+@@ -1130,7 +1147,7 @@ static NTSTATUS find_builtin_dll( UNICODE_STRING *nt_name, ANSI_STRING *exp_name
+     const char *pe_build_dir = build_dir;
+     OBJECT_ATTRIBUTES attr;
+     NTSTATUS status = STATUS_DLL_NOT_FOUND;
+-    BOOL found_image = FALSE;
++    BOOL found_image = FALSE, dll_paths_searched = FALSE, build_tree_searched = FALSE;
+ 
+     InitializeObjectAttributes( &attr, nt_name, 0, 0, NULL );
+ 
+@@ -1176,6 +1193,11 @@ static NTSTATUS find_builtin_dll( UNICODE_STRING *nt_name, ANSI_STRING *exp_name
+ 
+     TRACE( "looking for %s for file %s\n", debugstr_a(file + pos + 1), debugstr_us(nt_name) );
+ 
++    /* Portable mode searches WINEDLLPATH before the build tree, so add-on
++     * implementations (e.g. DXMT's d3d11/dxgi) can replace Wine's builtins. */
++    if (gamebridge_portable_mode) goto search_dll_paths;
++
++search_build_tree:
+     if (build_dir)
+     {
+         /* try as a dll */
+@@ -1198,7 +1220,9 @@ static NTSTATUS find_builtin_dll( UNICODE_STRING *nt_name, ANSI_STRING *exp_name
+                                        search_machine, load_machine, prefer_native );
+         if (status != STATUS_DLL_NOT_FOUND) goto done;
+     }
++    if (dll_paths_searched) goto not_found;
+ 
++search_dll_paths:
+     for (i = 0; dll_paths[i]; i++)
+     {
+         ptr = file + pos;
+@@ -1228,7 +1252,14 @@ static NTSTATUS find_builtin_dll( UNICODE_STRING *nt_name, ANSI_STRING *exp_name
+         if (status == STATUS_NOT_SUPPORTED) found_image = TRUE;
+         else if (status != STATUS_DLL_NOT_FOUND) goto done;
+     }
++    dll_paths_searched = TRUE;
++    if (gamebridge_portable_mode && !build_tree_searched)
++    {
++        build_tree_searched = TRUE;
++        goto search_build_tree;
++    }
+ 
++not_found:
+     if (found_image) status = STATUS_NOT_SUPPORTED;
+     WARN( "cannot find builtin library for %s\n", debugstr_us(nt_name) );
+ done:
+@@ -1554,6 +1585,10 @@ static void load_ntdll_functions( HMODULE module )
      void **p__wine_unix_call_dispatcher;
      void **p__wine_unix_call_dispatcher_arm64ec = NULL;
      unixlib_handle_t *p__wine_unixlib_handle;
@@ -234,7 +280,7 @@ index ebfb6af..4fef411 100644
      const IMAGE_EXPORT_DIRECTORY *exports;
  
      exports = get_module_data_dir( module, IMAGE_DIRECTORY_ENTRY_EXPORT, NULL );
-@@ -1575,6 +1596,13 @@ static void load_ntdll_functions( HMODULE module )
+@@ -1575,6 +1610,13 @@ static void load_ntdll_functions( HMODULE module )
      GET_FUNC( __wine_syscall_dispatcher );
      GET_FUNC( __wine_unix_call_dispatcher );
      GET_FUNC( __wine_unixlib_handle );
@@ -248,7 +294,7 @@ index ebfb6af..4fef411 100644
      if (is_arm64ec())
      {
          GET_FUNC( __wine_unix_call_dispatcher_arm64ec );
-@@ -1582,6 +1610,17 @@ static void load_ntdll_functions( HMODULE module )
+@@ -1582,6 +1624,17 @@ static void load_ntdll_functions( HMODULE module )
      }
      *p__wine_syscall_dispatcher = __wine_syscall_dispatcher;
      *p__wine_unixlib_handle = (UINT_PTR)unix_call_funcs;
@@ -266,7 +312,7 @@ index ebfb6af..4fef411 100644
      if (p__wine_unix_call_dispatcher_arm64ec)
      {
          /* redirect __wine_unix_call_dispatcher to __wine_unix_call_dispatcher_arm64ec */
-@@ -1855,6 +1894,10 @@ static void start_main_thread(void)
+@@ -1855,6 +1908,10 @@ static void start_main_thread(void)
  
      server_init_process( data );
      virtual_map_user_shared_data();
@@ -1558,6 +1604,52 @@ index 8c9a2aa..0af30b6 100644
  
  static const struct ratio no_dpi;
  
+diff --git a/dlls/winemac.drv/cocoa_event.h b/dlls/winemac.drv/cocoa_event.h
+index 7a85db4..c74e3a2 100644
+--- a/dlls/winemac.drv/cocoa_event.h
++++ b/dlls/winemac.drv/cocoa_event.h
+@@ -62,7 +62,8 @@ - (void) resetMouseEventPositions:(CGPoint)pos;
+ 
+ @end
+ 
+-void OnMainThread(dispatch_block_t block);
++/* Exported for DXMT's Metal presentation bridge; the caller must not be the main thread. */
++void OnMainThread(dispatch_block_t block) __attribute__((visibility("default")));
+ 
+ macdrv_event* macdrv_create_event(int type, WineWindow* window);
+ macdrv_event* macdrv_retain_event(macdrv_event *event);
+diff --git a/dlls/winemac.drv/macdrv.h b/dlls/winemac.drv/macdrv.h
+index 5b77dd2..dd00284 100644
+--- a/dlls/winemac.drv/macdrv.h
++++ b/dlls/winemac.drv/macdrv.h
+@@ -205,7 +205,8 @@ extern BOOL macdrv_SystemParametersInfo(UINT action, UINT int_param, void *ptr_p
+ extern struct macdrv_win_data *get_win_data(HWND hwnd);
+ extern void release_win_data(struct macdrv_win_data *data);
+ extern void init_win_context(void);
+-extern WineWindow *macdrv_get_cocoa_window(HWND hwnd, BOOL require_on_screen);
++/* Exported for DXMT's Metal presentation bridge. */
++extern WineWindow *macdrv_get_cocoa_window(HWND hwnd, BOOL require_on_screen) __attribute__((visibility("default")));
+ extern RGNDATA *get_region_data(HRGN hrgn, HDC hdc_lptodp);
+ extern void activate_on_following_focus(void);
+ 
+diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
+index d232888..755efc6 100644
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -533,9 +533,10 @@ extern void macdrv_order_cocoa_window(WineWindow *window, WineWindow *prev,
+ extern void macdrv_remove_view_opengl_context(WineContentView *view, WineOpenGLContext *context);
+ extern id_MTLDevice macdrv_create_metal_device(void);
+ extern void macdrv_release_metal_device(id_MTLDevice device);
+-extern WineMetalView *macdrv_view_create_metal_view(WineContentView *view, id_MTLDevice device);
+-extern CAMetalLayer *macdrv_view_get_metal_layer(WineMetalView *view);
+-extern void macdrv_view_release_metal_view(WineMetalView *view);
++/* The three Metal view functions are exported for DXMT's presentation bridge. */
++extern WineMetalView *macdrv_view_create_metal_view(WineContentView *view, id_MTLDevice device) __attribute__((visibility("default")));
++extern CAMetalLayer *macdrv_view_get_metal_layer(WineMetalView *view) __attribute__((visibility("default")));
++extern void macdrv_view_release_metal_view(WineMetalView *view) __attribute__((visibility("default")));
+ extern id_WineMetalSwapChain macdrv_create_view_swapchain(WineContentView *view);
+ extern id_WineMetalSwapChain macdrv_create_offscreen_swapchain(void* hwnd, CGRect bounds);
+ extern CAMetalLayer *macdrv_swapchain_get_layer(id_WineMetalSwapChain swapchain);
 diff --git a/include/winnt.h b/include/winnt.h
 index 0cde7ab..ad1b02d 100644
 --- a/include/winnt.h
