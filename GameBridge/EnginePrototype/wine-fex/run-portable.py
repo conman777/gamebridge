@@ -137,7 +137,13 @@ def main():
     print(json.dumps({k: result.get(k) for k in ("exit", "fex_registry_exit", "server_cleanup_exit")}))
     if args.command:
         print("\n".join(l for l in log_path.read_text(errors="replace").splitlines() if not l.startswith("dyld["))[-6000:])
+    # Propagate failure to the shell: the program's own exit status, 124 for a timeout,
+    # or 1 if FEX installation failed.
+    if result.get("fex_registry_exit"):
+        return 1
+    status = result.get("exit", 0)
+    return 124 if status == "timeout" else int(status)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

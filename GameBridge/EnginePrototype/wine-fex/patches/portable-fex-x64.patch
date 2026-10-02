@@ -40,7 +40,7 @@ index 2c66313..52221fc 100644
  # Debugging
  @ stdcall -norelay __wine_dbg_write(ptr long)
 diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
-index 24d3b6d..8edc621 100644
+index 24d3b6d..e9e9c1b 100644
 --- a/dlls/ntdll/signal_arm64ec.c
 +++ b/dlls/ntdll/signal_arm64ec.c
 @@ -61,6 +61,11 @@ static BOOLEAN emulated_processor_features[PROCESSOR_FEATURE_MAX];
@@ -74,7 +74,20 @@ index 24d3b6d..8edc621 100644
                     "ldr x3, [x3, 0x58]\n\t"       /* peb->KernelCallbackTable */
                     "ldr x15, [x3, x2, lsl #3]\n\t"
                     "blr x15\n\t"
-@@ -1898,9 +1906,9 @@ static void __attribute__((naked)) arm64x_check_call(void)
+@@ -1393,6 +1401,12 @@ BOOLEAN WINAPI RtlIsEcCode( ULONG_PTR ptr )
+ {
+     const UINT64 *map = (const UINT64 *)NtCurrentTeb()->Peb->EcCodeBitMap;
+     ULONG_PTR page = ptr / page_size;
++
++    /* The bitmap covers user space up to 0x7fffffff0000 (the unix side's
++     * address_space_limit).  Unwinding can meet a garbage return address;
++     * reading past the map would fault inside exception dispatch and recurse
++     * until the stack is exhausted.  Windows reports such addresses as not EC. */
++    if (ptr >= (ULONG_PTR)0x7fffffff0000) return FALSE;
+     return (map[page / 64] >> (page & 63)) & 1;
+ }
+ 
+@@ -1898,9 +1912,9 @@ static void __attribute__((naked)) arm64x_check_call(void)
      asm( ".seh_proc \"#arm64x_check_call\"\n\t"
           ".seh_endprologue\n\t"
           /* check for EC code */
@@ -86,7 +99,7 @@ index 24d3b6d..8edc621 100644
           "lsr x9, x11, #12\n\t"             /* dest / page_size */
           "ldr x16, [x16, x17, lsl #3]\n\t"
           "lsr x16, x16, x9\n\t"
-@@ -2058,7 +2066,8 @@ void __attribute((naked)) RtlRaiseException( EXCEPTION_RECORD *rec )
+@@ -2058,7 +2072,8 @@ void __attribute((naked)) RtlRaiseException( EXCEPTION_RECORD *rec )
           "add x1, sp, #0x20\n\t"       /* context pointer */
           "ldr x2, [x1, #0xf8]\n\t"     /* ctx->Rip */
           "str x2, [x0, #0x10]\n\t"     /* rec->ExceptionAddress */
@@ -96,7 +109,7 @@ index 24d3b6d..8edc621 100644
           "ldrb w2, [x3, #2]\n\t"       /* peb->BeingDebugged */
           "cbnz w2, 1f\n\t"
           "bl \"#dispatch_exception\"\n"
-@@ -2122,6 +2131,10 @@ void WINAPI LdrInitializeThunk( CONTEXT *arm_context, ULONG_PTR unk2, ULONG_PTR
+@@ -2122,6 +2137,10 @@ void WINAPI LdrInitializeThunk( CONTEXT *arm_context, ULONG_PTR unk2, ULONG_PTR
  
      if (!__os_arm64x_check_call)
      {
@@ -107,7 +120,7 @@ index 24d3b6d..8edc621 100644
          __os_arm64x_check_call = arm64x_check_call_early;
          __os_arm64x_check_icall = arm64x_check_icall_early;
          __os_arm64x_check_icall_cfg = arm64x_check_icall_early;
-@@ -2162,7 +2175,8 @@ void __attribute__((naked)) DbgUiRemoteBreakin( void *arg )
+@@ -2162,7 +2181,8 @@ void __attribute__((naked)) DbgUiRemoteBreakin( void *arg )
           ".seh_save_fplr_x 16\n\t"
           ".seh_endprologue\n\t"
           ".seh_handler DbgUiRemoteBreakin_handler, @except\n\t"
@@ -1009,7 +1022,7 @@ index 9b6401e..1cde284 100644
  
  extern void init_environment(void);
 diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
-index 38cab90..d18df75 100644
+index 38cab90..bd150d6 100644
 --- a/dlls/ntdll/unix/virtual.c
 +++ b/dlls/ntdll/unix/virtual.c
 @@ -68,6 +68,7 @@
@@ -1144,7 +1157,7 @@ index 38cab90..d18df75 100644
          {
              if (!(ptr = map_free_area( start, end, host_size, top_down, unix_prot, align_mask )))
                  return STATUS_NO_MEMORY;
-@@ -2855,6 +2898,162 @@ static void update_arm64ec_ranges( struct file_view *view, IMAGE_NT_HEADERS *nt,
+@@ -2855,6 +2898,169 @@ static void update_arm64ec_ranges( struct file_view *view, IMAGE_NT_HEADERS *nt,
  }
  
  
@@ -1242,7 +1255,7 @@ index 38cab90..d18df75 100644
 + * Stubs live in the .reloc section, which is dead once relocations have been
 + * applied; that section is made executable instead of readable data.
 + */
-+static NTSTATUS gamebridge_rewrite_x18( char *ptr, SIZE_T total_size, IMAGE_NT_HEADERS *nt,
++static NTSTATUS gamebridge_rewrite_x18( struct file_view *view, char *ptr, SIZE_T total_size, IMAGE_NT_HEADERS *nt,
 +                                        IMAGE_SECTION_HEADER *sec, SIZE_T align_mask,
 +                                        const UNICODE_STRING *nt_name )
 +{
@@ -1297,6 +1310,13 @@ index 38cab90..d18df75 100644
 +
 +    reloc->Characteristics |= IMAGE_SCN_MEM_EXECUTE;
 +    reloc->Characteristics &= ~IMAGE_SCN_MEM_WRITE;
++    if (metadata && arm64ec_view)
++    {
++        /* The stubs are native code: without this, a thread suspended inside one
++         * would be resumed by the x64 emulator. */
++        commit_arm64ec_map( view );
++        set_arm64ec_range( first_stub, (char *)stubs - (char *)first_stub );
++    }
 +    __builtin___clear_cache( ptr, ptr + total_size );
 +    TRACE_(module)( "rewrote %u x18 reads in %s, stubs %p-%p\n", rewritten, debugstr_us(nt_name), first_stub, stubs );
 +    return STATUS_SUCCESS;
@@ -1307,7 +1327,7 @@ index 38cab90..d18df75 100644
  /***********************************************************************
   *           apply_arm64x_relocations
   */
-@@ -3092,6 +3291,12 @@ static NTSTATUS map_image_into_view( struct file_view *view, const UNICODE_STRIN
+@@ -3092,6 +3298,12 @@ static NTSTATUS map_image_into_view( struct file_view *view, const UNICODE_STRIN
  
      if (image_info->image_flags & IMAGE_FLAGS_ImageMappedFlat)
      {
@@ -1320,14 +1340,14 @@ index 38cab90..d18df75 100644
          /* unaligned sections, this happens for native subsystem binaries */
          /* in that case Windows simply maps in the whole file */
  
-@@ -3249,9 +3454,28 @@ static NTSTATUS map_image_into_view( struct file_view *view, const UNICODE_STRIN
+@@ -3249,9 +3461,28 @@ static NTSTATUS map_image_into_view( struct file_view *view, const UNICODE_STRIN
          }
      }
  
 +#if defined(__APPLE__) && defined(__aarch64__)
 +    if (gamebridge_portable_mode)
 +    {
-+        NTSTATUS rewrite_status = gamebridge_rewrite_x18( ptr, total_size, nt, sec, align_mask, nt_name );
++        NTSTATUS rewrite_status = gamebridge_rewrite_x18( view, ptr, total_size, nt, sec, align_mask, nt_name );
 +        if (rewrite_status)
 +        {
 +            status = rewrite_status;
@@ -1350,7 +1370,7 @@ index 38cab90..d18df75 100644
  
      for (i = 0; i < nt->FileHeader.NumberOfSections; i++)
      {
-@@ -3267,9 +3491,44 @@ static NTSTATUS map_image_into_view( struct file_view *view, const UNICODE_STRIN
+@@ -3267,9 +3498,44 @@ static NTSTATUS map_image_into_view( struct file_view *view, const UNICODE_STRIN
          if (sec[i].Characteristics & IMAGE_SCN_MEM_WRITE)   vprot |= VPROT_WRITECOPY;
          if (sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE) vprot |= VPROT_EXEC;
  
@@ -1398,7 +1418,7 @@ index 38cab90..d18df75 100644
      }
  
  #ifdef VALGRIND_LOAD_PDB_DEBUGINFO
-@@ -3675,6 +3934,11 @@ void virtual_init(void)
+@@ -3675,6 +3941,11 @@ void virtual_init(void)
      int i;
      pthread_mutexattr_t attr;
  
@@ -1410,7 +1430,7 @@ index 38cab90..d18df75 100644
      pthread_key_create( &thread_data_key, NULL );
      pthread_mutexattr_init( &attr );
      pthread_mutexattr_settype( &attr, PTHREAD_MUTEX_RECURSIVE );
-@@ -3689,6 +3953,25 @@ void virtual_init(void)
+@@ -3689,6 +3960,25 @@ void virtual_init(void)
  
  #ifdef _WIN64
      host_addr_space_limit = get_host_addr_space_limit();
@@ -1436,7 +1456,7 @@ index 38cab90..d18df75 100644
      TRACE( "host addr space limit: %p\n", host_addr_space_limit );
  #else
      host_addr_space_limit = address_space_limit;
-@@ -4117,14 +4400,31 @@ struct thread_data *virtual_alloc_first_thread_data(void)
+@@ -4117,14 +4407,31 @@ struct thread_data *virtual_alloc_first_thread_data(void)
      struct thread_data *thread_data;
      struct file_view *view;
  
@@ -1470,7 +1490,7 @@ index 38cab90..d18df75 100644
      status = map_view( &view, NULL, signal_stack_mask + 1 + kernel_stack_size, MEM_TOP_DOWN,
                         VPROT_READ | VPROT_WRITE | VPROT_COMMITTED, limit_4g, 0, 0 );
      assert( !status );
-@@ -4503,6 +4803,11 @@ NTSTATUS virtual_alloc_thread_stack( INITIAL_TEB *stack, ULONG_PTR limit_low, UL
+@@ -4503,6 +4810,11 @@ NTSTATUS virtual_alloc_thread_stack( INITIAL_TEB *stack, ULONG_PTR limit_low, UL
  
      size = max( reserve_size, commit_size );
      if (size < 1024 * 1024) size = 1024 * 1024;  /* Xlib needs a large stack */
@@ -1482,7 +1502,7 @@ index 38cab90..d18df75 100644
      size = ROUND_SIZE( 0, size, granularity_mask );
  
      server_enter_uninterrupted_section( &virtual_mutex, &sigset );
-@@ -4564,6 +4869,15 @@ void virtual_map_user_shared_data(void)
+@@ -4564,6 +4876,15 @@ void virtual_map_user_shared_data(void)
      }
      if (needs_close) close( fd );
      NtClose( section );
@@ -1498,7 +1518,7 @@ index 38cab90..d18df75 100644
  }
  
  
-@@ -4675,6 +4989,13 @@ static NTSTATUS grow_thread_stack( struct thread_data *data, char *page, struct
+@@ -4675,6 +4996,13 @@ static NTSTATUS grow_thread_stack( struct thread_data *data, char *page, struct
          set_page_vprot_bits( page, stack_info->guaranteed, VPROT_COMMITTED, VPROT_GUARD );
          mprotect_range( page, stack_info->guaranteed, 0, 0 );
          ret = STATUS_STACK_OVERFLOW;
@@ -1512,7 +1532,7 @@ index 38cab90..d18df75 100644
      }
      if (stack_info->is_wow)
      {
-@@ -4719,7 +5040,57 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
+@@ -4719,7 +5047,57 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
              ret = STATUS_GUARD_PAGE_VIOLATION;
          }
          else ret = grow_thread_stack( data, page, &stack_info );
@@ -1570,7 +1590,7 @@ index 38cab90..d18df75 100644
      else if (err == EXCEPTION_WRITE_FAULT)
      {
          if (vprot & VPROT_WRITEWATCH)
-@@ -4788,6 +5159,18 @@ void *virtual_setup_exception( struct thread_data *data, void *stack_ptr, size_t
+@@ -4788,6 +5166,18 @@ void *virtual_setup_exception( struct thread_data *data, void *stack_ptr, size_t
          {
              rec->ExceptionCode = STATUS_STACK_OVERFLOW;
              rec->NumberParameters = 0;
