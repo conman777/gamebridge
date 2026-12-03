@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "releaseReady": false,
+  "application": {
+    "name": "GameBridge",
+    "license": "NOASSERTION",
+    "licenseDecision": "The project owner must choose the application's distribution license before public release.",
+    "bundledNonSystemDependencies": []
+  },
+  "runtimeBundled": false,
+  "runtimeSourceInventoryComplete": false,
+  "candidateRuntimeComponents": [
+    {"name":"Wine Staging","version":"11.17","sourceURL":"https://github.com/Gcenx/macOS_Wine_builds/releases/tag/11.17","license":"LGPL-2.1-or-later","bundled":false,"sourceAndNoticesVerified":false},
+    {"name":"Wine native host","version":"11.18","revision":"7b3fff76fa5178f6ce0141b2c776afa2a822f101","sourceURL":"https://gitlab.winehq.org/wine/wine","license":"LGPL-2.1-or-later","bundled":false,"noticeFile":"Wine-LGPL-2.1.txt","sourceAndNoticesVerified":false},
+    {"name":"FEX","revision":"177542e673b1f7d2179307c176ac8dd696784bed","sourceURL":"https://github.com/FEX-Emu/FEX","license":"MIT","bundled":false,"noticeFile":"FEX-LICENSE","sourceAndNoticesVerified":false},
+    {"name":"DXMT","version":"0.80","sourceURL":"https://github.com/3Shain/dxmt/tree/v0.80","license":"MIT","bundled":false,"noticeFile":"DXMT-LICENSE","sourceAndNoticesVerified":false},
+    {"name":"DXVK macOS diagnostic","version":"1.10.3-20230507-repack","sourceURL":"https://github.com/Gcenx/DXVK-macOS/releases/tag/v1.10.3-20230507-repack","license":"Zlib","bundled":false,"noticeFile":"DXVK-LICENSE","sourceAndNoticesVerified":false},
+    {"name":"VKD3D shader compiler input","sourceURL":"https://gitlab.winehq.org/wine/vkd3d","license":"LGPL-2.1-or-later","bundled":false,"noticeFile":"VKD3D-COPYING","sourceAndNoticesVerified":false},
+    {"name":"LLVM and LLVM-MinGW runtime code","sourceURL":"https://github.com/llvm/llvm-project","license":"NOASSERTION","bundled":false,"sourceAndNoticesVerified":false},
+    {"name":"GMP","version":"6.3.0","sourceURL":"https://gmplib.org/","license":"NOASSERTION","bundled":false,"sourceAndNoticesVerified":false},
+    {"name":"Nettle","version":"4.0","sourceURL":"https://www.lysator.liu.se/~nisse/nettle/","license":"NOASSERTION","bundled":false,"sourceAndNoticesVerified":false},
+    {"name":"GnuTLS","version":"3.8.13","sourceURL":"https://www.gnutls.org/","license":"NOASSERTION","bundled":false,"sourceAndNoticesVerified":false},
+    {"name":"FreeType","version":"2.14.3","sourceURL":"https://freetype.org/","license":"NOASSERTION","bundled":false,"sourceAndNoticesVerified":false}
+  ],
+  "noticeCopies": [
+    {"source":"Release/Wine-LGPL-2.1.txt","destination":"Wine-LGPL-2.1.txt"},
+    {"source":"EnginePrototype/metal-shaders/DXMT-LICENSE","destination":"DXMT-LICENSE"},
+    {"source":"ThirdParty/DXVK-macOS/LICENSE","destination":"DXVK-LICENSE"},
+    {"source":"EnginePrototype/fex-darwin/FEX-LICENSE","destination":"FEX-LICENSE"},
+    {"source":"EnginePrototype/metal-shaders/VKD3D-COPYING","destination":"VKD3D-COPYING"}
+  ]
+}

@@ -266,8 +266,11 @@ class TrialGateTests(unittest.TestCase):
         self.assertEqual(self.launch_plan(metal_timing=True)[0], 2)
 
     def test_cleanup_timeout_replaces_old_success_and_attempts_wait(self):
+        fixture = SOURCE_ROOT / 'work/gamebridge-metal-lab/run-probe.py'
+        if not fixture.is_file():
+            self.skipTest('Optional local Metal Lab run-probe.py is unavailable')
         script = self.lab / 'run-probe.py'
-        shutil.copy2(SOURCE_ROOT / 'work/gamebridge-metal-lab/run-probe.py', script)
+        shutil.copy2(fixture, script)
         checkpoint = self.logs / 'failure-test.json'
         checkpoint.write_text('{"probe_pass":true}')
         calls = []

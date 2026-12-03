@@ -1,0 +1,141 @@
+--- a/winemetal_unix.c
++++ b/winemetal_unix.c
+@@ -17,6 +17,122 @@
+ typedef int NTSTATUS;
+ #define STATUS_SUCCESS 0
+ #define STATUS_UNSUCCESSFUL 0xC0000001
++
++/* GameBridge frame statistics (opt-in): when GAMEBRIDGE_FRAME_STATS names a file,
++ * record when each presented drawable actually reached the display and append one
++ * summary line per second. Nothing is recorded or written when the variable is unset. */
++#include <os/lock.h>
++#include <stdlib.h>
++#include <sys/time.h>
++#include <unistd.h>
++#include <mach/mach_time.h>
++
++#define GB_FRAME_CAPACITY 8192
++static FILE *gb_frame_file;
++static os_unfair_lock gb_frame_lock = OS_UNFAIR_LOCK_INIT;
++static double gb_frame_intervals[GB_FRAME_CAPACITY];
++static unsigned gb_frame_count, gb_frame_dropped, gb_frame_submitted;
++static double gb_frame_last;
++/* Interval between the game's present calls (CPU side), measured even when the window is not on screen. */
++static double gb_submit_intervals[GB_FRAME_CAPACITY];
++static unsigned gb_submit_count;
++static uint64_t gb_submit_last;
++static mach_timebase_info_data_t gb_timebase;
++
++static int
++gb_frame_compare(const void *a, const void *b) {
++  double x = *(const double *)a, y = *(const double *)b;
++  return x < y ? -1 : x > y;
++}
++
++struct gb_frame_summary {
++  double p50, p95, p99, max;
++  unsigned hitches, slow;
++};
++
++static struct gb_frame_summary
++gb_frame_summarise(double *values, unsigned n) {
++  struct gb_frame_summary out = {0};
++  if (!n)
++    return out;
++  qsort(values, n, sizeof(double), gb_frame_compare);
++  out.p50 = values[n / 2];
++  out.p95 = values[(n * 95) / 100];
++  out.p99 = values[(n * 99) / 100];
++  out.max = values[n - 1];
++  for (unsigned i = 0; i < n; i++) {
++    if (values[i] > 2 * out.p50 && values[i] > out.p50 + 4) out.hitches++;
++    if (values[i] > 50) out.slow++;
++  }
++  return out;
++}
++
++static void
++gb_frame_flush(void) {
++  static double shown[GB_FRAME_CAPACITY], submits[GB_FRAME_CAPACITY];
++  unsigned n_shown, n_submit, dropped, submitted;
++  os_unfair_lock_lock(&gb_frame_lock);
++  n_shown = gb_frame_count;
++  n_submit = gb_submit_count;
++  memcpy(shown, gb_frame_intervals, n_shown * sizeof(double));
++  memcpy(submits, gb_submit_intervals, n_submit * sizeof(double));
++  dropped = gb_frame_dropped;
++  submitted = gb_frame_submitted;
++  gb_frame_count = gb_submit_count = gb_frame_dropped = gb_frame_submitted = 0;
++  os_unfair_lock_unlock(&gb_frame_lock);
++  if (!submitted && !n_shown)
++    return;
++  struct gb_frame_summary d = gb_frame_summarise(shown, n_shown);
++  struct gb_frame_summary c = gb_frame_summarise(submits, n_submit);
++  struct timeval now;
++  gettimeofday(&now, NULL);
++  fprintf(gb_frame_file,
++          "t=%.3f pid=%d submitted=%u shown=%u not_shown=%u "
++          "submit_p50_ms=%.2f submit_p95_ms=%.2f submit_p99_ms=%.2f submit_max_ms=%.2f submit_hitches=%u submit_over50ms=%u "
++          "shown_p50_ms=%.2f shown_p95_ms=%.2f shown_p99_ms=%.2f shown_max_ms=%.2f shown_hitches=%u shown_over50ms=%u\n",
++          now.tv_sec + now.tv_usec / 1e6, getpid(), submitted, n_shown, dropped,
++          c.p50, c.p95, c.p99, c.max, c.hitches, c.slow, d.p50, d.p95, d.p99, d.max, d.hitches, d.slow);
++  fflush(gb_frame_file);
++}
++
++static void
++gb_frame_track(id<MTLDrawable> drawable) {
++  static dispatch_once_t once;
++  dispatch_once(&once, ^{
++    const char *path = getenv("GAMEBRIDGE_FRAME_STATS");
++    if (!path || !*path || !(gb_frame_file = fopen(path, "a")))
++      return;
++    mach_timebase_info(&gb_timebase);
++    dispatch_queue_t queue = dispatch_queue_create("gamebridge.frame-stats", DISPATCH_QUEUE_SERIAL);
++    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
++    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), NSEC_PER_SEC,
++                              NSEC_PER_SEC / 20);
++    dispatch_source_set_event_handler(timer, ^{ gb_frame_flush(); });
++    dispatch_resume(timer);
++  });
++  if (!gb_frame_file)
++    return;
++  uint64_t now = mach_absolute_time();
++  os_unfair_lock_lock(&gb_frame_lock);
++  gb_frame_submitted++;
++  if (gb_submit_last && gb_submit_count < GB_FRAME_CAPACITY)
++    gb_submit_intervals[gb_submit_count++] =
++        (double)(now - gb_submit_last) * gb_timebase.numer / gb_timebase.denom / 1e6;
++  gb_submit_last = now;
++  os_unfair_lock_unlock(&gb_frame_lock);
++  [drawable addPresentedHandler:^(id<MTLDrawable> presented) {
++    CFTimeInterval when = presented.presentedTime;
++    os_unfair_lock_lock(&gb_frame_lock);
++    if (when == 0) {
++      gb_frame_dropped++;
++    } else {
++      if (gb_frame_last > 0 && when > gb_frame_last && gb_frame_count < GB_FRAME_CAPACITY)
++        gb_frame_intervals[gb_frame_count++] = (when - gb_frame_last) * 1000.0;
++      gb_frame_last = when;
++    }
++    os_unfair_lock_unlock(&gb_frame_lock);
++  }];
++}
+ 
+ void
+ execute_on_main(dispatch_block_t block) {
+@@ -1227,6 +1343,7 @@
+ static NTSTATUS
+ _MTLCommandBuffer_presentDrawable(void *obj) {
+   struct unixcall_generic_obj_obj_noret *params = obj;
++  gb_frame_track((id<MTLDrawable>)params->arg);
+   [(id<MTLCommandBuffer>)params->handle presentDrawable:(id<MTLDrawable>)params->arg];
+   return STATUS_SUCCESS;
+ }
+@@ -1234,6 +1351,7 @@
+ static NTSTATUS
+ _MTLCommandBuffer_presentDrawableAfterMinimumDuration(void *obj) {
+   struct unixcall_generic_obj_obj_double_noret *params = obj;
++  gb_frame_track((id<MTLDrawable>)params->arg0);
+   [(id<MTLCommandBuffer>)params->handle presentDrawable:(id<MTLDrawable>)params->arg0
+                                    afterMinimumDuration:params->arg1];
+   return STATUS_SUCCESS;

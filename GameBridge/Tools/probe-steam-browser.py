@@ -19,7 +19,13 @@ import argparse
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--trace-graphics', action='store_true', help='Record filtered MoltenVK call timings for a short diagnostic session')
 parser.add_argument('--metal-lab', action='store_true', help='Use the separately tested experimental Wine/Metal runtime')
+parser.add_argument('--wine', type=Path, help='With --metal-lab: use this wine (bin/wine of another copy of the lab runtime)')
+parser.add_argument('--env', action='append', default=[], metavar='NAME=VALUE',
+                    help='Extra environment for Steam and the games it starts (GAMEBRIDGE_*, DXMT_*, MTL_*, ROSETTA_* or WINEDLLOVERRIDES)')
 args = parser.parse_args()
+extra_env = dict(item.split('=', 1) for item in args.env if '=' in item)
+if len(extra_env) != len(args.env) or not all(k.startswith(('GAMEBRIDGE_', 'DXMT_', 'MTL_', 'ROSETTA_')) or k == 'WINEDLLOVERRIDES' for k in extra_env):
+    parser.error('--env takes NAME=VALUE with a GAMEBRIDGE_, DXMT_, MTL_ or ROSETTA_ name, or WINEDLLOVERRIDES')
 if args.trace_graphics and args.metal_lab:
     parser.error('The Vulkan trace is not applicable to the Metal backend')
 
@@ -38,7 +44,7 @@ if args.metal_lab:
     checkpoint = lab / 'logs/dxmt-with-prefix-module.json'
     if not checkpoint.is_file() or not json.loads(checkpoint.read_text()).get('probe_pass'):
         sys.exit('The isolated Metal rendering/resize test must pass first.')
-    wine = lab / 'runtime/Wine Metal Lab.app/Contents/Resources/wine/bin/wine'
+    wine = args.wine or lab / 'runtime/Wine Metal Lab.app/Contents/Resources/wine/bin/wine'
     experiment = lab / 'steam-single-process'
     support = prefix / 'drive_c/windows/system32/winemetal.dll'
     expected = wine.parent.parent / 'lib/wine/x86_64-windows/winemetal.dll'
@@ -55,6 +61,8 @@ if args.trace_graphics:
 if args.metal_lab:
     env.update(DXMT_LOG_LEVEL='info', DXMT_LOG_PATH=str(experiment),
                DXMT_SHADER_CACHE_PATH=str(lab / 'cs2-shader-cache'))
+
+env.update(extra_env)
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()

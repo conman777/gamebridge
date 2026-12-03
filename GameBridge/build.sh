@@ -1,38 +1,73 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-export CLANG_MODULE_CACHE_PATH="$PWD/.build/module-cache"
-export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-export SDKROOT="$DEVELOPER_DIR/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
-swift build -c release --disable-sandbox --sdk "$SDKROOT"
-stage="$(mktemp -d "$PWD/.build/bundle.XXXXXX")"
-trap 'rm -rf "$stage"' EXIT
-mkdir -p "$stage/GameBridge.app/Contents/MacOS" dist
-cp -X .build/release/GameBridge "$stage/GameBridge.app/Contents/MacOS/GameBridge"
-cp -X Info.plist "$stage/GameBridge.app/Contents/Info.plist"
-# This local preview points to the prepared development environment. It contains
-# only paths, and never copies game assets or Steam account data into the bundle.
-python3 - "$stage/GameBridge.app" "$PWD/.." <<'PYCONFIG'
-from pathlib import Path
-import plistlib, sys
-bundle=Path(sys.argv[1]); root=Path(sys.argv[2]).resolve()
-data=root/'work/gamebridge-data'
-lab=root/'work/gamebridge-metal-lab'
-wine=lab/'runtime/Wine Metal Lab.app/Contents/Resources/wine/bin/wine'
-if wine.is_file() and data.is_dir():
-    resources=bundle/'Contents/Resources'; resources.mkdir(exist_ok=True)
-    (resources/'Development.plist').write_bytes(plistlib.dumps(dict(dataDirectory=str(data), wineExecutable=str(wine), shaderCache=str(lab/'cs2-shader-cache'))))
-PYCONFIG
-codesign --force --sign - "$stage/GameBridge.app"
-codesign --verify --strict "$stage/GameBridge.app"
-if [ -d dist/GameBridge.app ]; then
-    mv dist/GameBridge.app "$stage/previous.app"
+
+usage() {
+    cat <<'USAGE'
+Usage: bash build.sh [--release|--development] [--scratch-dir DIR]
+                     [--output-dir DIR] [--developer-dir DIR] [--unsigned]
+Release is the default. It never embeds this machine's development paths.
+--development retains the prepared local-runtime configuration when available.
+All build caches use a separate scratch directory, never the existing .build link.
+This command builds/packages the app; it never starts the app, Steam or a game.
+USAGE
+}
+
+mode=release
+scratch=""
+output=""
+unsigned=false
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --release) mode=release; shift ;;
+        --development) mode=development; shift ;;
+        --scratch-dir|--output-dir|--developer-dir)
+            option="$1"
+            [ "$#" -ge 2 ] && [ -n "$2" ] || { usage >&2; exit 2; }
+            case "$option" in
+                --scratch-dir) scratch="$2" ;;
+                --output-dir) output="$2" ;;
+                --developer-dir) export DEVELOPER_DIR="$2" ;;
+            esac
+            shift 2 ;;
+        --unsigned) unsigned=true; shift ;;
+        --help|-h) usage; exit 0 ;;
+        *) printf 'Unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
+project="$PWD"
+scratch="${scratch:-$project/.build-artifacts/$mode}"
+if [ -z "$output" ]; then
+    if [ "$mode" = development ]; then output="$project/dist"; else output="$project/dist/release"; fi
 fi
-mv "$stage/GameBridge.app" dist/GameBridge.app
-# File Provider can add Finder metadata when a bundle enters Documents.
-# Clear only signing-incompatible metadata from this generated artifact.
-xattr -dr com.apple.FinderInfo dist/GameBridge.app 2>/dev/null || true
-xattr -dr com.apple.ResourceFork dist/GameBridge.app 2>/dev/null || true
-codesign --verify --strict dist/GameBridge.app
-ditto -c -k --norsrc --noextattr --keepParent dist/GameBridge.app dist/GameBridge.zip
-printf '%s\n' "Built $PWD/dist/GameBridge.app"
+python3 Release/package_app.py check-paths --project "$project" --scratch "$scratch" --output "$output"
+mkdir -p "$scratch" "$output"
+if [ -z "${DEVELOPER_DIR:-}" ]; then export DEVELOPER_DIR="$(/usr/bin/xcode-select -p)"; fi
+export SDKROOT="${SDKROOT:-$(/usr/bin/xcrun --sdk macosx --show-sdk-path)}"
+swift="${SWIFT_EXECUTABLE:-$(/usr/bin/xcrun --find swift)}"
+export CLANG_MODULE_CACHE_PATH="$scratch/module-cache"
+export SWIFTPM_MODULECACHE_OVERRIDE="$scratch/module-cache"
+build_options=(--configuration release --disable-sandbox --sdk "$SDKROOT"
+    --arch arm64 --scratch-path "$scratch/swift" --cache-path "$scratch/cache"
+    --config-path "$scratch/config" --security-path "$scratch/security")
+if [ "$mode" = release ]; then build_options+=(-debug-info-format none); fi
+"$swift" build "${build_options[@]}"
+binaries="$("$swift" build "${build_options[@]}" --show-bin-path)"
+stage="$(mktemp -d "$output/.package.XXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+python3 Release/package_app.py bundle --project "$project" --binaries "$binaries" \
+    --app "$stage/GameBridge.app" --mode "$mode"
+/usr/bin/strip -S "$stage/GameBridge.app/Contents/MacOS/GameBridge"
+/usr/bin/strip -S "$stage/GameBridge.app/Contents/MacOS/gamebridge-check"
+if [ "$unsigned" = false ]; then
+    /usr/bin/codesign --force --sign - "$stage/GameBridge.app/Contents/MacOS/gamebridge-check"
+    /usr/bin/codesign --force --sign - "$stage/GameBridge.app"
+    /usr/bin/codesign --verify --strict "$stage/GameBridge.app/Contents/MacOS/gamebridge-check"
+    /usr/bin/codesign --verify --strict "$stage/GameBridge.app"
+fi
+python3 Release/validate_artifact.py "$stage/GameBridge.app" --mode "$mode"
+python3 Release/package_app.py archive --app "$stage/GameBridge.app" --archive "$stage/GameBridge.zip"
+python3 Release/package_app.py publish --app "$stage/GameBridge.app" \
+    --archive "$stage/GameBridge.zip" --output "$output"
+printf 'Built %s/GameBridge.app (%s; no app/game launch)\n' "$output" "$mode"

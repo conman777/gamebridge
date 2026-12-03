@@ -9,5 +9,6 @@ let package = Package(
     targets: [.target(name: "GameBridgeCore"),
               .executableTarget(name: "GameBridge", dependencies: ["GameBridgeCore"]),
               .executableTarget(name: "GameBridgeCheck", dependencies: ["GameBridgeCore"]),
-              .testTarget(name: "GameBridgeCoreTests", dependencies: ["GameBridgeCore"])]
+              .testTarget(name: "GameBridgeCoreTests", dependencies: ["GameBridgeCore"]),
+              .testTarget(name: "GameBridgeModelTests", dependencies: ["GameBridge", "GameBridgeCore"])]
 )

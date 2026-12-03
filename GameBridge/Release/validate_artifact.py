@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Read-only app-package validation. Signature verification never launches the app."""
+import argparse
+import json
+from pathlib import Path
+import plistlib
+import re
+import struct
+import subprocess
+import sys
+
+from package_app import app_manifest
+from release_common import ReleaseError, regular_files, sha256
+
+
+def validate(app, mode='release', manifest=None):
+    app = Path(app).resolve(strict=True)
+    files = regular_files(app)
+    if any(file.is_symlink() for file in files):
+        raise ReleaseError('Application bundle cannot contain symlinks')
+    info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
+    if info.get('CFBundleIdentifier') != 'org.gamebridge.GameBridge':
+        raise ReleaseError('Unexpected application identity')
+    if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', str(info.get('CFBundleShortVersionString', ''))):
+        raise ReleaseError('Application needs a three-part numeric version')
+    if not re.fullmatch(r'[0-9]+', str(info.get('CFBundleVersion', ''))):
+        raise ReleaseError('Application build must be numeric')
+    resources = app / 'Contents/Resources'
+    configuration = json.loads((resources / 'build-configuration.json').read_text())
+    if configuration != {'schemaVersion': 1, 'mode': mode, 'architecture': 'arm64'}:
+        raise ReleaseError('Unexpected build configuration')
+    inventory = json.loads((resources / 'distribution-inventory.json').read_text())
+    if inventory.get('schemaVersion') != 1 or inventory.get('runtimeBundled') is not False:
+        raise ReleaseError('This app packager does not ship a bundled runtime')
+    allowed = {'Contents/Info.plist', 'Contents/MacOS/GameBridge', 'Contents/MacOS/gamebridge-check',
+               'Contents/Resources/GameBridge.icns', 'Contents/Resources/build-configuration.json',
+               'Contents/Resources/distribution-inventory.json', 'Contents/Resources/THIRD-PARTY-NOTICES.md'}
+    for notice in inventory['noticeCopies']:
+        name = notice['destination']
+        if '/' in name or '\\' in name or name in ('', '.', '..'):
+            raise ReleaseError('Invalid notice filename')
+        allowed.add('Contents/Resources/Notices/' + name)
+        if sha256(resources / 'Notices' / name) != notice['sha256']:
+            raise ReleaseError('Packaged notice checksum mismatch')
+    if mode == 'development': allowed.add('Contents/Resources/Development.plist')
+    found = {file.relative_to(app).as_posix() for file in files}
+    required = allowed - {'Contents/Resources/Development.plist'}
+    if not required.issubset(found): raise ReleaseError('Application package is missing declared files')
+    for file in files:
+        relative = file.relative_to(app).as_posix()
+        if (relative not in allowed and relative != 'Contents/CodeResources'
+                and not relative.startswith('Contents/_CodeSignature/')):
+            raise ReleaseError(f'Undeclared file in app package: {relative}')
+        if mode == 'release' and relative != 'Contents/CodeResources' and not relative.startswith('Contents/_CodeSignature/'):
+            data = file.read_bytes()
+            if any(marker in data for marker in (b'/Users/', b'/home/', b'work/gamebridge-', b'Application Support/GameBridge/Development')):
+                raise ReleaseError(f'Development/private path embedded in release file: {relative}')
+    for name in ('GameBridge', 'gamebridge-check'):
+        binary = app / 'Contents/MacOS' / name
+        header = binary.read_bytes()[:32]
+        if len(header) != 32 or struct.unpack_from('<II', header) != (0xfeedfacf, 0x0100000c):
+            raise ReleaseError(f'{name} must be a native arm64 Mach-O executable')
+        if struct.unpack_from('<I', header, 12)[0] != 2 or not binary.stat().st_mode & 0o111:
+            raise ReleaseError(f'{name} is not an executable product')
+    icon = (resources / 'GameBridge.icns').read_bytes()
+    if len(icon) < 16 or icon[:4] != b'icns' or struct.unpack_from('>I', icon, 4)[0] != len(icon):
+        raise ReleaseError('Invalid generated application icon')
+    offset = 8
+    while offset < len(icon):
+        if len(icon) - offset < 8: raise ReleaseError('Truncated application icon entry')
+        size = struct.unpack_from('>I', icon, offset + 4)[0]
+        if size < 33 or offset + size > len(icon) or icon[offset + 8:offset + 16] != b'\x89PNG\r\n\x1a\n':
+            raise ReleaseError('Invalid application icon image entry')
+        offset += size
+    if manifest is not None:
+        if json.loads(Path(manifest).read_text()) != app_manifest(app):
+            raise ReleaseError('Signed artifact companion manifest does not match the bundle')
+    return {'valid': True, 'mode': mode, 'fileCount': len(files),
+            'manifestVerified': manifest is not None, 'releaseReady': inventory.get('releaseReady') is True}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('app', type=Path)
+    parser.add_argument('--mode', choices=('release', 'development'), default='release')
+    parser.add_argument('--manifest', type=Path)
+    parser.add_argument('--verify-signature', action='store_true')
+    args = parser.parse_args()
+    report = validate(args.app, args.mode, args.manifest)
+    if args.verify_signature:
+        for path in (args.app / 'Contents/MacOS/gamebridge-check', args.app):
+            subprocess.run(['/usr/bin/codesign', '--verify', '--strict', str(path)], check=True, timeout=60)
+    report['signatureVerified'] = args.verify_signature
+    print(json.dumps(report, sort_keys=True))
+
+
+if __name__ == '__main__':
+    try: main()
+    except (ReleaseError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        print(str(error), file=sys.stderr)
+        sys.exit(1)
