@@ -174,7 +174,8 @@ public struct CommandPlan {
         var env = [String: String]()
         for key in ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "DISPLAY",
                     "WINE_GAMEBRIDGE_VM_DIAGNOSTICS", "DXMT_FRAME_TELEMETRY_PATH",
-                    "DXMT_METALFX_SPATIAL_SWAPCHAIN", "DXMT_CONFIG", "MTL_HUD_ENABLED"] {
+                    "DXMT_METALFX_SPATIAL_SWAPCHAIN", "DXMT_CONFIG", "MTL_HUD_ENABLED",
+                    "MESA_SHADER_CACHE_SHOW_STATS"] {
             env[key] = ProcessInfo.processInfo.environment[key]
         }
         env["PATH"] = paths.wine.deletingLastPathComponent().path + ":/usr/bin:/bin:/usr/sbin:/sbin"

@@ -99,6 +99,46 @@ An isolated Metal 4 compute probe serialized an 11,776-byte archive and
 restored its pipeline in a second process. The installed driver persists
 MSL and metadata through Mesa and still hands cached MSL to Metal.
 
+### Red Vale 4K warm run — 3 December 2026
+
+On the M5, Wine's prefix-wide `HKCU\Software\Wine\Mac Driver` value
+`RetinaMode` (`REG_SZ`, `Y`) lets PoE2 use a 3840×2160 drawable in Windowed
+Fullscreen. With Retina mode off, PoE2 requested 3840×2160 and created a
+1920×1080 swapchain on the display configured to look like 1920×1080.
+Use FSR Performance, dynamic resolution targeting 48 FPS, and a 48 FPS
+foreground cap to reproduce the warm run.
+
+The Red Vale loaded in **6.21 s** with the warm Mesa cache. The earlier cold
+load took **185.16 s** and changed resolution during loading. Stable warm
+idle HUD samples showed **41.44–42.17 FPS** and **23.53–23.76 ms GPU**.
+A movement sample showed **43.38 FPS**, **22.69 ms GPU**, and a **23.05 ms**
+frame interval. Lower shadow, sun shadow and light settings produced no
+consistent improvement in the tested spot and were restored.
+
+The cache audit decoded and checked the CRC of 19,953 entries and found
+18,309 distinct payloads. It found 9,329 distinct MSL payloads among 11,150
+entries containing MSL. The cold process stacks showed Vulkan pipeline
+workers submitting both source-library and pipeline compilation to Metal.
+Warm mode still exercised both paths. `MTLCompilerService` reached 177%
+CPU during the warm load and 193% during the first 30 seconds in-zone.
+The isolated ARM64 Vulkan probe recorded 128 misses cold, then 128 hits
+and zero misses warm on the reinstalled provider.
+GameBridge forwards `MESA_SHADER_CACHE_SHOW_STATS` when explicitly set.
+
+The Metal 4 archive probe restored a compute pipeline with its source
+library present. An isolated lookup by function name without a library
+failed Metal's `computeFunction must not be nil` assertion. The counter
+audit found that in-pass timestamps use the active render encoder, with
+resolves deferred to encoder end. Query resets can close a compute encoder
+with pending resolves. `DONT_CARE` maps to Metal's `DontCare` store action.
+The WSI renders a present blit into a framebuffer-only drawable and keeps
+the Metal layer nonopaque for its Metal 4 presentation workaround.
+
+The certificate-signed GameBridge bundle advertises `LSSupportsGameMode`.
+PoE2's HUD showed Game Mode Off and composited presentation in the Wine
+borderless window. macOS attributed the Documents request to GameBridge
+and reused the existing grant after the rebuild.
+
 ## Steam browser stability on Apple Silicon — 26 November 2026
 
 The private 0.3.9 provider runs Steam's 64-bit Chromium renderers with
