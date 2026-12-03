@@ -10,7 +10,7 @@ index 03ba43b..030e60b 100644
 +    modules : ['Foundation', 'Metal']
    )
  endif
-
+ 
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
 index 356c748..9f3b76f 100644
 --- a/src/kosmickrisp/vulkan/kk_device.c
@@ -18,7 +18,7 @@ index 356c748..9f3b76f 100644
 @@ -314,6 +314,17 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
        dev->has_queue = true;
     }
-
+ 
 +   /* Use the physical device's disk cache even for VK_NULL_HANDLE. */
 +   const struct vk_pipeline_cache_create_info cache_info = {
 +      .weak_ref = true,
@@ -49,7 +49,7 @@ index 356c748..9f3b76f 100644
 +   vk_pipeline_cache_destroy(dev->vk.mem_cache, NULL);
     kk_query_table_finish(dev, &dev->occlusion_queries);
     kk_destroy_sampler_heap(dev, &dev->samplers);
-
+ 
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
 index a6e4a1c..502836b 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
@@ -67,7 +67,7 @@ index a6e4a1c..502836b 100644
 +   const bool force_robustness = KK_DEBUG(FORCE_ROBUSTNESS);
 +   _mesa_blake3_update(&blake3_ctx, &force_robustness,
 +                       sizeof(force_robustness));
-
+ 
     unsigned char blake3[BLAKE3_KEY_LEN];
     _mesa_blake3_final(&blake3_ctx, blake3);
 @@ -987,6 +996,12 @@ kk_physical_device_init_pipeline_cache(struct kk_physical_device *pdev)
@@ -81,11 +81,11 @@ index a6e4a1c..502836b 100644
 +   pdev->vk.disk_cache = disk_cache_create("kosmickrisp", driver_id, 0);
 +#endif
  }
-
+ 
  static void
 @@ -1251,6 +1266,7 @@ kk_enumerate_physical_devices(struct vk_instance *_instance)
     return VK_SUCCESS;
-
+ 
  fail_disk_cache:
 +   kk_physical_device_free_disk_cache(pdev);
     vk_physical_device_finish(&pdev->vk);
@@ -96,10 +96,28 @@ index 403da70..afadadf 100644
 --- a/src/vulkan/wsi/meson.build
 +++ b/src/vulkan/wsi/meson.build
 @@ -36,6 +36,7 @@ endif
-
+ 
  if with_platform_macos
    files_vulkan_wsi += files('wsi_common_metal.c', 'wsi_common_metal_layer.m')
 +  platform_deps += dependency('appleframeworks', modules : ['CoreGraphics', 'QuartzCore'])
  endif
-
+ 
  if with_platform_display
+diff --git a/src/vulkan/wsi/wsi_common_metal.c b/src/vulkan/wsi/wsi_common_metal.c
+index b1e3f2e..f6364df 100644
+--- a/src/vulkan/wsi/wsi_common_metal.c
++++ b/src/vulkan/wsi/wsi_common_metal.c
+@@ -898,8 +898,12 @@ wsi_metal_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+     * setting the layer's opaque value to false. And since we will
+     * be blitting to the drawable, which means rendering, we can
+     * set the framebuffer only usage.
++    * Allow opt-in override via MESA_VK_WSI_METAL_OPAQUE=1 to test
++    * Direct display scanout on newer macOS Metal4 runtimes.
+     */
+-   const bool layer_opaque = opaque_composition && wsi_device->sw;
++   const char *opaque_env = getenv("MESA_VK_WSI_METAL_OPAQUE");
++   const bool force_opaque = opaque_env && opaque_env[0] == '1';
++   const bool layer_opaque = opaque_composition && (wsi_device->sw || force_opaque);
+    const bool framebuffer_only = !wsi_device->sw;
+ 
+    VkResult result = wsi_metal_layer_configure(metal_surface->pLayer,

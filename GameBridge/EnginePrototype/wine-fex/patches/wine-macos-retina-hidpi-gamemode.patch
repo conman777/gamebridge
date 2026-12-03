@@ -1,0 +1,92 @@
+--- a/dlls/winemac.drv/display.c
++++ b/dlls/winemac.drv/display.c
+@@ -405,6 +405,13 @@
+ }
+ 
+ 
++static BOOL display_mode_is_hidpi(CGDisplayModeRef display_mode)
++{
++    return display_mode &&
++           CGDisplayModeGetPixelWidth(display_mode) > CGDisplayModeGetWidth(display_mode);
++}
++
++
+ static CFDictionaryRef create_mode_dict(CGDisplayModeRef display_mode, BOOL is_original)
+ {
+     CFDictionaryRef ret;
+@@ -415,7 +422,7 @@
+     CFStringRef pixel_encoding = CGDisplayModeCopyPixelEncoding(display_mode);
+     CFNumberRef cf_io_flags, cf_width, cf_height, cf_refresh;
+ 
+-    if (retina_enabled && is_original)
++    if (retina_enabled && is_original && display_mode_is_hidpi(display_mode))
+     {
+         width *= 2;
+         height *= 2;
+@@ -667,7 +674,7 @@
+     {
+         struct display_mode_descriptor* desc = create_original_display_mode_descriptor(kCGDirectMainDisplay);
+         CGDisplayModeRef mode = CGDisplayCopyDisplayMode(kCGDirectMainDisplay);
+-        BOOL new_value = display_mode_matches_descriptor(mode, desc);
++        BOOL new_value = display_mode_matches_descriptor(mode, desc) && display_mode_is_hidpi(mode);
+ 
+         CGDisplayModeRelease(mode);
+         free_display_mode_descriptor(desc);
+@@ -706,7 +713,7 @@
+         if (!refresh_rate)
+             refresh_rate = 60;
+ 
+-        if (is_original && retina_enabled)
++        if (is_original && retina_enabled && display_mode_is_hidpi(display_mode))
+         {
+             width *= 2;
+             height *= 2;
+@@ -847,7 +854,7 @@
+ 
+         display_mode_to_devmode_fields(display_id, mode, devmodes + i);
+ 
+-        if (retina_enabled && display_mode_matches_descriptor(mode, desc))
++        if (retina_enabled && display_mode_matches_descriptor(mode, desc) && display_mode_is_hidpi(mode))
+         {
+             devmodes[i].dmPelsWidth *= 2;
+             devmodes[i].dmPelsHeight *= 2;
+@@ -894,7 +901,7 @@
+     if (retina_enabled)
+     {
+         struct display_mode_descriptor *desc = create_original_display_mode_descriptor(display_id);
+-        if (display_mode_matches_descriptor(display_mode, desc))
++        if (display_mode_matches_descriptor(display_mode, desc) && display_mode_is_hidpi(display_mode))
+         {
+             devmode->dmPelsWidth *= 2;
+             devmode->dmPelsHeight *= 2;
+--- a/dlls/winemac.drv/macdrv_main.c
++++ b/dlls/winemac.drv/macdrv_main.c
+@@ -377,7 +377,14 @@
+     if (!get_config_key(hkey, NULL, "RetinaMode", buffer, sizeof(buffer)))
+         retina_enabled = IS_OPTION_TRUE(buffer[0]);
+ 
+-    retina_on = retina_enabled;
++    if (retina_enabled)
++    {
++        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(kCGDirectMainDisplay);
++        retina_on = mode && CGDisplayModeGetPixelWidth(mode) > CGDisplayModeGetWidth(mode);
++        if (mode) CGDisplayModeRelease(mode);
++    }
++    else
++        retina_on = false;
+ 
+     if (appkey) NtClose(appkey);
+     if (hkey) NtClose(hkey);
+--- a/loader/wine_info.plist.in
++++ b/loader/wine_info.plist.in
+@@ -24,6 +24,10 @@
+     <string>@PACKAGE_VERSION@</string>
+     <key>NSPrincipalClass</key>
+     <string>WineApplication</string>
++    <key>LSApplicationCategoryType</key>
++    <string>public.app-category.games</string>
++    <key>LSSupportsGameMode</key>
++    <true/>
+     <key>LSUIElement</key>
+     <string>1</string>
+ </dict>
