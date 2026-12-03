@@ -117,7 +117,7 @@ struct BridgeView: View {
             if model.selection == "Library" {
                 Button { model.runSteamAction() } label: {
                     Label(model.steamActionTitle, systemImage: model.steamInstalled ? "arrow.up.forward.app" : "arrow.down.circle.fill")
-                }.buttonStyle(PrimaryButtonStyle()).disabled(!model.canPrepareSteam)
+                }.buttonStyle(PrimaryButtonStyle()).disabled(!model.canRunSteamAction)
                 if !model.games.isEmpty {
                     HStack(spacing: 8) { Image(systemName: "magnifyingglass").foregroundStyle(.secondary); TextField("Search games", text: $model.search).textFieldStyle(.plain).accessibilityLabel("Search games") }
                         .font(.system(size: 12)).padding(10).frame(width: 176).background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8)).padding(.leading, 8)

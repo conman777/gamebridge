@@ -19,6 +19,86 @@ the graphics defaults when the game recreates its settings. The detector
 does not read the `SteamDeck` environment variable. GameBridge leaves Wine's
 export and the game's executable intact.
 
+### PoE2's PSO cache log
+
+In the same executable, the log prefix is at RVA `0x31abc38`, referenced
+from `0x1329ea2`. The selector at `0x1329ec1` tests the byte at
+`[shader_manager + 0x3130]` and picks `Enabled` (`0x3186a10`) for nonzero,
+or `Disabled` (`0x31abc20`) for zero. The initializer at `0x1329d2f`
+requires renderer enum `2` (`DirectX12`, confirmed at `0x105cac0`). Vulkan
+is enum `5` and branches directly to the zero assignment at `0x1329de6`.
+
+On DX12, `--disable-dx12-pso-cache` wins (`0x1329d69`–`0x1329d7e`),
+followed by `--enable-dx12-pso-cache` (`0x1329d99`–`0x1329db6`). Without
+either flag, the object passed as the second initializer argument must
+exist and its `+0x180` field must differ from `1` (`0x1329db8`–`0x1329dc4`).
+The final decision is bit zero of byte 31 of the 32-byte machine fingerprint
+returned by `0x21d19d0`. Its Windows inputs come from WMI or adapter data
+(`0x21d13b0` and `0x21d12b0`). The Vulkan branch runs before any of these
+checks. Mesa's disk cache therefore operates independently of this line.
+
+### KosmicKrisp persistent cache
+
+Local provider `0.3.18-native.x18.wow64` uses Mesa `27.0.0-devel` at
+`c9c337dcf0` with GameBridge's KosmicKrisp patch.
+[Mesa revision](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c9c337dcf0a5f5ca0e74a664141409d2986ad777)
+[KosmicKrisp patch](patches/mesa-kosmickrisp-shader-cache.patch)
+
+Upstream already serializes MSL, entry points and shader metadata through
+Mesa's Vulkan cache. The patch enables the persistent backend and creates
+an implicit cache for applications that pass `VK_NULL_HANDLE` to pipeline
+creation. The cache identity includes the driver build, GPU family, MSL
+version and shader compiler settings. GameBridge sets `MESA_SHADER_CACHE_DIR`
+to the `mesa` subdirectory of its configured shader cache.
+
+To rebuild, apply the patch to that Mesa revision. The local build used
+the macOS 27.2 SDK, Python 3.13, LLVM and Clang libraries 21.1.8, the matching
+SPIRV-LLVM-Translator `a1e3746fb8`, and SPIRV-Tools 2026.4.1. Configure
+native ARM64 Meson with those tools and the SPIR-V packages on the build path.
+
+```sh
+meson setup build -Dbuildtype=release -Db_ndebug=true -Dplatforms=macos \
+  -Dvulkan-drivers=kosmickrisp -Dgallium-drivers= -Dglx=disabled \
+  -Degl=disabled -Dgbm=disabled -Dshader-cache=enabled -Dllvm=enabled \
+  -Dzstd=disabled -Dvalgrind=disabled -Dlibunwind=disabled
+ninja -C build src/kosmickrisp/vulkan/libvulkan_kosmickrisp.dylib
+```
+
+The resulting thin ARM64 library links macOS system libraries and frameworks,
+with system zlib for compression. See the [provider build recipe](build-native-provider.md)
+for the loader and ICD layout.
+
+The [probe](vulkan-cache-probe.c) builds 64 compute pipelines using distinct
+specialization constants. Generate the shader header and compile the probe
+with Vulkan headers and the MinGW compiler. Run it with the provider's Wine
+and ICD in a prepared, isolated prefix without Steam.
+
+```sh
+glslang -V --vn compute_spv -o "$probe/vulkan-cache-probe-spv.h" vulkan-cache-probe.comp
+x86_64-w64-mingw32-clang -O2 -I"$probe" -I"$vulkan_sdk/include" \
+  vulkan-cache-probe.c -o "$probe/vulkan-cache-probe.exe"
+```
+
+Run with `MESA_SHADER_CACHE_SHOW_STATS=true` and a fresh `MESA_SHADER_CACHE_DIR`,
+then repeat with the same directory. Pass `--internal` to exercise the driver
+cache alone, or pass an output filename and optionally a previous cache file
+to test `vkGetPipelineCacheData` and `vkCreatePipelineCache` round-tripping.
+
+On Apple M5, three paired runs through the installed provider had median
+pipeline creation times of **12.004 ms cold** and **4.378 ms warm**, with
+Apple's Metal cache already warm. Each cold Mesa run had 128 misses and
+created 129 files. Each warm run had 128 hits and zero misses. A fresh
+application cache exported 222,320 bytes and reloading it reported 64 of 64
+application cache hits. The original LunarG build returned a 238,568-byte
+application cache and created zero Mesa cache files in the same probe.
+With `MESA_KK_DEBUG=msl`, the cold run logged all 64 MSL translations. The
+warm run logged zero.
+
+KosmicKrisp creates libraries and pipeline states through `MTL4Compiler`.
+An isolated Metal 4 compute probe serialized an 11,776-byte archive and
+restored its pipeline in a second process. The installed driver persists
+MSL and metadata through Mesa and still hands cached MSL to Metal.
+
 ## Steam browser stability on Apple Silicon — 26 November 2026
 
 The private 0.3.9 provider runs Steam's 64-bit Chromium renderers with

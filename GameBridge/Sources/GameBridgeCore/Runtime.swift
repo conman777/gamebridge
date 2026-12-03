@@ -193,8 +193,10 @@ public struct CommandPlan {
         // Keep normal rendering quiet even when no custom shader cache was selected.
         env["DXMT_LOG_LEVEL"] = "error"
         if let cache = paths.shaderCache {
-            try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+            let mesaCache = cache.appendingPathComponent("mesa", isDirectory: true)
+            try? FileManager.default.createDirectory(at: mesaCache, withIntermediateDirectories: true)
             env["DXMT_SHADER_CACHE_PATH"] = cache.path
+            env["MESA_SHADER_CACHE_DIR"] = mesaCache.path
         }
         if let manifest = paths.providerManifest {
             for (key, value) in manifest.environment {
@@ -663,22 +665,23 @@ public struct BridgeService {
         }
         return manifest
     }
-    public func preparePrefix() async throws {
+    public func preparePrefix(stopExistingServer: Bool = true) async throws {
         let manifest = try requireReadyRuntime()
         try validatePrefixDirectories()
         if paths.prefixReady, (try? verifyPrefixComponents(manifest)) != nil { return }
         try Task.checkCancellation()
-        let marker = paths.prefix.appendingPathComponent(".gamebridge-ready")
-        if FileManager.default.fileExists(atPath: marker.path)
-            || (try? marker.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
-            guard let receipt = paths.prefixReceipt, receipt.providerID == manifest.id else {
-                throw BridgeError("This environment has an unknown, corrupt, or different-provider receipt. Preserve it and select a new prefix, or explicitly migrate a supported legacy receipt.")
-            }
-        }
+        try verifyPrefixOwnership(providerID: manifest.id)
         let environment = CommandPlan.wine(paths, arguments: []).environment
         if FileManager.default.fileExists(atPath: paths.prefix.appendingPathComponent("system.reg").path) {
-            try await stopPrefixServer(environment: environment)
+            if stopExistingServer {
+                try await stopPrefixServer(environment: environment)
+            } else {
+                do { try await waitForPrefixServer(environment: environment, timeout: 5) }
+                catch is CancellationError { throw CancellationError() }
+                catch { throw BridgeError("Close Steam and any games in this environment, then retry the engine update. \(error.localizedDescription)") }
+            }
         }
+        try Task.checkCancellation()
         try FileManager.default.createDirectory(at: paths.prefix, withIntermediateDirectories: true)
         _ = try await ProcessRunner.run(.wine(paths, arguments: ["wineboot", "-u"]), log: log("wineboot"), timeout: 120)
         // Wine's registry files are flushed by wineserver after its clients exit.
@@ -701,8 +704,19 @@ public struct BridgeService {
                                                        activity: .runtime), log: log("translator-flush"), timeout: 120)
         }
         try verifyPrefixComponents(manifest)
+        try Task.checkCancellation()
         let receipt = PrefixReceipt(schemaVersion: 1, providerID: manifest.id, providerVersion: manifest.version, createdAt: Date())
         try JSONEncoder().encode(receipt).write(to: paths.prefix.appendingPathComponent(".gamebridge-ready"), options: .atomic)
+    }
+
+    public func verifyPrefixOwnership(providerID: String) throws {
+        let marker = paths.prefix.appendingPathComponent(".gamebridge-ready")
+        if FileManager.default.fileExists(atPath: marker.path)
+            || (try? marker.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
+            guard paths.prefixReceipt?.providerID == providerID else {
+                throw BridgeError("This environment has an unknown, corrupt, or different-provider receipt. Preserve it and select a new prefix, or explicitly migrate a supported legacy receipt.")
+            }
+        }
     }
     /// Stops the prefix wineserver during exclusive prefix preparation/repair.
     /// Note: `wineserver -k` terminates Wine clients abruptly; callers must enforce
@@ -719,9 +733,12 @@ public struct BridgeService {
             // Wine exits silently with status 1 when there is no server for this prefix.
         }
         // A server that did not stop must not race wineboot or DLL replacement.
+        try await waitForPrefixServer(environment: environment, timeout: 30)
+    }
+    private func waitForPrefixServer(environment: [String: String], timeout: TimeInterval) async throws {
         _ = try await ProcessRunner.run(CommandPlan(executable: paths.wineserver,
-                                                    arguments: ["-w"], environment: environment, activity: .runtime),
-                                        log: log("prefix-wait"), timeout: 30)
+                                                   arguments: ["-w"], environment: environment, activity: .runtime),
+                                        log: log("prefix-wait"), timeout: timeout)
     }
     private func validatePrefixDirectories() throws {
         for relative in ["", "drive_c", "drive_c/windows", "drive_c/windows/system32"] {

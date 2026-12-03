@@ -6,8 +6,11 @@ usage() {
     cat <<'USAGE'
 Usage: bash build.sh [--release|--development] [--scratch-dir DIR]
                      [--output-dir DIR] [--developer-dir DIR] [--unsigned]
+                     [--sign-identity IDENTITY]
 Release is the default. It never embeds this machine's development paths.
 --development retains the prepared local-runtime configuration when available.
+Development signing uses GAMEBRIDGE_SIGN_IDENTITY when no identity is passed.
+The default signing identity is ad hoc (-).
 All build caches use a separate scratch directory, never the existing .build link.
 This command builds/packages the app; it never starts the app, Steam or a game.
 USAGE
@@ -17,17 +20,19 @@ mode=release
 scratch=""
 output=""
 unsigned=false
+sign_identity=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --release) mode=release; shift ;;
         --development) mode=development; shift ;;
-        --scratch-dir|--output-dir|--developer-dir)
+        --scratch-dir|--output-dir|--developer-dir|--sign-identity)
             option="$1"
             [ "$#" -ge 2 ] && [ -n "$2" ] || { usage >&2; exit 2; }
             case "$option" in
                 --scratch-dir) scratch="$2" ;;
                 --output-dir) output="$2" ;;
                 --developer-dir) export DEVELOPER_DIR="$2" ;;
+                --sign-identity) sign_identity="$2" ;;
             esac
             shift 2 ;;
         --unsigned) unsigned=true; shift ;;
@@ -35,6 +40,9 @@ while [ "$#" -gt 0 ]; do
         *) printf 'Unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
     esac
 done
+
+if [ "$mode" = development ]; then sign_identity="${sign_identity:-${GAMEBRIDGE_SIGN_IDENTITY:-}}"; fi
+sign_identity="${sign_identity:--}"
 
 project="$PWD"
 scratch="${scratch:-$project/.build-artifacts/$mode}"
@@ -61,8 +69,8 @@ python3 Release/package_app.py bundle --project "$project" --binaries "$binaries
 /usr/bin/strip -S "$stage/GameBridge.app/Contents/MacOS/GameBridge"
 /usr/bin/strip -S "$stage/GameBridge.app/Contents/MacOS/gamebridge-check"
 if [ "$unsigned" = false ]; then
-    /usr/bin/codesign --force --sign - "$stage/GameBridge.app/Contents/MacOS/gamebridge-check"
-    /usr/bin/codesign --force --sign - "$stage/GameBridge.app"
+    /usr/bin/codesign --force --timestamp=none --sign "$sign_identity" "$stage/GameBridge.app/Contents/MacOS/gamebridge-check"
+    /usr/bin/codesign --force --timestamp=none --sign "$sign_identity" "$stage/GameBridge.app"
     /usr/bin/codesign --verify --strict "$stage/GameBridge.app/Contents/MacOS/gamebridge-check"
     /usr/bin/codesign --verify --strict "$stage/GameBridge.app"
 fi

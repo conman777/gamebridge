@@ -1,0 +1,16 @@
+#version 450
+
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint variant = 1;
+layout(set = 0, binding = 0, std430) buffer Output {
+    uint values[];
+};
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint value = values[i];
+    for (uint step = 0; step < 24; step++) {
+        value = (value ^ (value >> (1 + (variant + step) % 13))) * (2 * variant + 1);
+    }
+    values[i] = value;
+}

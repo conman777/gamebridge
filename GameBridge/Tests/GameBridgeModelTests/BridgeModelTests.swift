@@ -1,7 +1,7 @@
 import Foundation
 import XCTest
 @testable import GameBridge
-import GameBridgeCore
+@testable import GameBridgeCore
 
 final class BridgeModelTests: XCTestCase {
     private func temporaryRoot() -> URL {
@@ -54,7 +54,7 @@ final class BridgeModelTests: XCTestCase {
         XCTAssertTrue(model.visibleGames.contains(game))
     }
 
-    @MainActor private func nativeFixture() throws -> (BridgePaths, EngineProviderManifest) {
+    @MainActor private func nativeFixture(serverScript: String = "#!/bin/sh\n[ \"$1\" = -w ]\n") throws -> (BridgePaths, EngineProviderManifest) {
         let root = temporaryRoot()
         let provider = root.appendingPathComponent("provider")
         let paths = BridgePaths(root: root, providerRoot: provider)
@@ -68,7 +68,7 @@ final class BridgeModelTests: XCTestCase {
         esac
         """
         var components: [EngineComponent] = []
-        for (relative, contents) in [("bin/wine", script), ("bin/wineserver", "#!/bin/sh\nexit 0\n")] {
+        for (relative, contents) in [("bin/wine", script), ("bin/wineserver", serverScript)] {
             let file = provider.appendingPathComponent(relative)
             try Data(contents.utf8).write(to: file)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
@@ -104,6 +104,73 @@ final class BridgeModelTests: XCTestCase {
         XCTAssertEqual(model.sessions.first?.title, "Open Steam")
         XCTAssertTrue(model.sessions.first?.logBasename?.hasSuffix(".log") == true)
     }
+
+    @MainActor func testPlayRefreshesStaleSameProviderReceiptBeforeLaunching() async throws {
+        let (paths, manifest) = try nativeFixture()
+        let receipt = PrefixReceipt(schemaVersion: 1, providerID: manifest.id, providerVersion: "0", createdAt: .distantPast)
+        try JSONEncoder().encode(receipt).write(to: paths.prefix.appendingPathComponent(".gamebridge-ready"))
+        try Data("old registry".utf8).write(to: paths.prefix.appendingPathComponent("system.reg"))
+        let model = BridgeModel(arguments: ["GameBridge", "--allow-launches", "--data-dir", paths.root.path])
+        try await waitUntil { !model.runtimeInspecting && !model.libraryRefreshing }
+        let game = try GameProfile(steamID: "1", title: "Synthetic game", engineID: manifest.id)
+        model.installations[game.id] = GameInstallation(state: .installed, directory: nil, reason: "Fixture")
+        XCTAssertFalse(model.prefixReady)
+        XCTAssertTrue(model.canLaunchGame(game))
+        XCTAssertTrue(model.canRunSteamAction)
+
+        model.launchGame(game)
+        try await waitUntil { !model.busy && !model.libraryRefreshing }
+
+        XCTAssertNil(model.problem)
+        XCTAssertTrue(paths.prefixReady)
+        XCTAssertEqual(paths.prefixReceipt?.providerVersion, manifest.version)
+        XCTAssertEqual(model.sessions.first?.gameID, game.id)
+        let log = try XCTUnwrap(model.sessions.first?.logBasename)
+        try await waitUntil {
+            (try? String(contentsOf: paths.logs.appendingPathComponent(log), encoding: .utf8)) == "synthetic request only"
+        }
+    }
+
+    @MainActor func testLaunchControlsPreserveDifferentProviderPrefix() async throws {
+        let (paths, _) = try nativeFixture()
+        let receipt = PrefixReceipt(schemaVersion: 1, providerID: "other-provider", providerVersion: "1", createdAt: .distantPast)
+        let marker = paths.prefix.appendingPathComponent(".gamebridge-ready")
+        let original = try JSONEncoder().encode(receipt)
+        try original.write(to: marker)
+        let model = BridgeModel(arguments: ["GameBridge", "--allow-launches", "--data-dir", paths.root.path])
+        try await waitUntil { !model.runtimeInspecting && !model.libraryRefreshing }
+        XCTAssertFalse(model.canLaunch)
+        XCTAssertFalse(model.canRunSteamAction)
+
+        model.openSteam()
+        try await waitUntil { !model.busy && !model.libraryRefreshing }
+
+        XCTAssertEqual(try Data(contentsOf: marker), original)
+        XCTAssertTrue(model.sessions.isEmpty)
+        XCTAssertTrue(model.problem?.contains("different-provider receipt") == true)
+    }
+
+    @MainActor func testStaleReceiptLaunchWaitsForWineBeforeMutatingThePrefix() async throws {
+        let (paths, manifest) = try nativeFixture(serverScript: "#!/bin/sh\nexit 9\n")
+        let receipt = PrefixReceipt(schemaVersion: 1, providerID: manifest.id, providerVersion: "0", createdAt: .distantPast)
+        let marker = paths.prefix.appendingPathComponent(".gamebridge-ready")
+        let original = try JSONEncoder().encode(receipt)
+        try original.write(to: marker)
+        let registry = paths.prefix.appendingPathComponent("system.reg")
+        try Data("old registry".utf8).write(to: registry)
+        let model = BridgeModel(arguments: ["GameBridge", "--allow-launches", "--data-dir", paths.root.path])
+        try await waitUntil { !model.runtimeInspecting && !model.libraryRefreshing }
+
+        model.openSteam()
+        try await waitUntil { !model.busy && !model.libraryRefreshing }
+
+        XCTAssertEqual(try Data(contentsOf: marker), original)
+        XCTAssertEqual(try String(contentsOf: registry, encoding: .utf8), "old registry")
+        XCTAssertEqual(model.sessions.first?.state, .failed)
+        XCTAssertEqual(model.sessions.first?.launcherPID, 0)
+        XCTAssertTrue(model.problem?.contains("Close Steam and any games") == true)
+    }
+
     @MainActor func testControlsApplySameProviderAndCompatibilityRulesForPlayAndManage() async throws {
         let (paths, manifest) = try nativeFixture()
         let model = BridgeModel(arguments: ["GameBridge", "--allow-launches", "--data-dir", paths.root.path])

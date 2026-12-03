@@ -1,0 +1,105 @@
+diff --git a/src/kosmickrisp/bridge/meson.build b/src/kosmickrisp/bridge/meson.build
+index 03ba43b..030e60b 100644
+--- a/src/kosmickrisp/bridge/meson.build
++++ b/src/kosmickrisp/bridge/meson.build
+@@ -54,7 +54,7 @@ mtl_bridge_dependencies = [
+ if host_machine.system() == 'darwin'
+   mtl_bridge_dependencies += dependency(
+     'appleframeworks',
+-    modules : ['Foundation']
++    modules : ['Foundation', 'Metal']
+   )
+ endif
+
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+index 356c748..9f3b76f 100644
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -314,6 +314,17 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+       dev->has_queue = true;
+    }
+
++   /* Use the physical device's disk cache even for VK_NULL_HANDLE. */
++   const struct vk_pipeline_cache_create_info cache_info = {
++      .weak_ref = true,
++      .skip_disk_cache = dev->vk.disable_internal_cache,
++   };
++   dev->vk.mem_cache = vk_pipeline_cache_create(&dev->vk, &cache_info, NULL);
++   if (!dev->vk.mem_cache) {
++      result = VK_ERROR_OUT_OF_HOST_MEMORY;
++      goto fail_queue;
++   }
++
+    result = kk_device_init_meta(dev);
+    if (result != VK_SUCCESS)
+       goto fail_mem_cache;
+@@ -347,6 +358,8 @@ fail_query_table:
+ fail_meta:
+    kk_device_finish_meta(dev);
+ fail_mem_cache:
++   vk_pipeline_cache_destroy(dev->vk.mem_cache, NULL);
++fail_queue:
+    if (dev->has_queue) {
+       kk_queue_finish(dev, &dev->queue);
+       dev->has_queue = false;
+@@ -380,6 +393,7 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+    /* Meta first since it may destroy Vulkan objects */
+    kk_device_finish_meta(dev);
+    kk_device_finish_lib(dev);
++   vk_pipeline_cache_destroy(dev->vk.mem_cache, NULL);
+    kk_query_table_finish(dev, &dev->occlusion_queries);
+    kk_destroy_sampler_heap(dev, &dev->samplers);
+
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
+index a6e4a1c..502836b 100644
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c
+@@ -980,6 +980,15 @@ kk_physical_device_init_pipeline_cache(struct kk_physical_device *pdev)
+    _mesa_blake3_update(&blake3_ctx,
+                        &instance->drirc.misc.position_always_invariant,
+                        sizeof(instance->drirc.misc.position_always_invariant));
++   _mesa_blake3_update(&blake3_ctx, &pdev->info.gpu_apple_family,
++                       sizeof(pdev->info.gpu_apple_family));
++   _mesa_blake3_update(&blake3_ctx, &pdev->info.msl_version,
++                       sizeof(pdev->info.msl_version));
++   _mesa_blake3_update(&blake3_ctx, &pdev->settings.disabled_workarounds,
++                       sizeof(pdev->settings.disabled_workarounds));
++   const bool force_robustness = KK_DEBUG(FORCE_ROBUSTNESS);
++   _mesa_blake3_update(&blake3_ctx, &force_robustness,
++                       sizeof(force_robustness));
+
+    unsigned char blake3[BLAKE3_KEY_LEN];
+    _mesa_blake3_final(&blake3_ctx, blake3);
+@@ -987,6 +996,12 @@ kk_physical_device_init_pipeline_cache(struct kk_physical_device *pdev)
+    STATIC_ASSERT(BLAKE3_KEY_LEN >= VK_UUID_SIZE);
+    memcpy(pdev->vk.properties.pipelineCacheUUID, blake3, VK_UUID_SIZE);
+    memcpy(pdev->vk.properties.shaderBinaryUUID, blake3, VK_UUID_SIZE);
++
++#ifdef ENABLE_SHADER_CACHE
++   char driver_id[BLAKE3_HEX_LEN];
++   _mesa_blake3_format(driver_id, blake3);
++   pdev->vk.disk_cache = disk_cache_create("kosmickrisp", driver_id, 0);
++#endif
+ }
+
+ static void
+@@ -1251,6 +1266,7 @@ kk_enumerate_physical_devices(struct vk_instance *_instance)
+    return VK_SUCCESS;
+
+ fail_disk_cache:
++   kk_physical_device_free_disk_cache(pdev);
+    vk_physical_device_finish(&pdev->vk);
+ fail_mtl_dev:
+    mtl_release(pdev->mtl_dev_handle);
+diff --git a/src/vulkan/wsi/meson.build b/src/vulkan/wsi/meson.build
+index 403da70..afadadf 100644
+--- a/src/vulkan/wsi/meson.build
++++ b/src/vulkan/wsi/meson.build
+@@ -36,6 +36,7 @@ endif
+
+ if with_platform_macos
+   files_vulkan_wsi += files('wsi_common_metal.c', 'wsi_common_metal_layer.m')
++  platform_deps += dependency('appleframeworks', modules : ['CoreGraphics', 'QuartzCore'])
+ endif
+
+ if with_platform_display

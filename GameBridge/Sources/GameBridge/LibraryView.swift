@@ -32,6 +32,7 @@ struct LibraryView: View {
                 if let session = model.session(for: game), session.isActive {
                     HStack {
                         Label(model.sessionText(session), systemImage: "clock").font(.system(size: 11)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         Button("Session details") { model.selection = "Activity" }.buttonStyle(.link)
                     }
@@ -92,8 +93,8 @@ struct LibraryView: View {
                         HStack(spacing: 12) {
                             Button { model.runSteamAction() } label: {
                                 Label(model.steamActionTitle, systemImage: model.steamInstalled ? "arrow.up.forward.app" : "arrow.down.circle.fill")
-                            }.buttonStyle(PrimaryButtonStyle()).disabled(!model.canPrepareSteam)
-                            if !model.canPrepareSteam && !model.busy {
+                            }.buttonStyle(PrimaryButtonStyle()).disabled(!model.canRunSteamAction)
+                            if !model.canRunSteamAction && !model.busy {
                                 Button("Check engine setup") { model.selection = "Engine" }.buttonStyle(SecondaryButtonStyle())
                             }
                         }.padding(.top, 4)
@@ -182,7 +183,7 @@ struct LibraryView: View {
         } else if !model.isInstalled(game) {
             Button { model.launchGame(game, install: true) } label: { Label("Install in Steam", systemImage: "arrow.down") }
                 .buttonStyle(PrimaryButtonStyle()).disabled(!model.canLaunchGame(game, install: true))
-        } else if !model.runtimeDetected || !model.prefixReady || !model.steamInstalled || model.graphicsIssue(game) != nil {
+        } else if !model.runtimeDetected || !model.steamInstalled || model.prefixOwnershipIssue != nil || model.graphicsIssue(game) != nil {
             Button { model.selection = "Engine" } label: { Label("Set up engine", systemImage: "arrow.right") }.buttonStyle(PrimaryButtonStyle())
         } else {
             Button { model.launchGame(game) } label: { Label(model.safeMode ? "Play disabled" : "Play", systemImage: model.safeMode ? "lock.fill" : "play.fill") }

@@ -25,6 +25,7 @@ import GameBridgeCore
     @Published var runtimeInspectionDate: Date?
     @Published var runtimeInspecting = false
     @Published var prefixReady = false
+    @Published private(set) var prefixOwnershipIssue: String?
     @Published var steamInstalled = false
     @Published var events: [ActivityEvent] = []
     @Published var sessions: [GameSession] = []
@@ -148,7 +149,8 @@ import GameBridgeCore
     var engineName: String { demoMode ? "Preview environment" : providerName }
     var experimentalProvidersEnabled: Bool { experimentalLaunchFlag || settings.allowExperimentalProviders }
     var canPrepareSteam: Bool { !safeMode && !demoMode && readiness && !busy }
-    var canLaunch: Bool { !safeMode && !demoMode && readiness && steamInstalled && prefixReady && !busy }
+    var canLaunch: Bool { canPrepareSteam && steamInstalled && prefixOwnershipIssue == nil }
+    var canRunSteamAction: Bool { steamInstalled ? canLaunch : canPrepareSteam }
     var steamActionTitle: String {
         steamInstalled ? "Open Steam" : "Install Steam"
     }
@@ -196,7 +198,7 @@ import GameBridgeCore
         switch session.state {
         case .launchRequested: return "Launch requested"
         case .launcherActive: return "Launcher active"
-        case .handoffPending: return "Waiting for game confirmation"
+        case .handoffPending: return "Waiting for game confirmation. If startup pauses, check for a macOS Documents folder permission prompt."
         case .running: return "Running"
         case .stopping: return "Stopping"
         case .ended: return "Ended"
@@ -258,21 +260,28 @@ import GameBridgeCore
                 guard !Task.isCancelled else { return nil }
                 var issue: String?
                 do { try manager.refresh() } catch { issue = error.localizedDescription }
+                let activeService = BridgeService(paths: currentPaths)
+                var ownershipIssue: String?
+                if let providerID = currentPaths.providerManifest?.id {
+                    do { try activeService.verifyPrefixOwnership(providerID: providerID) }
+                    catch { ownershipIssue = error.localizedDescription }
+                }
                 var prefixVerified = false
                 if currentPaths.prefixReady {
                     do {
-                        try BridgeService(paths: currentPaths).verifyPreparedPrefix()
+                        try activeService.verifyPreparedPrefix()
                         prefixVerified = true
                     } catch { issue = issue ?? error.localizedDescription }
                 }
                 return LibrarySnapshot(runtimeDetected: FileManager.default.isExecutableFile(atPath: currentPaths.wine.path),
-                    prefixReady: prefixVerified, steamInstalled: currentPaths.steamInstalled,
+                    prefixReady: prefixVerified, prefixOwnershipIssue: ownershipIssue, steamInstalled: currentPaths.steamInstalled,
                     discoveredProfiles: autoDiscovered,
                     installations: installs, roots: roots, sessions: manager.sessions, issue: issue)
             }
             let snapshot = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard !Task.isCancelled, self.refreshGeneration == generation, let snapshot else { return }
             self.runtimeDetected = snapshot.runtimeDetected; self.prefixReady = snapshot.prefixReady; self.steamInstalled = snapshot.steamInstalled
+            self.prefixOwnershipIssue = snapshot.prefixOwnershipIssue
             if !self.libraryLoadFailed {
                 let existingIDs = Set(self.games.map(\.id))
                 if snapshot.discoveredProfiles.contains(where: { !existingIDs.contains($0.id) }) {
@@ -470,6 +479,7 @@ import GameBridgeCore
             try self.requireLaunchPermission()
             let activeService = self.service
             let providerID = activeService.paths.providerManifest?.id ?? self.settings.providerID
+            try activeService.verifyPrefixOwnership(providerID: providerID)
             var reservation: GameSession?
             while reservation == nil {
                 switch try self.sessionManager.requestOpenSteam(providerID: providerID, prefix: activeService.paths.prefix) {
@@ -490,17 +500,7 @@ import GameBridgeCore
             }
             guard let reservation else { return }
             do {
-                let check = Task.detached(priority: .utility) {
-                    (try? activeService.verifyPreparedPrefix()) != nil
-                }
-                let prepared = await withTaskCancellationHandler { await check.value } onCancel: { check.cancel() }
-                try Task.checkCancellation()
-                if !prepared {
-                    try self.sessionManager.requireExclusivePrefix(for: reservation)
-                    self.operationPhase = "Updating Steam engine…"
-                    try await activeService.preparePrefix()
-                    self.prefixReady = true
-                }
+                try await self.reconcilePrefixForLaunch(using: activeService, reservation: reservation)
                 self.operationPhase = "Opening Steam…"
                 let worker = Task.detached(priority: .utility) { try activeService.launch(.open) }
                 let launch = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
@@ -513,16 +513,38 @@ import GameBridgeCore
             }
         }
     }
+    private func reconcilePrefixForLaunch(using activeService: BridgeService, reservation: GameSession) async throws {
+        let check = Task.detached(priority: .utility) {
+            (try? activeService.verifyPreparedPrefix()) != nil
+        }
+        let prepared = await withTaskCancellationHandler { await check.value } onCancel: { check.cancel() }
+        try Task.checkCancellation()
+        guard !prepared else { return }
+        guard activeService.paths.steamInstalled else { throw BridgeError("Set up Steam before launching.") }
+        try sessionManager.requireExclusivePrefix(for: reservation)
+        operationPhase = "Updating Steam engine…"
+        try await activeService.preparePrefix(stopExistingServer: false)
+        prefixReady = true
+    }
     func launchGame(_ game: GameProfile, install: Bool = false) {
-        perform(install ? "Opening installation in Steam…" : "Requesting \(game.title)…") {
+        let title = install ? "Opening installation in Steam…" : "Requesting \(game.title)…"
+        perform(title) {
             try self.requireLaunchPermission()
-            let providerID = self.runtimeProviderID ?? self.settings.providerID
             let activeService = self.service
-            let prefix = self.paths.prefix
+            let manifest = activeService.paths.providerManifest
+            let providerID = manifest?.id ?? self.settings.providerID
+            if let issue = BridgeService.gameLaunchIssue(game, install: install, providerID: providerID,
+                                                      graphicsCapabilities: manifest?.graphicsCapabilities) {
+                throw BridgeError(issue)
+            }
+            try activeService.verifyPrefixOwnership(providerID: providerID)
+            let prefix = activeService.paths.prefix
             let reservation = try install
                 ? self.sessionManager.reserveAuxiliary(title: "Manage Steam installation (app \(game.steamID))", providerID: providerID, prefix: prefix)
                 : self.sessionManager.reserve(profile: game, providerID: providerID, prefix: prefix)
             do {
+                try await self.reconcilePrefixForLaunch(using: activeService, reservation: reservation)
+                self.operationPhase = title
                 let worker = Task.detached(priority: .utility) { try activeService.launchGame(game, install: install) }
                 let launch = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
                 if install {
@@ -695,6 +717,7 @@ import GameBridgeCore
 private struct LibrarySnapshot {
     let runtimeDetected: Bool
     let prefixReady: Bool
+    let prefixOwnershipIssue: String?
     let steamInstalled: Bool
     let discoveredProfiles: [GameProfile]
     let installations: [String: GameInstallation]

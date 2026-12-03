@@ -48,6 +48,15 @@ bash build.sh --release
 
 The default output is `dist/release/GameBridge.app`, its ZIP and an exact companion manifest. The build never starts the app, Wine, Steam or a game. It uses separate `.build-artifacts` caches, preserving the existing `.build` and `work` development links. Release bundles exclude machine configuration, runtime binaries, prefixes, account data and game assets.
 
+For local development, sign both the app and `gamebridge-check` with the same
+Keychain identity on each rebuild so macOS can recognize the app for Documents
+access. Pass `--sign-identity` with the certificate name or SHA-1 fingerprint,
+or set `GAMEBRIDGE_SIGN_IDENTITY` for development builds.
+
+```sh
+bash build.sh --development --sign-identity "$GAMEBRIDGE_SIGN_IDENTITY"
+```
+
 For unattended coding checks, use the supervised offline pipeline:
 
 ```sh

@@ -47,7 +47,7 @@ struct EngineView: View {
                     Button(model.steamActionTitle) {
                         model.runSteamAction()
                     }
-                        .disabled(!model.canPrepareSteam)
+                        .disabled(!model.canRunSteamAction)
                 }
                 step("03", title: "Your game library", detail: "\(model.games.count) profiles · \(model.installedCount) confirmed installations", done: !model.games.isEmpty) {
                     Button("View library") { model.selection = "Library" }
@@ -58,7 +58,10 @@ struct EngineView: View {
                 Button("Repair runtime") { model.installRuntime(repair: true) }.disabled(model.busy || model.demoMode || model.libraryRefreshing)
                 Button("Restore previous runtime") { model.rollbackRuntime() }.disabled(model.busy || model.demoMode || model.libraryRefreshing)
             }.buttonStyle(SecondaryButtonStyle())
-            if !model.prefixReady && model.steamInstalled {
+            if let issue = model.prefixOwnershipIssue {
+                Text(issue).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            if model.runtimeProviderID == "wine-staging-11.17" && !model.prefixReady && model.steamInstalled {
                 Button("Migrate known legacy environment receipt") { model.migrateLegacyEnvironment() }
                     .buttonStyle(.link).disabled(model.busy || model.demoMode || model.libraryRefreshing)
                 Text("For an existing GameBridge Wine Staging environment only. Unrecognized receipts remain untouched.").font(.system(size: 11)).foregroundStyle(.secondary)

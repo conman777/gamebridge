@@ -217,6 +217,9 @@ final class RuntimeTests: XCTestCase {
         XCTAssertEqual(plan.environment["WINEPREFIX"], original.prefix.path)
         XCTAssertEqual(plan.environment["PATH"], override.deletingLastPathComponent().path + ":/usr/bin:/bin:/usr/sbin:/sbin")
         XCTAssertEqual(plan.environment["DXMT_SHADER_CACHE_PATH"], cache.path)
+        let mesaCache = cache.appendingPathComponent("mesa", isDirectory: true)
+        XCTAssertEqual(plan.environment["MESA_SHADER_CACHE_DIR"], mesaCache.path)
+        XCTAssertEqual(try mesaCache.resourceValues(forKeys: [.isDirectoryKey]).isDirectory, true)
         XCTAssertEqual(plan.environment["DXMT_LOG_LEVEL"], "error")
         XCTAssertNil(plan.environment["DYLD_INSERT_LIBRARIES"])
         XCTAssertEqual(plan.environment["ROSETTA_ADVERTISE_AVX"], "1")
@@ -224,9 +227,10 @@ final class RuntimeTests: XCTestCase {
         let defaultPlan = CommandPlan.wine(original, arguments: [])
         XCTAssertEqual(defaultPlan.executable, original.runtime.appendingPathComponent("\(RuntimeSpec.bundleName)/Contents/Resources/wine/bin/wine"))
         XCTAssertNil(defaultPlan.environment["DXMT_SHADER_CACHE_PATH"])
+        XCTAssertNil(defaultPlan.environment["MESA_SHADER_CACHE_DIR"])
         XCTAssertEqual(defaultPlan.environment["DXMT_LOG_LEVEL"], "error")
         let changedKeys = Set(plan.environment.keys).filter { plan.environment[$0] != defaultPlan.environment[$0] }
-        XCTAssertEqual(Set(changedKeys), ["PATH", "DXMT_SHADER_CACHE_PATH"])
+        XCTAssertEqual(Set(changedKeys), ["PATH", "DXMT_SHADER_CACHE_PATH", "MESA_SHADER_CACHE_DIR"])
     }
     func testSteamLaunchKeepsPathsAsSingleArgumentsAndPreservesAuthentication() throws {
         let paths = try temporaryPaths()
