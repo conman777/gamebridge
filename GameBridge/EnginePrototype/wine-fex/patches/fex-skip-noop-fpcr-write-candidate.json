@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "patch": "GameBridge/EnginePrototype/wine-fex/patches/fex-skip-noop-fpcr-write.patch",
+  "patch_sha256": "5fe8b82e968cdfde54d9b3202c9e14d9ade93037a440d82105485a6cdbdb4fd4",
+  "patch_directory": "FEX",
+  "base_source_sha256": {
+    "FEX/Source/Windows/ARM64EC/Module.S": "3d9aa27520c934b1b54dc7afb308abb1109c9628cca4f399a3ffdffd8362ed62"
+  },
+  "patched_source_sha256": {
+    "FEX/Source/Windows/ARM64EC/Module.S": "8b7d0a213c907549a016d8e5e98b52cb8bfc5fc155dafa42fb76b62061a6799c"
+  }
+}

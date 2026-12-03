@@ -1,0 +1,102 @@
+{
+  "schemaVersion": 1,
+  "status": "source_and_arm64_object_verified_experimental_candidate",
+  "unapplied_active_sources": true,
+  "experimental": true,
+  "patch": "GameBridge/EnginePrototype/wine-fex/patches/wine-portable-x18-restore-candidate.patch",
+  "patch_sha256": "d0571d2993fcc92f97d942949c4cd81c520cf7da9524f46bf06cf7dd4c1db73d",
+  "apply_base": "GameBridge/.build-artifacts/verification/native-x18-restore-xd87zyk6/baseline",
+  "base_source_sha256": {
+    "wine-11.18/dlls/ntdll/unix/signal_arm64.c": "3fb8740989083d561da0666af52092db61558a2c75995378a020c87cee9b2c82"
+  },
+  "patched_source_sha256": {
+    "wine-11.18/dlls/ntdll/unix/signal_arm64.c": "7df95b6787726341e7f43063f5f6836fcf0be4eb846a300ee0ace9078f6c88d8"
+  },
+  "active_sources_modified": false,
+  "frozen_provider_modified": false,
+  "alternate_source_images": {
+    "base_source_sha256": {
+      "wine-11.18/dlls/ntdll/unix/signal_arm64.c": "62cfcd1e5a75556e7ea7be0283f9800953b0ea9715593eac54ae0b64a9ccfe62"
+    },
+    "patched_source_sha256": {
+      "wine-11.18/dlls/ntdll/unix/signal_arm64.c": "a6d775523b7f04595dafa73932f311b26983ed347334b67a9d46e60fcc21cda4"
+    }
+  },
+  "scope": "Darwin ARM64 portable mode only: preserve existing physical x18 in restore_context and usr2_handler signal-context register copies.",
+  "opt_in": {
+    "WINE_GAMEBRIDGE_PORTABLE": "1"
+  },
+  "behavior": {
+    "portable_darwin": "Skip signal-context register index18; restore all other register indices exactly as before.",
+    "nonportable_darwin": "Restore all29 general register indices as before.",
+    "non_darwin": "Preprocessor removes the added condition; original29-register copy semantics retained."
+  },
+  "review_status": "independent patch-source and compiled ARM64 object control-flow review passed",
+  "source_evidence": [
+    {
+      "path": "wine-11.18/dlls/ntdll/unix/signal_arm64.c",
+      "line": 360,
+      "finding": "restore_context unconditionally writes context X18 into physical Darwin signal context."
+    },
+    {
+      "path": "wine-11.18/dlls/ntdll/unix/signal_arm64.c",
+      "line": 1883,
+      "finding": "usr2_handler unconditionally writes frame x18 into physical Darwin signal context."
+    },
+    {
+      "path": "wine-11.18/dlls/ntdll/unix/unix_private.h",
+      "line": 239,
+      "finding": "Existing gamebridge_portable_mode declaration; no new API or storage."
+    }
+  ],
+  "isolated_source_verification": {
+    "local_receipt": "GameBridge/.build-artifacts/verification/native-x18-restore-xd87zyk6/result.json",
+    "local_evidence_ignored": true,
+    "driver_or_results_shipped": false,
+    "pending": false,
+    "mode": "Full copied Darwin ARM64 signal_arm64.c baseline and candidate objects, original recorded -O2 options, followed by passive disassembly.",
+    "patch_zero_fuzz_zero_offset": true,
+    "source_translation_units": 1,
+    "object_compilations": 2,
+    "compile_exit_codes": [
+      0,
+      0
+    ],
+    "arm64_macho_object_headers_verified": true,
+    "portable_x18_context_store_omission_verified": true,
+    "nonportable_x18_context_store_path_retained": true,
+    "non_darwin_compile_executed": false,
+    "source_provider_and_prior_receipt_hashes_unchanged": true,
+    "full_architecture_build_acceptance": false,
+    "runtime_cpu_acceptance": false,
+    "portability_verified": false,
+    "local_receipt_sha256": "fdb790210f3c5704d8b67c83bd322343242a5908e0078ed5c2149b963d57c888",
+    "independent_review_passed": true,
+    "compiler_diagnostics_recorded": true
+  },
+  "full_engine_builds_executed": false,
+  "linking_executed": false,
+  "runtime_tests_executed": false,
+  "limitations": [
+    "Does not solve 4 KiB guest permissions on 16 KiB hosts.",
+    "Does not repair the dispatcher TEB helper suspension window.",
+    "Does not verify Darwin signal-return behavior, TLS layout, native callbacks or runtime acceptance.",
+    "Candidate is not applied to the frozen provider or original active sources."
+  ],
+  "required_validation_before_activation": [
+    "Review candidate against exact source identity and rebuild in a separate workspace-owned source tree; offline build work is already authorized.",
+    "Later authorized suspend/context/exception runtime acceptance with exact rebuilt package identities.",
+    "Keep experimental launch block until broader memory model and CPU/graphics acceptance gates are resolved."
+  ],
+  "source_reference_root": "GameBridge/.build-artifacts/native-provider-clean-build/sources",
+  "application_constraint": "Apply only to a fresh workspace-owned private source copy matching base_source_sha256. Do not patch source_reference_root, the frozen provider, or external work sources.",
+  "completed_source_checks": [
+    "Two-hunk exact-base private patch dry run and application with fuzz disabled and no offsets.",
+    "Both complete Darwin ARM64 source copies compiled using the pinned clean build compiler command with output redirected to owned scratch.",
+    "Passive Mach-O ARM64 object header, symbols, relocations and code inspection confirmed both portable context loops skip slot 0xa0 and preserve its nonportable store path.",
+    "Before/after hashes match for frozen source, private header, build configuration/database, provider manifest/NTDLL and historical static receipt.",
+    "Independent review of immutable patch, copied-source/object identities, both conditional store paths and all seven protected artifact hashes."
+  ],
+  "isolated_object_compilation_executed": true,
+  "passive_object_disassembly_executed": true
+}

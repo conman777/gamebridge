@@ -1,0 +1,129 @@
+GameBridge Darwin ARM64 installed portable layout candidate
+
+UNAPPLIED TO ACTIVE SOURCES / EXPERIMENTAL. Explicit WINE_GAMEBRIDGE_PORTABLE=1
+selects a canonical regular executable from installed bin/wine, or the existing
+build-tree loader/wine-16k-standard. A real installed bin loader finds ntdll at
+../lib/wine/aarch64-unix/ntdll.so. WINELOADER is never consumed for these paths.
+Alternate architecture loaders and runtime child behavior remain unvalidated.
+
+diff --git a/wine-11.18/dlls/ntdll/unix/loader.c b/wine-11.18/dlls/ntdll/unix/loader.c
+--- a/wine-11.18/dlls/ntdll/unix/loader.c
++++ b/wine-11.18/dlls/ntdll/unix/loader.c
+@@ -380,6 +380,30 @@
+     }
+ }
+ 
++#if defined(__APPLE__) && defined(__aarch64__)
++/* The installed provider has a real relinked loader in bin/wine. WINELOADER
++ * cannot select it: Wine publishes that variable as a DOS path for children. */
++static void init_gamebridge_portable_loader(void)
++{
++    const char *portable = getenv( "WINE_GAMEBRIDGE_PORTABLE" );
++    struct stat st;
++    char *path, *loader;
++
++    if (!portable || strcmp( portable, "1" )) return;
++    path = build_path( build_dir ? build_dir : bin_dir,
++                       build_dir ? "loader/wine-16k-standard" : "wine" );
++    loader = realpath( path, NULL );
++    if (!loader || loader[0] != '/' || stat( loader, &st ) ||
++        !S_ISREG(st.st_mode) || access( loader, X_OK ))
++        fatal_error( "invalid portable loader (expected an absolute regular executable): %s\n", path );
++
++    free( path );
++    free( (char *)wineloader );
++    wineloader = loader;
++}
++#endif
++
++
+ static void init_paths(void)
+ {
+     Dl_info info;
+@@ -391,17 +415,6 @@
+     {
+         wineloader = build_path( build_dir, "loader/wine" );
+         alt_build_dir = realpath_dirname( build_path( build_dir, "loader-wow64" ));
+-#if defined(__APPLE__) && defined(__aarch64__)
+-        {
+-            /* The default Darwin loader layout is killed at launch on 16 KB-page hosts;
+-             * portable mode runs the relinked variant beside it, and so must every child.
+-             * WINELOADER is not usable here: Wine rewrites it as a DOS path for children. */
+-            const char *portable = getenv( "WINE_GAMEBRIDGE_PORTABLE" );
+-            char *loader = build_path( build_dir, "loader/wine-16k-standard" );
+-            if (portable && !strcmp( portable, "1" ) && !access( loader, X_OK )) wineloader = loader;
+-            else free( loader );
+-        }
+-#endif
+     }
+     else
+     {
+@@ -411,6 +424,9 @@
+         wineloader = build_path( ntdll_dir, "wine" );
+     }
+ 
++#if defined(__APPLE__) && defined(__aarch64__)
++    init_gamebridge_portable_loader();
++#endif
+     set_dll_path();
+     set_system_dll_path();
+     set_home_dir();
+diff --git a/wine-11.18/loader/main.c b/wine-11.18/loader/main.c
+--- a/wine-11.18/loader/main.c
++++ b/wine-11.18/loader/main.c
+@@ -151,16 +151,55 @@
+ {
+     char *dir, *path, *p;
+     void *handle;
++#if defined(__APPLE__) && defined(__aarch64__)
++    int portable_installed = 0;
++#endif
+ 
+     if (!argv0) return NULL;
+     if (!(dir = realpath_dirname( argv0 ))) return NULL;
+ 
+     if ((p = remove_tail( dir, "/loader" )))
+         path = build_path( p, "dlls/ntdll/ntdll.so" );
++#if defined(__APPLE__) && defined(__aarch64__)
++    else if (getenv( "WINE_GAMEBRIDGE_PORTABLE" ) &&
++             !strcmp( getenv( "WINE_GAMEBRIDGE_PORTABLE" ), "1" ) &&
++             (p = remove_tail( dir, "/bin" )))
++    {
++        struct stat st;
++        char *candidate = build_path( p, "lib/wine/aarch64-unix/ntdll.so" );
++
++        portable_installed = 1;
++        /* The real bin/wine loader uses this provider layout. Canonicalize
++         * before dlopen; do not consume a rewritten DOS WINELOADER value. */
++        path = realpath( candidate, NULL );
++        if (!path || path[0] != '/' || stat( path, &st ) || !S_ISREG(st.st_mode))
++        {
++            fprintf( stderr, "wine: invalid portable ntdll (expected an absolute regular file): %s\n", candidate );
++            free( candidate );
++            free( path );
++            free( p );
++            free( dir );
++            exit(1); /* an invalid installed provider must not fall through to argv[0] */
++        }
++        free( candidate );
++    }
++#endif
+     else
+         path = build_path( dir, "ntdll.so" );
+ 
+     handle = dlopen( path, RTLD_NOW );
++#if defined(__APPLE__) && defined(__aarch64__)
++    if (!handle && portable_installed)
++    {
++        const char *error = dlerror();
++        fprintf( stderr, "wine: could not load portable ntdll %s: %s\n",
++                 path, error ? error : "unknown dlopen error" );
++        free( p );
++        free( dir );
++        free( path );
++        exit(1); /* preserve the package boundary instead of trying argv[0] */
++    }
++#endif
+     free( p );
+     free( dir );
+     free( path );

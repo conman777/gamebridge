@@ -1,0 +1,153 @@
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -186,7 +186,7 @@
+     layer_weak_ = native_surface_.layer();
+ 
+     if constexpr (EnableMetalFX) {
+-      scale_factor = std::max(Config::getInstance().getOption<float>("d3d11.metalSpatialUpscaleFactor", 2), 1.0f);
++      scale_factor = std::clamp(Config::getInstance().getOption<float>("d3d11.metalSpatialUpscaleFactor", 2), 1.0f, 3.0f);
+     }
+ 
+     presenter = Rc(new Presenter(pDevice->GetMTLDevice(), layer_weak_,
+@@ -567,8 +567,10 @@
+ 
+     if constexpr (EnableMetalFX) {
+       D3D11_TEXTURE2D_DESC1 upscaled_desc_ = backbuffer_desc_;
+-      upscaled_desc_.Height *= scale_factor;
+-      upscaled_desc_.Width *= scale_factor;
++      upscaled_desc_.Height = std::max<UINT>(1, static_cast<UINT>(backbuffer_desc_.Height * scale_factor));
++      upscaled_desc_.Width = std::max<UINT>(1, static_cast<UINT>(backbuffer_desc_.Width * scale_factor));
++      upscaled_desc_.SampleDesc = {1, 0};
++      upscaled_desc_.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+       upscaled_backbuffer_ = nullptr;
+       if (FAILED(dxmt::CreateDeviceTexture2D(
+               device_, &upscaled_desc_, nullptr, reinterpret_cast<ID3D11Texture2D1 **>(&upscaled_backbuffer_)
+@@ -576,14 +578,18 @@
+         return E_FAIL;
+ 
+       WMTFXSpatialScalerInfo info;
+-      info.input_height = desc_.Height;
+-      info.input_width = desc_.Width;
+-      info.output_height = desc_.Height * scale_factor;
+-      info.output_width = desc_.Width * scale_factor;
+-      info.color_format = backbuffer_->texture()->pixelFormat();
+-      info.output_format =upscaled_backbuffer_->texture()->pixelFormat();
++      info.input_height = backbuffer_desc_.Height;
++      info.input_width = backbuffer_desc_.Width;
++      info.output_height = upscaled_desc_.Height;
++      info.output_width = upscaled_desc_.Width;
++      info.color_format = backbuffer_->texture()->pixelFormat();
++      info.output_format = upscaled_backbuffer_->texture()->pixelFormat();
+       metalfx_scaler = new SpatialScaler(device_->GetMTLDevice(), info);
+-      D3D11_ASSERT(metalfx_scaler && "otherwise metalfx failed to initialize");
++      if (!metalfx_scaler || !metalfx_scaler->scaler()) {
++        WARN("MetalFX spatial scaler returned nil for ", info.input_width, "x", info.input_height,
++             " -> ", info.output_width, "x", info.output_height, "; falling back to direct present");
++        metalfx_scaler = nullptr;
++      }
+     }
+ 
+     return S_OK;
+@@ -835,14 +841,18 @@
+         upscaled = upscaled_backbuffer_->texture(),
+         scaler = this->metalfx_scaler, state = presenter->synchronizeLayerProperties()
+       ](ArgumentEncodingContext &ctx) mutable {
+-        auto &scaler_info = ctx.currentFrameStatistics().last_scaler_info;
+-        scaler_info.type = ScalerType::Spatial;
+-        scaler_info.input_width = backbuffer->width();
+-        scaler_info.input_height = backbuffer->height();
+-        scaler_info.output_width = upscaled->width();
+-        scaler_info.output_height = upscaled->height();
+-        ctx.upscale(backbuffer, upscaled, scaler);
+-        ctx.present(upscaled, presenter, vsync_duration, state.metadata);
++        if (scaler && scaler->scaler()) {
++          auto &scaler_info = ctx.currentFrameStatistics().last_scaler_info;
++          scaler_info.type = ScalerType::Spatial;
++          scaler_info.input_width = backbuffer->width();
++          scaler_info.input_height = backbuffer->height();
++          scaler_info.output_width = upscaled->width();
++          scaler_info.output_height = upscaled->height();
++          ctx.upscale(backbuffer, upscaled, scaler);
++          ctx.present(upscaled, presenter, vsync_duration, state.metadata);
++        } else {
++          ctx.present(backbuffer, presenter, vsync_duration, state.metadata);
++        }
+         ReleaseSemaphore(present_semaphore_.get(), 1, nullptr);
+         this->UpdateStatistics(ctx.queue().statistics, ctx.currentFrameId());
+       });
+@@ -945,8 +955,75 @@
+       }
+     }
+     hud.end();
++    WriteFrameTelemetry(frame, frame_id);
+   }
+ 
++  void WriteFrameTelemetry(const FrameStatistics& frame, uint64_t frame_id) {
++    struct TelemetryWriter {
++      FILE *fp = nullptr;
++      std::mutex mu;
++      std::chrono::steady_clock::time_point start_tp;
++      std::chrono::steady_clock::time_point last_tp;
++      bool has_last = false;
++      uint64_t count = 0;
++      TelemetryWriter() {
++        auto path = env::getEnvVar("DXMT_FRAME_TELEMETRY_PATH");
++        if (!path.empty()) {
++          std::string open_path = (path[0] == '/') ? ("Z:" + path) : path;
++          fp = std::fopen(open_path.c_str(), "w");
++          if (!fp && open_path != path) {
++            fp = std::fopen(path.c_str(), "w");
++          }
++          if (fp) {
++            start_tp = std::chrono::steady_clock::now();
++            std::fputs("ts_ms,frame_id,frame_ms,commit_ms,sync_ms,sync_count,present_latency_ms,encode_prepare_ms,encode_flush_ms,drawable_block_ms,render_passes,cmd_buffers,width,height,vram_mb\n", fp);
++            std::fflush(fp);
++          }
++        }
++      }
++      ~TelemetryWriter() {
++        if (fp) {
++          std::fflush(fp);
++          std::fclose(fp);
++        }
++      }
++    };
++    static TelemetryWriter writer;
++    if (!writer.fp)
++      return;
++
++    auto now = std::chrono::steady_clock::now();
++    std::lock_guard<std::mutex> guard(writer.mu);
++    double ts_ms = std::chrono::duration<double, std::milli>(now - writer.start_tp).count();
++    double frame_ms = writer.has_last
++        ? std::chrono::duration<double, std::milli>(now - writer.last_tp).count()
++        : 0.0;
++    writer.last_tp = now;
++    writer.has_last = true;
++    double vram_mb = device_->GetMTLDevice().currentAllocatedSize() / (1024.0 * 1024.0);
++    std::fprintf(
++        writer.fp,
++        "%.2f,%llu,%.3f,%.3f,%.3f,%u,%.3f,%.3f,%.3f,%.3f,%u,%u,%u,%u,%.1f\n",
++        ts_ms,
++        static_cast<unsigned long long>(frame_id),
++        frame_ms,
++        frame.commit_interval.count() / 1000000.0,
++        frame.sync_interval.count() / 1000000.0,
++        frame.sync_count,
++        frame.present_latency_interval.count() / 1000000.0,
++        frame.encode_prepare_interval.count() / 1000000.0,
++        frame.encode_flush_interval.count() / 1000000.0,
++        frame.drawable_blocking_interval.count() / 1000000.0,
++        frame.render_pass_count,
++        frame.command_buffer_count,
++        desc_.Width,
++        desc_.Height,
++        vram_mb
++    );
++    if ((++writer.count % 60) == 0)
++      std::fflush(writer.fp);
++  }
++
+   BOOL STDMETHODCALLTYPE IsTemporaryMonoSupported() final { return FALSE; };
+ 
+   HRESULT

@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "patch": "GameBridge/EnginePrototype/wine-fex/patches/dxmt-frame-telemetry.patch",
+  "patch_sha256": "f0b3998c8d17c45d8a13d97fb33d2fcafa566b396935dd702d6a6d0018b61347",
+  "patch_directory": "dxmt",
+  "base_source_sha256": {
+    "dxmt/src/d3d11/d3d11_swapchain.cpp": "5230db0ade24a2e296f33af9504c7c5c08753cab1f378d4998e97bde27d3a7e0"
+  },
+  "patched_source_sha256": {
+    "dxmt/src/d3d11/d3d11_swapchain.cpp": "b3da8486d191f66a7ef7465f886f99601cfcca42fe16c4c6a25e88d91abd868a"
+  }
+}

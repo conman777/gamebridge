@@ -1,0 +1,171 @@
+diff --git a/wine-11.18/loader/main.c b/wine-11.18/loader/main.c
+--- a/wine-11.18/loader/main.c
++++ b/wine-11.18/loader/main.c
+@@ -36,6 +36,12 @@
+ #endif
+ #ifdef __APPLE__
+ # include <mach-o/dyld.h>
++# ifdef __aarch64__
++#  include <errno.h>
++#  include <spawn.h>
++#  include <mach/mach.h>
++#  include <crt_externs.h>
++# endif
+ #endif
+ 
+ #include "main.h"
+@@ -147,6 +153,78 @@
+     return NULL;
+ }
+ 
++#if defined(__APPLE__) && defined(__aarch64__)
++/* Every portable loader must enter with actual 4K pages before loading ntdll.
++ * The marker only limits retries; the kernel map and libc must agree each time. */
++static void gamebridge_prepare_4k_process( int argc, char **argv )
++{
++    const char *portable = getenv( "WINE_GAMEBRIDGE_PORTABLE" );
++    const char *self_path;
++    int (*set_4k_pages)(const posix_spawnattr_t *);
++    task_vm_info_data_t info = {0};
++    mach_msg_type_number_t count = TASK_VM_INFO_REV0_COUNT;
++    kern_return_t result;
++    posix_spawnattr_t attr;
++    struct stat st;
++    char *self;
++    long libc_page_size;
++    int error;
++
++    if (!portable || strcmp( portable, "1" )) return;
++    set_4k_pages = dlsym( RTLD_DEFAULT, "posix_spawnattr_set_4k_page_size_np" );
++    if (!set_4k_pages)
++    {
++        fprintf( stderr, "wine: portable mode requires the public 4K process spawn API\n" );
++        exit(1);
++    }
++    result = task_info( mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count );
++    libc_page_size = sysconf( _SC_PAGESIZE );
++    if (result != KERN_SUCCESS || count < TASK_VM_INFO_REV0_COUNT ||
++        libc_page_size <= 0 || info.page_size != libc_page_size)
++    {
++        fprintf( stderr, "wine: cannot verify portable process pages (task=%d count=%u page=%d libc=%ld)\n",
++                 result, count, info.page_size, libc_page_size );
++        exit(1);
++    }
++    if (info.page_size == 4096) return;
++    if (info.page_size != 16384 || getenv( "WINE_GAMEBRIDGE_4K_REEXEC" ))
++    {
++        fprintf( stderr, "wine: portable mode requires actual 4096-byte process pages; got %d\n", info.page_size );
++        exit(1);
++    }
++
++    self_path = get_self_exe();
++    self = self_path ? realpath( self_path, NULL ) : NULL;
++    free( (void *)self_path );
++    if (!self || self[0] != '/' || stat( self, &st ) || !S_ISREG(st.st_mode) || access( self, X_OK ))
++    {
++        fprintf( stderr, "wine: cannot resolve an absolute regular portable self executable\n" );
++        free( self );
++        exit(1);
++    }
++    if (argc < 1 || !argv[0])
++    {
++        fprintf( stderr, "wine: cannot preserve portable loader arguments\n" );
++        free( self );
++        exit(1);
++    }
++
++    if (!(error = posix_spawnattr_init( &attr )))
++    {
++        if (!(error = posix_spawnattr_setflags( &attr, POSIX_SPAWN_SETEXEC )))
++            error = set_4k_pages( &attr );
++        if (!error && setenv( "WINE_GAMEBRIDGE_4K_REEXEC", "1", 1 )) error = errno;
++        if (!error) error = posix_spawn( NULL, self, NULL, &attr, argv, *_NSGetEnviron() );
++        posix_spawnattr_destroy( &attr );
++    }
++    /* SETEXEC success never returns. Kernel eligibility/layout errors are terminal. */
++    fprintf( stderr, "wine: cannot replace portable loader in 4K process mode: %s (%d)\n",
++             strerror( error ? error : EIO ), error ? error : EIO );
++    free( self );
++    exit(1);
++}
++#endif
++
+ static void *try_dlopen( const char *argv0 )
+ {
+     char *dir, *path, *p;
+@@ -214,6 +292,9 @@
+ {
+     void *handle;
+ 
++#if defined(__APPLE__) && defined(__aarch64__)
++    gamebridge_prepare_4k_process( argc, argv );
++#endif
+     init_reserved_areas();
+ 
+     if ((handle = try_dlopen( get_self_exe() )) ||
+diff --git a/wine-11.18/dlls/ntdll/unix/loader.c b/wine-11.18/dlls/ntdll/unix/loader.c
+--- a/wine-11.18/dlls/ntdll/unix/loader.c
++++ b/wine-11.18/dlls/ntdll/unix/loader.c
+@@ -465,6 +465,37 @@
+ 
+ static void preloader_exec( char **argv )
+ {
++#if defined(__APPLE__) && defined(__aarch64__)
++    const char *portable = getenv( "WINE_GAMEBRIDGE_PORTABLE" );
++
++    if (portable && !strcmp( portable, "1" ))
++    {
++        int (*set_4k_pages)(const posix_spawnattr_t *);
++        posix_spawnattr_t attr;
++        struct stat st;
++        char *loader = realpath( argv[1], NULL );
++        int error;
++
++        if (!loader || loader[0] != '/' || stat( loader, &st ) ||
++            !S_ISREG(st.st_mode) || access( loader, X_OK ))
++            fatal_error( "invalid portable child loader (expected an absolute regular executable)\n" );
++        set_4k_pages = dlsym( RTLD_DEFAULT, "posix_spawnattr_set_4k_page_size_np" );
++        if (!set_4k_pages) fatal_error( "portable child loader requires the public 4K process spawn API\n" );
++        /* Canonical spawn path; keep the original argv/environment and IPC descriptors. */
++
++        if (!(error = posix_spawnattr_init( &attr )))
++        {
++            if (!(error = posix_spawnattr_setflags( &attr, POSIX_SPAWN_SETEXEC )))
++                error = set_4k_pages( &attr );
++            if (!error) error = posix_spawn( NULL, loader, NULL, &attr, argv + 1, *_NSGetEnviron() );
++            posix_spawnattr_destroy( &attr );
++        }
++        /* SETEXEC success never returns; never retry with ordinary execv. */
++        free( loader );
++        fatal_error( "cannot replace portable child loader in 4K process mode: %s (%d)\n",
++                     strerror( error ? error : EIO ), error ? error : EIO );
++    }
++#endif
+ #ifdef HAVE_WINE_PRELOADER
+     asprintf( &argv[0], "%s-preloader", argv[1] );
+ #ifdef __APPLE__
+diff --git a/wine-11.18/dlls/ntdll/unix/virtual.c b/wine-11.18/dlls/ntdll/unix/virtual.c
+--- a/wine-11.18/dlls/ntdll/unix/virtual.c
++++ b/wine-11.18/dlls/ntdll/unix/virtual.c
+@@ -3983,6 +3983,21 @@
+ #if defined(__APPLE__) && defined(__aarch64__)
+     const char *portable = getenv( "WINE_GAMEBRIDGE_PORTABLE" );
+     gamebridge_portable_mode = portable && !strcmp( portable, "1" );
++    if (gamebridge_portable_mode)
++    {
++        task_vm_info_data_t info = {0};
++        mach_msg_type_number_t count = TASK_VM_INFO_REV0_COUNT;
++        kern_return_t result = task_info( mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count );
++        long libc_page_size = sysconf( _SC_PAGESIZE );
++
++        if (result != KERN_SUCCESS || count < TASK_VM_INFO_REV0_COUNT ||
++            info.page_size != 4096 || libc_page_size != 4096)
++        {
++            fprintf( stderr, "wine: portable mode requires verified 4096-byte process pages (task=%d count=%u page=%d libc=%ld)\n",
++                     result, count, info.page_size, libc_page_size );
++            exit(1);
++        }
++    }
+ #endif
+ 
+     pthread_key_create( &thread_data_key, NULL );

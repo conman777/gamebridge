@@ -1,0 +1,283 @@
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -2081,22 +2081,30 @@
+  *
+  * Set page protections on a range of pages
+  */
+-static NTSTATUS set_protection( struct file_view *view, void *base, SIZE_T size, ULONG protect )
++static NTSTATUS get_view_vprot( struct file_view *view, ULONG protect, unsigned int *vprot )
+ {
+-    unsigned int vprot;
+     NTSTATUS status;
+ 
+-    if ((status = get_vprot_flags( protect, &vprot, view->protect & SEC_IMAGE ))) return status;
++    if ((status = get_vprot_flags( protect, vprot, view->protect & SEC_IMAGE ))) return status;
+     if (is_view_valloc( view ))
+     {
+-        if (vprot & VPROT_WRITECOPY) return STATUS_INVALID_PAGE_PROTECTION;
++        if (*vprot & VPROT_WRITECOPY) return STATUS_INVALID_PAGE_PROTECTION;
+     }
+     else
+     {
+-        BYTE access = vprot & (VPROT_READ | VPROT_WRITE | VPROT_EXEC);
++        BYTE access = *vprot & (VPROT_READ | VPROT_WRITE | VPROT_EXEC);
+         if ((view->protect & access) != access) return STATUS_INVALID_PAGE_PROTECTION;
+     }
+ 
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS set_protection( struct file_view *view, void *base, SIZE_T size, ULONG protect )
++{
++    unsigned int vprot;
++    NTSTATUS status;
++
++    if ((status = get_view_vprot( view, protect, &vprot ))) return status;
+     if (!set_vprot( view, base, size, vprot | VPROT_COMMITTED )) return STATUS_ACCESS_DENIED;
+     return STATUS_SUCCESS;
+ }
+@@ -3814,6 +3822,7 @@
+     void *base;
+     int unix_handle = -1, needs_close;
+     unsigned int vprot, sec_flags;
++    BOOL reserve_file;
+     struct file_view *view;
+     LARGE_INTEGER offset;
+     sigset_t sigset;
+@@ -3869,11 +3878,13 @@
+     }
+ 
+     base = *addr_ptr;
+-    if (offset.QuadPart >= full_size) return STATUS_INVALID_PARAMETER;
++    reserve_file = (sec_flags & SEC_FILE) && (alloc_type & MEM_RESERVE);
++    if (offset.QuadPart < 0 || (offset.QuadPart >= full_size && !(reserve_file && *size_ptr)))
++        return STATUS_INVALID_PARAMETER;
+     if (*size_ptr)
+     {
+         size = *size_ptr;
+-        if (size > full_size - offset.QuadPart) return STATUS_INVALID_VIEW_SIZE;
++        if (!reserve_file && size > full_size - offset.QuadPart) return STATUS_INVALID_VIEW_SIZE;
+     }
+     else
+     {
+@@ -3886,8 +3897,11 @@
+         }
+     }
+     if (!(size = ROUND_SIZE( 0, size, page_mask ))) return STATUS_INVALID_PARAMETER;  /* wrap-around */
++    if (reserve_file && (offset.QuadPart >= (1ull << 54) || size >= (1ull << 54) - offset.QuadPart))
++        return STATUS_INVALID_VIEW_SIZE;
+ 
+     get_vprot_flags( protect, &vprot, FALSE );
++    if (reserve_file) sec_flags |= SEC_RESERVE;
+     vprot |= sec_flags;
+     if (!(sec_flags & SEC_RESERVE)) vprot |= VPROT_COMMITTED;
+ 
+@@ -3902,13 +3916,20 @@
+     res = map_file_into_view( view, unix_handle, 0, size, offset.QuadPart, vprot, needs_close );
+     if (res == STATUS_SUCCESS)
+     {
+-        /* file mappings must always be accessible */
++        /* A shared file mapping stays coherent when writes extend EOF. The
++         * server reports guest-page commitment separately from the host mmap. */
++        if (reserve_file && offset.QuadPart < full_size)
++        {
++            SIZE_T committed = min( size, ROUND_SIZE( 0, full_size - offset.QuadPart, page_mask ));
++            set_page_vprot_bits( view->base, committed, VPROT_COMMITTED, 0 );
++        }
+         mprotect_range( view->base, view->size, VPROT_COMMITTED, 0 );
+ 
+         SERVER_START_REQ( map_view )
+         {
+             req->mapping = wine_server_obj_handle( handle );
+             req->access  = access;
++            req->alloc_type = alloc_type;
+             req->base    = wine_server_client_ptr( view->base );
+             req->size    = size;
+             req->start   = offset.QuadPart;
+@@ -5673,6 +5694,22 @@
+     else  /* commit the pages */
+     {
+         if (!(view = find_view( base, size ))) status = STATUS_NOT_MAPPED_VIEW;
++        else if ((view->protect & (SEC_FILE | SEC_RESERVE)) == (SEC_FILE | SEC_RESERVE))
++        {
++            if (!(status = get_view_vprot( view, protect, &vprot )))
++            {
++                SERVER_START_REQ( add_mapping_committed_range )
++                {
++                    req->base   = wine_server_client_ptr( view->base );
++                    req->offset = (char *)base - (char *)view->base;
++                    req->size   = size;
++                    status = wine_server_call( req );
++                }
++                SERVER_END_REQ;
++                if (!status && !set_vprot( view, base, size, vprot | VPROT_COMMITTED ))
++                    status = STATUS_ACCESS_DENIED;
++            }
++        }
+         else if (view->protect & SEC_FILE) status = STATUS_ALREADY_COMMITTED;
+         else if (view->protect & VPROT_FREE_PLACEHOLDER) status = STATUS_CONFLICTING_ADDRESSES;
+         else if (!(status = set_protection( view, base, size, protect )) && (view->protect & SEC_RESERVE))
+--- a/server/mapping.c
++++ b/server/mapping.c
+@@ -127,6 +127,7 @@
+     struct object        obj;        /* object header */
+     mem_size_t           size;       /* mapping size */
+     unsigned int         flags;      /* SEC_* flags */
++    unsigned int         file_access;
+     struct fd           *fd;         /* fd for mapped file */
+     struct pe_image_info image;      /* image info (for PE image mapping) */
+     struct ranges       *committed;  /* list of committed ranges in this mapping */
+@@ -496,6 +497,19 @@
+         start >= end)
+     {
+         set_error( STATUS_INVALID_PARAMETER );
++        return;
++    }
++
++    if ((view->flags & (SEC_FILE | SEC_RESERVE)) == (SEC_FILE | SEC_RESERVE))
++    {
++        int fd = get_unix_fd( view->fd );
++        struct stat st;
++
++        end += view->start;
++        if (fd == -1) return;
++        if (fstat( fd, &st ) == -1 ||
++            (end > st.st_size && ftruncate( fd, end ) == -1))
++            file_set_error();
+         return;
+     }
+ 
+@@ -552,6 +566,27 @@
+     if ((start & page_mask) || start >= view->size)
+     {
+         set_error( STATUS_INVALID_PARAMETER );
++        return 0;
++    }
++    if ((view->flags & (SEC_FILE | SEC_RESERVE)) == (SEC_FILE | SEC_RESERVE))
++    {
++        int fd = get_unix_fd( view->fd );
++        file_pos_t eof;
++        struct stat st;
++
++        if (fd == -1) return 0;
++        if (fstat( fd, &st ) == -1)
++        {
++            file_set_error();
++            return 0;
++        }
++        eof = round_size( st.st_size, page_mask );
++        if (eof > view->start + start)
++        {
++            *size = min( eof - view->start, view->size ) - start;
++            return 1;
++        }
++        *size = view->size - start;
+         return 0;
+     }
+     if (!committed)  /* everything is committed */
+@@ -1073,6 +1108,7 @@
+ 
+     mapping->size        = data->size;
+     mapping->flags       = data->flags;
++    mapping->file_access = data->file_access;
+     mapping->fd          = NULL;
+     mapping->shared      = NULL;
+     mapping->committed   = NULL;
+@@ -1610,6 +1646,8 @@
+ {
+     struct mapping *mapping;
+     struct memory_view *view;
++    unsigned int flags;
++    int reserve_file;
+ 
+     if (!is_valid_view_addr( current->process, req->base, req->size ))
+     {
+@@ -1619,11 +1657,22 @@
+ 
+     if (!(mapping = get_mapping_obj( current->process, req->mapping, req->access ))) return;
+ 
+-    if ((mapping->flags & SEC_IMAGE) ||
+-        req->start >= mapping->size ||
+-        req->start + req->size < req->start ||
+-        req->start + req->size > round_size( mapping->size, page_mask ))
++    flags = mapping->flags;
++    reserve_file = (flags & SEC_FILE) && (req->alloc_type & MEM_RESERVE);
++    if (reserve_file)
+     {
++        if (!(mapping->file_access & FILE_WRITE_DATA))
++        {
++            set_error( STATUS_ACCESS_DENIED );
++            goto done;
++        }
++        flags |= SEC_RESERVE;
++    }
++
++    if ((flags & SEC_IMAGE) || req->start + req->size < req->start ||
++        (reserve_file ? (req->start + req->size) >> 54 :
++         (req->start >= mapping->size || req->start + req->size > round_size( mapping->size, page_mask ))))
++    {
+         set_error( STATUS_INVALID_PARAMETER );
+         goto done;
+     }
+@@ -1633,9 +1682,10 @@
+         view->base      = req->base;
+         view->size      = req->size;
+         view->start     = req->start;
+-        view->flags     = mapping->flags;
++        view->flags     = flags;
+         view->namelen   = 0;
+-        view->fd        = !is_fd_removable( mapping->fd ) ? (struct fd *)grab_object( mapping->fd ) : NULL;
++        view->fd        = reserve_file || !is_fd_removable( mapping->fd )
++                          ? (struct fd *)grab_object( mapping->fd ) : NULL;
+         view->committed = mapping->committed ? (struct ranges *)grab_object( mapping->committed ) : NULL;
+         view->shared    = NULL;
+         add_process_view( current, view );
+--- a/server/protocol.def
++++ b/server/protocol.def
+@@ -1890,6 +1890,7 @@
+ @REQ(map_view)
+     obj_handle_t mapping;       /* file mapping handle */
+     unsigned int access;        /* wanted access rights */
++    unsigned int alloc_type;    /* view allocation flags */
+     client_ptr_t base;          /* view base address (page-aligned) */
+     mem_size_t   size;          /* view size */
+     file_pos_t   start;         /* start offset in mapping */
+--- a/include/wine/server_protocol.h
++++ b/include/wine/server_protocol.h
+@@ -2286,7 +2286,7 @@
+     struct request_header __header;
+     obj_handle_t mapping;
+     unsigned int access;
+-    char __pad_20[4];
++    unsigned int alloc_type;
+     client_ptr_t base;
+     mem_size_t   size;
+     file_pos_t   start;
+@@ -7184,6 +7184,6 @@
+     struct alpc_create_port_reply alpc_create_port_reply;
+ };
+ 
+-#define SERVER_PROTOCOL_VERSION 962
++#define SERVER_PROTOCOL_VERSION 963
+ 
+ #endif /* __WINE_WINE_SERVER_PROTOCOL_H */
+--- a/server/request_handlers.h
++++ b/server/request_handlers.h
+@@ -1113,6 +1113,7 @@
+ C_ASSERT( sizeof(struct get_image_map_address_reply) == 16 );
+ C_ASSERT( offsetof(struct map_view_request, mapping) == 12 );
+ C_ASSERT( offsetof(struct map_view_request, access) == 16 );
++C_ASSERT( offsetof(struct map_view_request, alloc_type) == 20 );
+ C_ASSERT( offsetof(struct map_view_request, base) == 24 );
+ C_ASSERT( offsetof(struct map_view_request, size) == 32 );
+ C_ASSERT( offsetof(struct map_view_request, start) == 40 );
+--- a/server/request_trace.h
++++ b/server/request_trace.h
+@@ -914,6 +914,7 @@
+ {
+     fprintf( stderr, " mapping=%04x", req->mapping );
+     fprintf( stderr, ", access=%08x", req->access );
++    fprintf( stderr, ", alloc_type=%08x", req->alloc_type );
+     dump_uint64( ", base=", &req->base );
+     dump_uint64( ", size=", &req->size );
+     dump_uint64( ", start=", &req->start );

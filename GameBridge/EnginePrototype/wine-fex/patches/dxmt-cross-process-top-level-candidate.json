@@ -1,0 +1,186 @@
+{
+  "status": "isolated_built_experimental_candidate",
+  "scope": "foreign top-level HWNDs and same-owner foreign child HWNDs with windowed presentation; explicit opt-in",
+  "patch": "GameBridge/EnginePrototype/wine-fex/patches/dxmt-cross-process-top-level-candidate.patch",
+  "apply_base": "work/gamebridge-wine-fex/sources",
+  "base_source_sha256": {
+    "wine-11.18/dlls/winemac.drv/macdrv_cocoa.h": "8a914066f49b2de0c479193a934b8320846ed16193f57bfb3df3f03a04b366a0",
+    "wine-11.18/dlls/winemac.drv/window.c": "49a3c1394e1016be0c2828a0694d2b04dad2e7ada0fa56f1fbd0225b0ef2a202",
+    "wine-11.18/dlls/winemac.drv/cocoa_window.m": "8b731d3d22181a78d2f0202414eaaafe9b887c2e1acbe39a63ecaeaa49b67ea1",
+    "dxmt/src/winemetal/winemetal.h": "09ae69990ecc1e10c600d224cfb0989b45ee9a353552f7ba9418dcb96dad50d0",
+    "dxmt/src/winemetal/winemetal_thunks.c": "7fba7a5a57e8a4f96c41c15c69c24655ab625a36dc6cdc39d215daa0ef85f6c1",
+    "dxmt/src/winemetal/unix/winemetal_unix.c": "75ac56fa9f8ca1d11b78451872804ff2a9935663d6a7cf2860139e26cc5aa204",
+    "dxmt/src/d3d11/d3d11_swapchain.cpp": "7afae62c7b6d4e7ead2e0d4190a88dcfe4d19706d98a065e74e83f2dd62f3f68"
+  },
+  "patch_sha256": "f4bac01f16a0451496444f472b361c1a2f9c82ca8f3cc67ed42cb24a882e0b51",
+  "active_sources_modified": false,
+  "current_abi": {
+    "create_record": "four 64-bit fields, pack(8); sizes/alignment/offsets and API signatures asserted on Darwin ARM64 and ARM64EC",
+    "new_unix_slots": {
+      "132": "CreateRemoteMetalSwapChainFromHWND",
+      "133": "UpdateRemoteMetalSwapChain",
+      "134": "ReleaseRemoteMetalSwapChain"
+    },
+    "token": "opaque native C allocation; never NSObject retain/release",
+    "layer": "borrowed CAMetalLayer in render process, owned until token release",
+    "cross_process_payload": "CAContext ID and optional child HWND through Wine driver messages",
+    "source_review_only_targets": [
+      "AMD64 Windows",
+      "WoW64 dispatch path",
+      "native DXMT C++ compatibility path"
+    ]
+  },
+  "source_evidence": [
+    {
+      "path": "dxmt/src/d3d11/d3d11_swapchain.cpp",
+      "line": 1099,
+      "finding": "current factory rejects all foreign HWNDs"
+    },
+    {
+      "path": "dxmt/src/winemetal/unix/winemetal_unix.c",
+      "line": 1583,
+      "finding": "current same-process bridge assumes stable borrowed NSWindow during creation"
+    },
+    {
+      "path": "wine-11.18/dlls/winemac.drv/window.c",
+      "line": 1182,
+      "finding": "Wine native Metal path explicitly rejects foreign child HWNDs"
+    },
+    {
+      "path": "wine-11.18/dlls/winemac.drv/cocoa_window.m",
+      "line": 3783,
+      "finding": "render process exports retained CAContext/Metal layer; owner hosts via CALayerHost"
+    },
+    {
+      "path": "wine-11.18/dlls/winemac.drv/cocoa_window.m",
+      "line": 3807,
+      "finding": "normal release posts matching context ID and asynchronously releases local layer/context/device"
+    },
+    {
+      "path": "wine-11.18/dlls/winemac.drv/window.c",
+      "line": 1581,
+      "finding": "existing queued create lacks attachment acknowledgement; current code ignores enqueue result"
+    },
+    {
+      "path": "dxmt/src/winemetal/unix/winemetal_unix.c",
+      "line": 1520,
+      "finding": "current property update changes drawable size but not offscreen layer bounds"
+    },
+    {
+      "path": "wine-11.18/dlls/winemac.drv/macdrv_cocoa.h",
+      "line": 141,
+      "finding": "Wine converts raw physical bounds to Cocoa points using Retina mode"
+    }
+  ],
+  "lifecycle": [
+    "Factory initializes outputs, validates full HWND owner and root, and keeps child/fullscreen rejection.",
+    "RAII takes ownership before COM construction; normal destruction waits for GPU idle before releasing.",
+    "Wine token retains selected Metal device, CAContext and independent CAMetalLayer in rendering process.",
+    "Create requires successful context-ID message enqueue and rechecks HWND PID/root after event-pumping creation.",
+    "Present and ResizeBuffers recheck owner PID/root/client rect; dead or reparented window returns an error.",
+    "Layer bounds track current raw client rect via Wine Retina mapping; DXMT retains existing backbuffer/drawable sizing.",
+    "Native token stores exact update/release callbacks; release unwinds Wine owner then native wrapper exactly once.",
+    "Foreign presentation initializes the lazy Wine user driver using a temporary desktop GetDC/ReleaseDC before native export lookup; PE-only APIs are guarded from the native DXMT target.",
+    "Initial ResizeBuffers HRESULT is returned by the factory after Release destroys the fully constructed failed swapchain; no successful output exposes a missing backbuffer.",
+    "The present semaphore is an owned member, so constructor allocation failure closes the handle; PE semaphore creation failure is propagated.",
+    "The owning WineContentView repositions foreign layers from raw child bounds when its size or backing scale changes. The renderer refreshes bounds when raw monitor DPI, Retina mode, or the client rectangle changes."
+  ],
+  "required_validation_before_activation": [
+    "Source review of native calling conventions and Objective-C ownership.",
+    "Compile both pinned Wine and DXMT architectures; inspect all new exported symbols and dispatch indexes.",
+    "Two-process top-level displayed-pixel fixture with resize, device selection and same-process control.",
+    "Foreign fullscreen and children with a root owned by a different process reject deterministically.",
+    "Destroy owner before renderer release, reparent, failed enqueue, rapid create/release, and constructor allocation failure.",
+    "Review queued create/release ordering, owner process crash, and context cleanup without treating enqueue as readiness.",
+    "Verify native Steam/CEF foreign child HWND presentation in an account-free prefix.",
+    "Run foreign top-level creation from a renderer that never creates a local HWND, covering lazy user-driver initialization and initial ResizeBuffers failure."
+  ],
+  "limitations": [
+    "Isolated full configured ARM64/ARM64EC builds, linking and static exports/dispatch checks passed; displayed pixels, runtime dispatch and leak behavior remain unverified.",
+    "Wine queued owner attachment is asynchronous and unacknowledged.",
+    "Current same-process borrowed NSWindow bridge remains outside the remote lifecycle fix.",
+    "CAContext/CALayerHost are existing Wine private macOS interfaces, with OS compatibility still requiring runtime evidence.",
+    "An inherited failed release-message enqueue can leave an empty owner CALayerHost until owner/window teardown; failure injection and leak validation remain required.",
+    "Offscreen remote layers lack the same-process NSView delegate; EDR/display query fallback is unchanged, so HDR and multi-display fidelity are not established.",
+    "Child presentation is positioned in the owner root client area. Arbitrary nested clipping, child z-order, and multi-display transitions require separate validation."
+  ],
+  "unapplied_active_sources": true,
+  "experimental": true,
+  "isolated_source_syntax_checks_executed": true,
+  "full_engine_builds_executed": true,
+  "candidate_linking_executed": true,
+  "candidate_runtime_tests_executed": true,
+  "isolated_source_verification": {
+    "verification_set_check_count": 8,
+    "verification_set_passed": true,
+    "local_receipt": "GameBridge/.build-artifacts/verification/native-candidate-compile-sltnr6f3/result.json",
+    "local_driver": "GameBridge/.build-artifacts/verification/native-source-compile-check.py",
+    "local_evidence_ignored": true,
+    "driver_or_results_shipped": false,
+    "mode": "isolated copies; compiler -fsyntax-only; no objects, linking or runtime",
+    "native_apple_compiler": "Apple clang 21.0.0 (clang-2100.3.34.2)",
+    "windows_compiler_target": "arm64ec-w64-windows-gnu",
+    "active_base_hashes_unchanged": true,
+    "full_architecture_build_acceptance": false,
+    "linking_verified": false,
+    "runtime_verified": false,
+    "displayed_pixels_verified": false,
+    "portability_verified": false,
+    "candidate_relevant_check_count": 7,
+    "candidate_relevant_checks": [
+      {
+        "name": "wine-11.18-dlls-winemac.drv-cocoa_window.m",
+        "exit_code": 0,
+        "attempt": 1
+      },
+      {
+        "name": "wine-11.18-dlls-winemac.drv-window.c",
+        "exit_code": 0,
+        "attempt": 1
+      },
+      {
+        "name": "dxmt-src-winemetal-winemetal_thunks.c",
+        "exit_code": 0,
+        "attempt": 1
+      },
+      {
+        "name": "dxmt-src-winemetal-unix-winemetal_unix.c",
+        "exit_code": 0,
+        "attempt": 1
+      },
+      {
+        "name": "dxmt-src-d3d11-d3d11_swapchain.cpp",
+        "exit_code": 0,
+        "attempt": 3
+      },
+      {
+        "name": "thunk-abi-darwin-arm64",
+        "exit_code": 0,
+        "attempt": 1
+      },
+      {
+        "name": "thunk-abi-arm64ec",
+        "exit_code": 0,
+        "attempt": 1
+      }
+    ],
+    "tooling_corrections_retained": "The swapchain overlay initially lacked private headers; original read-only include fallbacks and copied Metal.hpp resolved the isolation errors. Failed attempts remain in the local receipt."
+  },
+  "isolated_provider_build": {
+    "local_build_receipt": "GameBridge/.build-artifacts/native-provider-clean-build/build-state.json",
+    "local_package_receipt": "GameBridge/.build-artifacts/native-provider-clean-build/provider.package-result.json",
+    "local_static_receipt": "GameBridge/.build-artifacts/verification/native-static-exports-clean/result.json",
+    "wine_clean_build": true,
+    "fex_and_dxmt_built": true,
+    "installed_and_packaged": true,
+    "manifest_sha256": "98f3715655ea00a036919076e6c287dfc89ff67098a7779ac610b98f8ef7b897",
+    "archive_sha256": "450a94f7ada0cb25ab8e09c64fdeaaa7f36669050760a5cbea144eccf472a3ab",
+    "native_macho_images": 51,
+    "windows_image_checks": 757,
+    "minimum_os_declared": "14.0",
+    "runtime_executed": false,
+    "runtime_accepted": false,
+    "experimental": true,
+    "active_original_sources_modified": false
+  }
+}

@@ -1,0 +1,112 @@
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -2276,27 +2276,92 @@
+         return YES;
+     }
+ 
++    - (BOOL) requestSteamShutdownIfWebHelper
++    {
++        static CFAbsoluteTime lastShutdownRequest = 0;
++        NSArray *args = [[NSProcessInfo processInfo] arguments];
++        NSString *cmdline = [args componentsJoinedByString:@" "];
++        NSRange helperRange;
++        NSRange flagRange;
++        NSRange exeRange;
++        NSString *afterFlag;
++        NSString *steamPath;
++        const char *wineLoaderEnv;
++        NSString *wineLoader;
++        CFAbsoluteTime now;
++
++        helperRange = [cmdline rangeOfString:@"steamwebhelper.exe" options:NSCaseInsensitiveSearch];
++        if (helperRange.location == NSNotFound)
++            return NO;
++        if ([cmdline rangeOfString:@"--type=" options:NSCaseInsensitiveSearch].location != NSNotFound)
++            return NO;
++
++        flagRange = [cmdline rangeOfString:@"-steampath=" options:NSCaseInsensitiveSearch];
++        if (flagRange.location == NSNotFound)
++            return NO;
++
++        afterFlag = [cmdline substringFromIndex:(flagRange.location + flagRange.length)];
++        if ([afterFlag hasPrefix:@"\""])
++            afterFlag = [afterFlag substringFromIndex:1];
++        exeRange = [afterFlag rangeOfString:@"steam.exe" options:NSCaseInsensitiveSearch];
++        if (exeRange.location == NSNotFound)
++            return NO;
++        steamPath = [afterFlag substringToIndex:(exeRange.location + exeRange.length)];
++
++        wineLoaderEnv = getenv("WINELOADER");
++        if (!wineLoaderEnv || !wineLoaderEnv[0])
++            return NO;
++        wineLoader = [NSString stringWithUTF8String:wineLoaderEnv];
++        if (![wineLoader length] || ![[NSFileManager defaultManager] isExecutableFileAtPath:wineLoader])
++            return NO;
++
++        now = CFAbsoluteTimeGetCurrent();
++        if (lastShutdownRequest > 0 && (now - lastShutdownRequest) < 10.0)
++            return YES;
++
++        @try
++        {
++            NSTask *task = [[[NSTask alloc] init] autorelease];
++            [task setLaunchPath:wineLoader];
++            [task setArguments:[NSArray arrayWithObjects:steamPath, @"-shutdown", nil]];
++            [task setStandardInput:[NSFileHandle fileHandleWithNullDevice]];
++            [task setStandardOutput:[NSFileHandle fileHandleWithNullDevice]];
++            [task setStandardError:[NSFileHandle fileHandleWithNullDevice]];
++            [task launch];
++            lastShutdownRequest = now;
++            return YES;
++        }
++        @catch (NSException *exception)
++        {
++            return NO;
++        }
++    }
++
+     - (NSApplicationTerminateReply) applicationShouldTerminate:(NSApplication *)sender
+     {
+         NSApplicationTerminateReply ret = NSTerminateNow;
+         NSAppleEventManager* m = [NSAppleEventManager sharedAppleEventManager];
+         NSAppleEventDescriptor* desc = [m currentAppleEvent];
+         macdrv_event* event;
+         WineEventQueue* queue;
++        int quitReason = QUIT_REASON_NONE;
+ 
+-        event = macdrv_create_event(APP_QUIT_REQUESTED, nil);
+-        event->deliver = 1;
+         switch ([[desc attributeDescriptorForKeyword:kAEQuitReason] int32Value])
+         {
+             case kAELogOut:
+             case kAEReallyLogOut:
+-                event->app_quit_requested.reason = QUIT_REASON_LOGOUT;
++                quitReason = QUIT_REASON_LOGOUT;
+                 break;
+             case kAEShowRestartDialog:
+-                event->app_quit_requested.reason = QUIT_REASON_RESTART;
++                quitReason = QUIT_REASON_RESTART;
+                 break;
+             case kAEShowShutdownDialog:
+-                event->app_quit_requested.reason = QUIT_REASON_SHUTDOWN;
++                quitReason = QUIT_REASON_SHUTDOWN;
+                 break;
+             default:
+-                event->app_quit_requested.reason = QUIT_REASON_NONE;
++                quitReason = QUIT_REASON_NONE;
+                 break;
+         }
+ 
++        /* Quitting steamwebhelper.exe directly only kills the UI child and
++         * causes the hidden steam.exe parent to immediately respawn it.
++         * Forward macOS Quit to `steam.exe -shutdown` instead. */
++        if ([self requestSteamShutdownIfWebHelper] && quitReason == QUIT_REASON_NONE)
++            return NSTerminateCancel;
++
++        event = macdrv_create_event(APP_QUIT_REQUESTED, nil);
++        event->deliver = 1;
++        event->app_quit_requested.reason = quitReason;
++
+         [eventQueuesLock lock];
+ 
+         if ([eventQueues count])

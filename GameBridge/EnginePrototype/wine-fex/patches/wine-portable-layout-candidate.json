@@ -1,0 +1,108 @@
+{
+  "status": "isolated_built_experimental_candidate",
+  "unapplied_active_sources": true,
+  "experimental": true,
+  "patch": "GameBridge/EnginePrototype/wine-fex/patches/wine-portable-layout-candidate.patch",
+  "apply_base": "work/gamebridge-wine-fex/sources",
+  "base_source_sha256": {
+    "wine-11.18/dlls/ntdll/unix/loader.c": "30ceea46dfffc3ebd7ce334b3925f31e304b57354b662cfa1724985aa208aac9",
+    "wine-11.18/loader/main.c": "ab7df8fbca3308fba27b7f3e081526ca772ec81b39733d1b16f4374ef720e857"
+  },
+  "patch_sha256": "a5669f73cc0f7d1ab599accddab6efe257eb852a867314d81e059bebfe454ecd",
+  "active_sources_modified": false,
+  "scope": "Darwin ARM64 explicit portable mode; installed lib/wine/aarch64-unix ntdll and real bin/wine child loader, compatible relinked build-tree loader.",
+  "opt_in": {
+    "WINE_GAMEBRIDGE_PORTABLE": "1"
+  },
+  "selection": {
+    "installed_child_loader": "realpath(bin_dir/wine), regular file and X_OK required",
+    "build_tree_child_loader": "realpath(build_dir/loader/wine-16k-standard), regular file and X_OK required",
+    "installed_initial_ntdll": "realpath(executable bin parent/lib/wine/aarch64-unix/ntdll.so), regular file required",
+    "nonportable": "upstream selection retained",
+    "WINELOADER": "never read for loader or ntdll selection",
+    "invalid_installed_provider": "exit with a clear validation/dlopen diagnostic; never retry argv[0] after selecting the portable installed package"
+  },
+  "source_evidence": [
+    {
+      "path": "wine-11.18/dlls/ntdll/unix/loader.c",
+      "line": 383,
+      "finding": "init_paths identifies build-tree versus installed ntdll and computes installed bin_dir"
+    },
+    {
+      "path": "wine-11.18/dlls/ntdll/unix/loader.c",
+      "line": 411,
+      "finding": "existing installed child loader lives beside ntdll rather than provider bin/wine"
+    },
+    {
+      "path": "wine-11.18/loader/main.c",
+      "line": 159,
+      "finding": "main currently loads build-tree ntdll or ntdll beside canonical executable"
+    },
+    {
+      "path": "wine-11.18/dlls/ntdll/unix/env.c",
+      "line": 987,
+      "finding": "Wine publishes selected wineloader as DOS/NT WINELOADER for children; this value cannot be trusted as a Unix loader path"
+    }
+  ],
+  "review_status": "independent source review passed after terminal installed-ntdll failure handling correction",
+  "isolated_syntax_checks_executed": true,
+  "full_engine_builds_executed": true,
+  "linking_executed": true,
+  "runtime_tests_executed": false,
+  "required_validation_before_activation": [
+    "Package confinement/Mach-O dependency integrity audit, including canonicalized loader/ntdll targets.",
+    "Rebuild and relink the installed provider in a separately authorized isolated source tree",
+    "Later runtime child IPC/TLS fixture with exact installed loader/ntdll/FEX image identities after package relocation"
+  ],
+  "limitations": [
+    "Only the fixed provider lib/wine/aarch64-unix layout is supported by the opt-in initial loader lookup.",
+    "Alternate architecture/WoW64 loader routing remains outside this candidate.",
+    "Regular/executable validation at initialization cannot prevent later file replacement; provider integrity and lifecycle acceptance remain necessary.",
+    "The isolated installed provider was built, linked and statically inspected; runtime, displayed pixels, gameplay and portability acceptance remain unverified.",
+    "Canonicalization follows symlinks; regular/executable checks do not establish package-root confinement or prevent replacement after validation."
+  ],
+  "isolated_source_verification": {
+    "local_receipt": "GameBridge/.build-artifacts/verification/native-portable-layout-syntax-_nuxswwr/result.json",
+    "local_evidence_ignored": true,
+    "driver_or_results_shipped": false,
+    "mode": "two copied Darwin ARM64 translation units; -fsyntax-only; no objects/link/runtime",
+    "source_only_test_count": 2,
+    "passed": true,
+    "active_base_hashes_unchanged": true,
+    "recorded_makefile_macros_expanded": true,
+    "checks": [
+      {
+        "source": "wine-11.18/dlls/ntdll/unix/loader.c",
+        "exit_code": 0
+      },
+      {
+        "source": "wine-11.18/loader/main.c",
+        "exit_code": 0
+      }
+    ],
+    "full_architecture_build_acceptance": false,
+    "runtime_child_routing_verified": false,
+    "portability_verified": false
+  },
+  "completed_source_checks": [
+    "Independent review of control flow, ownership, exact opt-in and installed/build-tree/AMD64 child selection.",
+    "Isolated syntax compilation of ntdll/unix/loader.c and loader/main.c using existing headers and expanded recorded directory macros."
+  ],
+  "isolated_provider_build": {
+    "local_build_receipt": "GameBridge/.build-artifacts/native-provider-clean-build/build-state.json",
+    "local_package_receipt": "GameBridge/.build-artifacts/native-provider-clean-build/provider.package-result.json",
+    "local_static_receipt": "GameBridge/.build-artifacts/verification/native-static-exports-clean/result.json",
+    "wine_clean_build": true,
+    "fex_and_dxmt_built": true,
+    "installed_and_packaged": true,
+    "manifest_sha256": "98f3715655ea00a036919076e6c287dfc89ff67098a7779ac610b98f8ef7b897",
+    "archive_sha256": "450a94f7ada0cb25ab8e09c64fdeaaa7f36669050760a5cbea144eccf472a3ab",
+    "native_macho_images": 51,
+    "windows_image_checks": 757,
+    "minimum_os_declared": "14.0",
+    "runtime_executed": false,
+    "runtime_accepted": false,
+    "experimental": true,
+    "active_original_sources_modified": false
+  }
+}

@@ -1,0 +1,23 @@
+--- a/dlls/d3d12/d3d12_main.c
++++ b/dlls/d3d12/d3d12_main.c
+@@ -146,7 +146,19 @@
+     }
+ 
+     if (FAILED(hr = IUnknown_QueryInterface(adapter, &IID_IWineDXGIAdapter, (void **)wine_adapter)))
++    {
++        IDXGIAdapter *dxgi_check = NULL;
++
+         WARN("Invalid adapter %p, hr %#lx.\n", adapter, hr);
++        /* Foreign DXGI providers such as DXMT return a valid IDXGIAdapter that
++         * does not implement Wine's private IWineDXGIAdapter. Report
++         * DXGI_ERROR_UNSUPPORTED so games probing D3D12 cleanly fall back to D3D11. */
++        if (hr == E_NOINTERFACE &&
++            SUCCEEDED(IUnknown_QueryInterface(adapter, &IID_IDXGIAdapter, (void **)&dxgi_check)))
++        {
++            IDXGIAdapter_Release(dxgi_check);
++            hr = DXGI_ERROR_UNSUPPORTED;
++        }
++    }
+ 
+ done:
+     if (dxgi_adapter)

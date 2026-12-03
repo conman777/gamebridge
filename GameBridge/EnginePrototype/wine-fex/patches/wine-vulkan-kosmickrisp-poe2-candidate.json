@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "patch": "GameBridge/EnginePrototype/wine-fex/patches/wine-vulkan-kosmickrisp-poe2.patch",
+  "patch_sha256": "96e979239470d2a93baebb116577bc9b8056a62e7026e202855e0af2819d3d6f",
+  "patch_directory": "wine-11.18",
+  "base_source_sha256": {
+    "wine-11.18/dlls/win32u/vulkan.c": "185677b414400324aed70fd165bfc0d8d76aa743a23e1e9a3b957db227cf7838",
+    "wine-11.18/dlls/winevulkan/vulkan.c": "6d3df402e5f31debd30293c648328691cae52b2f991ffbb66e9e20d33cda48d1",
+    "wine-11.18/dlls/winevulkan/vulkan_private.h": "b92493be07e5800d87490da0cd6e281159affd4b8385f4c41a80a041fabedc86",
+    "wine-11.18/dlls/winevulkan/make_vulkan": "19c0fc43a62bdd00569474c30395e1f7dbc78a6070f280bd8b992b4dc8011a78",
+    "wine-11.18/dlls/winevulkan/vulkan_thunks.c": "785a46b3a250fcfcb1f701c9ff1d0027d2a5d0d220069d55f46e7ece05acfaa1",
+    "wine-11.18/dlls/winevulkan/vulkan_thunks.h": "642d7e3d30885df0c73dd93682804e1736d152019196abdbefd1fb2402fa06c6",
+    "wine-11.18/include/wine/vulkan_driver.h": "3587acb9e6b908c735124daadb24e95f6db5b0874ebc4ddac3d366126fa0e705"
+  },
+  "patched_source_sha256": {
+    "wine-11.18/dlls/win32u/vulkan.c": "efb51837c316c6f910d5449bf7b278590094687a5a92894c0436b9b5349c4e61",
+    "wine-11.18/dlls/winevulkan/vulkan.c": "6417bb555cc44aa6178b7608562c68c3429b9af2b00290d49c33d18f45f84f74",
+    "wine-11.18/dlls/winevulkan/vulkan_private.h": "bf75695e8aa552a096a3a58a5aaa58d0295bb1d5916c4432fc5922142afe837b",
+    "wine-11.18/dlls/winevulkan/make_vulkan": "2e023bca8b5a83b3dd170f4d6ea25488c4df1e577e251f8226890415c774394d",
+    "wine-11.18/dlls/winevulkan/vulkan_thunks.c": "bb245d50b1e802f7e044308121ef765e8c359e1854e3afee92922ee121b5f9aa",
+    "wine-11.18/dlls/winevulkan/vulkan_thunks.h": "2ae9893d58af482db14cacc01e770a294084a205e7633841b743409b8c4e34bb",
+    "wine-11.18/include/wine/vulkan_driver.h": "9494c3309a269be766b9af1d82bf3d003318649a5065f5f82840521a435f1c35"
+  }
+}

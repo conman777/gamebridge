@@ -1,0 +1,19 @@
+--- a/Source/Windows/ARM64EC/Module.S
++++ b/Source/Windows/ARM64EC/Module.S
+@@ -55,10 +55,15 @@
+   // Expects the target code address in x9
+ .global ExitFunctionEC
+ ExitFunctionEC:
+-  // Clear any the AFP NEP and AH bits in FPCR as native code won't expect their behaviour.
++  // Clear any AFP NEP and AH bits in FPCR as native code won't expect their behaviour.
++  // Skip the serializing msr fpcr when neither bit is set (e.g. when AFP is disabled),
++  // avoiding a full pipeline flush on every x86_64 -> ARM64EC transition on Apple Silicon.
+   mrs x17, fpcr
++  tst x17, #6 // NEP + AH
++  b.eq 1f
+   and x17, x17, #~6 // NEP + AH
+   msr fpcr, x17
++1:
+   ldr x17, [x18, #0x1788] // TEB->ChpeV2CpuAreaInfo
+   strb wzr, [x17, #0x0] // ChpeV2CpuAreaInfo->InSimulation
+   ldr x17, [x17, #0x20] // ChpeV2CpuAreaInfo->SuspendDoorbell

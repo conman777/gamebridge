@@ -1,0 +1,106 @@
+{
+  "schemaVersion": 1,
+  "status": "source_and_arm64_object_verified_experimental_candidate",
+  "experimental": true,
+  "unapplied_active_sources": true,
+  "unapplied_frozen_sources": true,
+  "active_sources_modified": false,
+  "frozen_provider_modified": false,
+  "fex_modified": false,
+  "patch": "GameBridge/EnginePrototype/wine-fex/patches/wine-native-4k-process-candidate.patch",
+  "patch_sha256": "aa2dc748541fda959054e5c769304023596a10c79f5941d074b38e7db0a93e7c",
+  "apply_base": "GameBridge/.build-artifacts/verification/native-4k-process-final-2lk88n6a/baseline",
+  "source_reference_root": "GameBridge/.build-artifacts/native-provider-clean-build/sources",
+  "application_constraint": "Apply only to a fresh workspace-owned private source copy matching base_source_sha256. Never patch source_reference_root, frozen provider, or external work sources.",
+  "base_source_sha256": {
+    "wine-11.18/loader/main.c": "3be385bc38d70227f30a6b3a73a22864587470e39f2db2903e34dd84e2d5d161",
+    "wine-11.18/dlls/ntdll/unix/loader.c": "6929386f676671166ee61aaf4cb7bfc416a2fce61fe4bdeae57196c8a3a0b3bb",
+    "wine-11.18/dlls/ntdll/unix/virtual.c": "49db3e3e13c7c0aaed653fb51b8f98bdd9e2edc7339a8559aec5f0102169a216"
+  },
+  "patched_source_sha256": {
+    "wine-11.18/loader/main.c": "9d573a7992206aad82100a215d731c6cfc86f9f6ceb2421573a028b1210bbd85",
+    "wine-11.18/dlls/ntdll/unix/loader.c": "ed9a6b5cebb1df6cbd83089ccc8864e28588e3602a0e2aa303c7de0ef6839e1d",
+    "wine-11.18/dlls/ntdll/unix/virtual.c": "9d5a5cd0e504a6bcddeb03556e4e5a7e22c7cc543b81ddc7403107107988077c"
+  },
+  "scope": "Darwin ARM64 portable Wine client loader and native PE child loader replacements only; require actual 4096-byte task VM pages and matching libc pages.",
+  "opt_in": {
+    "WINE_GAMEBRIDGE_PORTABLE": "1"
+  },
+  "reexec_marker": "WINE_GAMEBRIDGE_4K_REEXEC",
+  "marker_semantics": "Presence only limits reexec attempts; it never establishes page capability. Every loader entry queries the kernel task map and libc.",
+  "initial_entry": "Before reserved areas or ntdll dlopen, reject missing public API/query failures/inconsistent pages. One 16 KiB-to-4 KiB SETEXEC attempt; validated canonical native self executable as spawn path, original argc/argv including argv0 and PE arguments/environment, with retry marker added.",
+  "child_exec": "Each portable preloader_exec uses checked public 4 KiB spawn attribute with SETEXEC; every returned error or unexpected success is terminal and ordinary execv fallback is unreachable.",
+  "secondary_guard": "virtual_init requires kernel task map page_size and sysconf(_SC_PAGESIZE) both 4096 before TEB/memory initialization.",
+  "api_availability_strategy": "Resolve only public posix_spawnattr_set_4k_page_size_np with dlsym; never set private flags or entitlements. Public SDK 27 annotation is macOS 26.0, not verified production support on every release.",
+  "provisioning_policy": "Kernel-rejected image/layout/eligibility errors terminate. A successful 4 KiB task does not establish Apple production approval, especially where kernel nonfatal policy allows execution.",
+  "review_status": "independent immutable three-file source, full ARM64 object/control-flow and NULL-pid/SETEXEC contract review passed",
+  "isolated_source_verification": {
+    "local_receipt": "GameBridge/.build-artifacts/verification/native-4k-process-final-2lk88n6a/result.json",
+    "local_evidence_ignored": true,
+    "driver_or_results_shipped": false,
+    "pending": false,
+    "historical_diagnostic_receipt": "GameBridge/.build-artifacts/verification/native-4k-process-ekgvh8sv/result.json",
+    "historical_diagnostic": "First two objects passed; virtual.c first attempt failed on a diagnostic helper unavailable in that source file. Final candidate uses its own stderr diagnostic and exit; prior output retained.",
+    "translation_units": 3,
+    "compile_exit_codes": [
+      0,
+      0,
+      0
+    ],
+    "patch_zero_fuzz_zero_offset": true,
+    "arm64_macho_objects_verified": true,
+    "protected_hashes_unchanged": true,
+    "protected_artifact_count": 12,
+    "full_architecture_build_acceptance": false,
+    "actual_process_pages_observed": false,
+    "hardware_protection_verified": false,
+    "apple_production_provisioning_verified": false,
+    "portability_verified": false,
+    "independent_review_pending": false,
+    "independent_review_passed": true,
+    "local_receipt_sha256": "c0b0e3d6a360341273cd8c2f4fb56fdbe34c2aa6431f75cb1f85392eb4ba88a8",
+    "compiler_diagnostics_recorded": true
+  },
+  "full_engine_builds_executed": false,
+  "linking_executed": false,
+  "runtime_tests_executed": false,
+  "macos_28_verified": false,
+  "all_native_children_covered": false,
+  "limitations": [
+    "Unix wineserver spawning/daemonization and other native Unix helpers are separate mode gates.",
+    "Foreign architecture/alternate loader routes are outside the native ARM64 package acceptance scope.",
+    "A 4 KiB task removes the identified four-guest-page permission aggregation condition; actual protected access/guard/SMC/graphics/shared mappings remain untested.",
+    "Native x18/TEB suspension, PAGEZERO/layout, code signing and runtime ABI gates remain.",
+    "Apple production eligibility is not established by public telemetry entitlement names; published compatibility helper is an unsupported stub.",
+    "Candidate is unapplied to active/frozen sources and is not part of the current frozen provider.",
+    "The broader audit markdown is authored source evidence; independent review covered the immutable candidate and relevant process contract, not a complete second audit of every cited platform claim."
+  ],
+  "required_validation_before_activation": [
+    "Independent review and isolated full Darwin ARM64 TU object compilation using pinned build commands.",
+    "Rebuild/relink/package in a separately named workspace-owned source tree and bind its identities; current frozen provider remains unchanged. This offline build work is already authorized.",
+    "Establish legitimate Apple target capability/provisioning on actual declared macOS versions, including macOS 28 before advertising support.",
+    "Later authorized account-free process-page/hardware-fault and PE parent/child protected-access tests with actual task pages and loaded image identities.",
+    "Separate Unix wineserver/graphics/shared mapping and broader CPU/runtime/game acceptance before removing experimental block."
+  ],
+  "audit_evidence": {
+    "path": "GameBridge/EnginePrototype/wine-fex/patches/wine-native-4k-process-audit.md",
+    "sha256": "581fe44ae9d4647d3c949a78243a0f64af7a4a70abc59616a82a1126486f3357"
+  },
+  "isolated_object_compilation_executed": true,
+  "passive_object_inspection_executed": true,
+  "layout_gate": {
+    "separate_compile_receipt": "GameBridge/.build-artifacts/verification/native-platform-macos28/build-result.json",
+    "receipt_sha256": "d8a73a93f1987ac9986cf5a6df0e11d79c084e21d11861b465ae79131ac04818",
+    "pagezero_request_honored": false,
+    "runtime_or_spawn_rejection_cause_established": false
+  },
+  "completed_source_checks": [
+    "Zero-fuzz/offset applicability and application to fresh private source copies.",
+    "Three full Darwin ARM64 translation-unit object compiles using the pinned clean-build command/options and expanded recorded Makefile directory macros.",
+    "ARM64 Mach-O object headers, symbols and passive disassembly bound to exact copied-source/object hashes.",
+    "Independent source/control-flow review of exact opt-in, one-attempt marker, checked public SETEXEC attribute, original arguments and terminal error paths.",
+    "Independent primary-source check of NULL PID support and documented exec descriptor/signal semantics.",
+    "Twelve frozen source/build/provider/historical receipt identities remained unchanged before/after compilation and independent rehash."
+  ],
+  "metadata_frozen_at_utc": "2026-10-12T13:48:29.291789+00:00"
+}

@@ -1,8 +1,8 @@
 /* Save every visible top-level window of the running Wine session as a BMP.
  *
  * Runs inside the same prefix as the program under test, so it needs no macOS
- * screen-recording permission. Comparing the capture with what the Mac shows
- * separates "the application never painted" from "the Mac driver did not show it".
+ * screen-recording permission. WM_PRINT captures do not include Metal layers:
+ * a black bitmap cannot establish whether the Mac displayed rendered frames.
  *
  * Usage: capture-windows.exe <output directory>
  * Prints one line per window: handle, size, title, class, file, non-black pixel share. */
@@ -11,6 +11,17 @@
 
 static const WCHAR *out_dir;
 static int count;
+
+static BOOL CALLBACK capture_dialog_text( HWND hwnd, LPARAM unused )
+{
+    WCHAR text[512] = {0}, class_name[128] = {0};
+    GetClassNameW( hwnd, class_name, ARRAYSIZE(class_name) );
+    /* Read labels and buttons only, never editable fields such as passwords. */
+    if (lstrcmpiW( class_name, L"Static" ) && lstrcmpiW( class_name, L"Button" )) return TRUE;
+    GetWindowTextW( hwnd, text, ARRAYSIZE(text) );
+    if (text[0]) printf( "dialog control=%p class=\"%ls\" text=\"%ls\"\n", hwnd, class_name, text );
+    return TRUE;
+}
 
 static BOOL CALLBACK capture( HWND hwnd, LPARAM unused )
 {
@@ -25,12 +36,26 @@ static BOOL CALLBACK capture( HWND hwnd, LPARAM unused )
     int width, height;
     HANDLE out;
 
-    if (!IsWindowVisible( hwnd ) || !GetWindowRect( hwnd, &rect )) return TRUE;
+    if (!IsWindowVisible( hwnd ))
+    {
+        GetClassNameW( hwnd, class_name, ARRAYSIZE(class_name) );
+        if (!lstrcmpW( class_name, L"#32770" ))
+        {
+            GetWindowTextW( hwnd, title, ARRAYSIZE(title) );
+            printf( "hidden dialog %p title=\"%ls\"\n", hwnd, title );
+            EnumChildWindows( hwnd, capture_dialog_text, 0 );
+        }
+        return TRUE;
+    }
+    if (!GetWindowRect( hwnd, &rect )) return TRUE;
     width = rect.right - rect.left;
     height = rect.bottom - rect.top;
     if (width < 64 || height < 64) return TRUE;
     GetWindowTextW( hwnd, title, ARRAYSIZE(title) );
     GetClassNameW( hwnd, class_name, ARRAYSIZE(class_name) );
+    printf( "visible window %p %dx%d title=\"%ls\" class=\"%ls\"\n", hwnd, width, height, title, class_name );
+    /* Emit labels before the synchronous paint call, which may stall. */
+    if (!lstrcmpW( class_name, L"#32770" )) EnumChildWindows( hwnd, capture_dialog_text, 0 );
 
     info.biWidth = width;
     info.biHeight = -height;  /* top-down */
@@ -39,6 +64,14 @@ static BOOL CALLBACK capture( HWND hwnd, LPARAM unused )
     screen = GetDC( NULL );
     mem = CreateCompatibleDC( screen );
     bitmap = CreateDIBSection( screen, (BITMAPINFO *)&info, DIB_RGB_COLORS, (void **)&pixels, NULL, 0 );
+    if (!screen || !mem || !bitmap || !pixels)
+    {
+        printf( "capture allocation failed for window %p\n", hwnd );
+        if (mem) DeleteDC( mem );
+        if (bitmap) DeleteObject( bitmap );
+        if (screen) ReleaseDC( NULL, screen );
+        return TRUE;
+    }
     SelectObject( mem, bitmap );
     if (!PrintWindow( hwnd, mem, 2 /* PW_RENDERFULLCONTENT */ ))
         BitBlt( mem, 0, 0, width, height, screen, rect.left, rect.top, SRCCOPY );
@@ -61,8 +94,8 @@ static BOOL CALLBACK capture( HWND hwnd, LPARAM unused )
     printf( "window %p %dx%d title=\"%ls\" class=\"%ls\" file=%ls nonblack=%.1f%%\n", hwnd, width, height,
             title, class_name, path, 100.0 * lit / (width * height) );
 
-    DeleteObject( bitmap );
     DeleteDC( mem );
+    DeleteObject( bitmap );
     ReleaseDC( NULL, screen );
     return TRUE;
 }
@@ -70,6 +103,7 @@ static BOOL CALLBACK capture( HWND hwnd, LPARAM unused )
 int wmain( int argc, WCHAR **argv )
 {
     if (argc < 2) return 2;
+    setvbuf( stdout, NULL, _IONBF, 0 );
     out_dir = argv[1];
     EnumWindows( capture, 0 );
     printf( "captured %d windows\n", count );

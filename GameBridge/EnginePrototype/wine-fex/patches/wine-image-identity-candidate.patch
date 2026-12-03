@@ -1,0 +1,56 @@
+diff --git a/wine-11.18/dlls/ntdll/unix/virtual.c b/wine-11.18/dlls/ntdll/unix/virtual.c
+--- a/wine-11.18/dlls/ntdll/unix/virtual.c
++++ b/wine-11.18/dlls/ntdll/unix/virtual.c
+@@ -3242,6 +3242,44 @@
+ }
+ 
+ 
++/* Opt-in acceptance evidence from the actual descriptor mapped by the loader.
++ * No process arguments, registry contents or account files are inspected.
++ * A single write keeps paths containing spaces unambiguous and limits interleave.
++ */
++static void gamebridge_trace_loaded_image( int fd )
++{
++#ifdef __APPLE__
++    const char *enabled = getenv( "WINE_GAMEBRIDGE_IMAGE_IDENTITY" );
++    struct stat st;
++    char path[4096], output[2 * sizeof(path) + 192];
++    static const char hex[] = "0123456789abcdef";
++    size_t i, len;
++    int offset;
++
++    if (!gamebridge_portable_mode || !enabled || strcmp( enabled, "1" )) return;
++    if (fstat( fd, &st ) || !S_ISREG(st.st_mode) || fcntl( fd, F_GETPATH, path )) return;
++    len = strnlen( path, sizeof(path) );
++    if (len == sizeof(path)) return;
++    offset = snprintf( output, sizeof(output),
++                       "GAMEBRIDGE_IMAGE_LOADED pid=%lu dev=%llu ino=%llu size=%llu path_hex=",
++                       (unsigned long)getpid(), (unsigned long long)st.st_dev,
++                       (unsigned long long)st.st_ino, (unsigned long long)st.st_size );
++    if (offset < 0 || (size_t)offset + 2 * len + 1 >= sizeof(output)) return;
++    for (i = 0; i < len; i++)
++    {
++        unsigned char c = path[i];
++        output[offset++] = hex[c >> 4];
++        output[offset++] = hex[c & 15];
++    }
++    output[offset++] = '\n';
++    /* Missing/truncated evidence fails acceptance; it must never affect loading. */
++    write( STDERR_FILENO, output, offset );
++#else
++    (void)fd;
++#endif
++}
++
++
+ /***********************************************************************
+  *           map_image_into_view
+  *
+@@ -3544,6 +3582,7 @@
+     status = STATUS_SUCCESS;
+ 
+ done:
++    if (!status) gamebridge_trace_loaded_image( fd );
+     free( sections );
+     return status;
+ }

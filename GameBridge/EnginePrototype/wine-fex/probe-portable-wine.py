@@ -5,43 +5,70 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import signal
 import subprocess
 import struct
+import sys
 import time
+import uuid
+
+sys.dont_write_bytecode = True
+
 from process_group import run_bounded
+from native_support import lab_root, signal_handlers, stop_prefix, validate_lab, validate_prefix
 
 def digest(path):
+    result = hashlib.sha256()
     with Path(path).open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            result.update(chunk)
+    return result.hexdigest()
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--probe", choices=["boundary", "usd"], default="boundary")
     parser.add_argument("--fixture", choices=["integration", "aarch64", "x86_64", "aarch64-hostpages", "aarch64-mixed"], default="aarch64")
     parser.add_argument("--trace", action="store_true", help="Trace module loading and exceptions in this isolated process")
+    parser.add_argument("--dry-run", action="store_true", help="Print the diagnostic plan without compiling, processes or prefix changes")
     parser.add_argument("--program", type=Path, help="Diagnose startup of an existing executable; never reports a game pass")
     parser.add_argument("--fex", action="store_true", help="Install the verified local FEX build into this isolated prefix")
     parser.add_argument("--fex-16k", action="store_true", help="With --fex, use the 16 KB section-aligned FEX build")
     parser.add_argument("--fex-env", action="append", default=[], metavar="FEX_NAME=VALUE",
                         help="With --fex, pass an explicit FEX configuration variable (repeatable)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if (args.fex_16k or args.fex_env) and not args.fex:
         parser.error("--fex-16k and --fex-env require --fex")
     fex_env = dict(item.split("=", 1) for item in args.fex_env if "=" in item)
-    if len(fex_env) != len(args.fex_env) or not all(k.startswith("FEX_") for k in fex_env):
+    if len(fex_env) != len(args.fex_env) or not all(re.fullmatch(r"FEX_[A-Za-z0-9_]+", k) and "\0" not in v for k, v in fex_env.items()):
         parser.error("--fex-env takes FEX_NAME=VALUE")
     if args.program and (args.probe != "boundary" or args.fixture != "aarch64"):
         parser.error("--program must be used without --fixture or a non-boundary probe")
-    root = Path(__file__).resolve().parents[3]
-    lab = root / "work/gamebridge-wine-fex"
-    assert lab.resolve().is_relative_to(Path.home() / "Library/Application Support/GameBridge/Development")
+    lab = lab_root()
+    try:
+        validate_lab(lab)
+        prefix = validate_prefix(lab, "gamebridge-portable")
+    except (OSError, RuntimeError, ValueError) as error:
+        parser.error(str(error))
     build = lab / "build/wine-arm64"
     label = "program" if args.program else args.fixture
-    out = lab / "portable-probe" / (time.strftime("%Y%m%d-%H%M%S") + "-" + args.probe + "-" + label)
-    out.mkdir(parents=True)
     host = build / "loader/wine-16k-standard"
     server = build / "server/wineserver"
     ntdll = build / "dlls/ntdll/ntdll.so"
+    if args.dry_run:
+        fixture = (args.program.expanduser().resolve() if args.program else
+                   lab / "fixture/gamebridge-integration.exe" if args.fixture == "integration" else
+                   lab / "fixture/smoke" / (args.fixture + ".exe"))
+        print(json.dumps({"dry_run": True, "runtime_readiness_verified": False,
+                          "scope": "startup diagnostic; not combined engine acceptance",
+                          "prefix": str(prefix), "probe": args.probe,
+                          "command": [str(host), str(fixture), *(["--cpu-only"] if args.fixture == "integration" else [])],
+                          "install_fex": args.fex, "fex_16k": args.fex_16k,
+                          "graphics_skipped": args.fixture == "integration",
+                          "preparation_includes_compiler_probe": args.fex}, indent=2))
+        return 0
+    out = lab / "portable-probe" / (time.strftime("%Y%m%d-%H%M%S") + "-" + args.probe + "-" + label + "-" + uuid.uuid4().hex[:8])
+    out.mkdir(parents=True)
     program_machine = None
     if args.program:
         fixture = args.program.resolve(strict=True)
@@ -76,7 +103,7 @@ def main():
         pe_build_receipt = json.loads((lab / "wine-build-pe-core-result.json").read_text())
         if not pe_build_receipt.get("phase_passed"):
             raise SystemExit("Latest Windows system-library build failed")
-    prefix = (lab / "prefixes/gamebridge-portable").resolve()
+    validate_prefix(lab, prefix.name)
     prefix.mkdir(parents=True, exist_ok=True)
     fex_receipt = None
     result_cpu_id_regs = None
@@ -105,12 +132,16 @@ def main():
         # All runs are serial and clean this prefix's wineserver on exit. This
         # registry belongs exclusively to the disposable development runtime.
         registry = prefix / "system.reg"
+        backup = registry.with_suffix(".reg.pre-fex")
+        for path in (registry, backup):
+            if path.is_symlink() or (path.exists() and not path.is_file()):
+                raise SystemExit("Refusing a redirected or non-file registry path: " + str(path))
         contents = registry.read_text() if registry.exists() else "WINE REGISTRY Version 2\n\n#arch=win64\n"
         key = r"[Software\\Microsoft\\Wow64\\amd64]"
         value = '@="libarm64ecfex.dll"'
         if key not in contents:
-            if registry.exists() and not registry.with_suffix(".reg.pre-fex").exists():
-                registry.with_suffix(".reg.pre-fex").write_text(contents)
+            if registry.exists() and not backup.exists():
+                backup.write_text(contents)
             registry.write_text(contents + "\n" + key + "\n" + value + "\n")
         else:
             section = contents.split(key, 1)[1].split("\n[", 1)[0]
@@ -119,9 +150,9 @@ def main():
         # FEX reads host ID registers from the processor key that wineboot normally
         # creates; this minimal prefix has no wineboot, and Wine's macOS source is a stub.
         helper = out / "cpu-id-regs"
-        subprocess.run(["/usr/bin/clang", "-Wall", "-Werror", "-O2", "-arch", "arm64",
+        run_bounded(["/usr/bin/clang", "-Wall", "-Werror", "-O2", "-arch", "arm64",
                         str(Path(__file__).with_name("cpu-id-regs.c")), "-o", str(helper)], check=True, timeout=60)
-        id_regs = dict(line.split() for line in subprocess.run([str(helper)], check=True, capture_output=True,
+        id_regs = dict(line.split() for line in run_bounded([str(helper)], check=True, capture_output=True,
                                                                 text=True, timeout=10).stdout.splitlines())
         cpu_key = r"[Hardware\\Description\\System\\CentralProcessor\\0]"
         cpu_values = "".join('"CP %s"=hex(b):%s\n' % (reg.upper(), ",".join("%02x" % b for b in int(val, 16).to_bytes(8, "little")))
@@ -137,6 +168,7 @@ def main():
            if not k.startswith(("WINE", "DXMT", "DXVK", "FEX", "DYLD", "Steam", "STEAM"))}
     env.update(WINEPREFIX=str(prefix), WINESERVER=str(server), WINELOADER=str(host),
                WINELOADERNOEXEC="1", WINE_GAMEBRIDGE_PORTABLE="1",
+               WINE_GAMEBRIDGE_VM_DIAGNOSTICS="1",
                WINEDEBUG="-all,err+all", DYLD_PRINT_LIBRARIES="1",
                WINEDLLOVERRIDES="mscoree,mshtml=")  # no Mono/Gecko: a prefix update would wait on them
     env.update(fex_env)
@@ -148,6 +180,7 @@ def main():
     pe_modules = [build / "dlls" / name / "aarch64-windows" / (name + ".dll")
                   for name in ("ntdll", "kernelbase", "kernel32", "apisetschema")]
     if args.probe == "boundary":
+        validate_prefix(lab, prefix.name)
         system32 = prefix / "drive_c/windows/system32"
         system32.mkdir(parents=True, exist_ok=True)
         for module in pe_modules:
@@ -172,24 +205,29 @@ def main():
               "binaries": {str(p): digest(p) for p in (host, server, ntdll, fixture)},
               "pe_modules": {str(p): digest(p) for p in pe_modules if p.is_file()}}
     log_path = out / "runtime.log"
-    with log_path.open("w") as log:
-        try:
-            run = run_bounded(command, cwd=fixture.parent if args.program else lab, env=env, stdout=log,
-                              stderr=subprocess.STDOUT, timeout=20)
-            result["exit"] = run.returncode
-        except subprocess.TimeoutExpired:
-            result["exit"] = "timeout"
-        finally:
-            # Kill only this task's isolated wineserver, including daemonized children.
-            cleanup_env = dict(env)
-            cleanup_env.pop("DYLD_PRINT_LIBRARIES", None)
+    def interrupted(signum, frame):
+        raise SystemExit(128 + signum)
+    with signal_handlers(interrupted):
+        with log_path.open("w") as log:
             try:
-                cleanup = run_bounded([str(server), "-k"], env=cleanup_env,
-                    capture_output=True, text=True, timeout=5)
-                result["server_cleanup_exit"] = cleanup.returncode
+                run = run_bounded(command, cwd=fixture.parent if args.program else lab, env=env, stdout=log,
+                                  stderr=subprocess.STDOUT, timeout=20)
+                result["exit"] = run.returncode
             except subprocess.TimeoutExpired:
-                result["server_cleanup_exit"] = "timeout"
-    output = log_path.read_text()
+                result["exit"] = "timeout"
+            except KeyboardInterrupt:
+                result["exit"] = 130
+            except SystemExit as error:
+                result["exit"] = int(error.code) if isinstance(error.code, int) else 1
+            except OSError as error:
+                result.update(exit=1, error=str(error))
+            finally:
+                # Kill only this task's isolated wineserver, including daemonized children.
+                with signal_handlers(signal.SIG_IGN):
+                    cleanup = stop_prefix(server, prefix, run_bounded, kill_timeout=5, wait_timeout=10)
+                result["server_cleanup"] = cleanup
+                result["server_cleanup_exit"] = cleanup["kill_exit"]
+    output = log_path.read_text(errors="replace")
     result.update(log=str(log_path), log_sha256=digest(log_path),
                   reserved="GAMEBRIDGE_USD_RESERVED" in output,
                   live_mapping="GAMEBRIDGE_USD_LIVE" in output,
@@ -208,8 +246,9 @@ def main():
     print("Report: " + str(out / "result.json"), flush=True)
     print(json.dumps({k: result[k] for k in ("exit", "reserved", "live_mapping", "canonical_reads_verified", "windows_fixture_verified", "loaded_ntdll", "server_cleanup_exit")}), flush=True)
     print("\n".join(line for line in output.splitlines() if not line.startswith("dyld["))[-7000:])
-    return 0 if (result["canonical_reads_verified"] or result["windows_fixture_verified"]
-                 or result["writable_executable_overlap_rejected"]) else 1
+    return 0 if (result["server_cleanup"]["stopped"] and
+                 (result["canonical_reads_verified"] or result["windows_fixture_verified"]
+                  or result["writable_executable_overlap_rejected"])) else 1
 
 if __name__ == "__main__":
     raise SystemExit(main())

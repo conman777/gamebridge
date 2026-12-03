@@ -1,0 +1,69 @@
+--- a/server/sock.c
++++ b/server/sock.c
+@@ -4243,7 +4243,7 @@
+ struct enum_tcp_connection_info
+ {
+     MIB_TCP_STATE state_filter;
+-    unsigned int count;
++    unsigned int count, capacity;
+     union tcp_connection *conn;
+ };
+ 
+@@ -4263,14 +4263,11 @@
+     if (info->state_filter && socket_state != info->state_filter)
+         return 0;
+ 
+-    if (!info->conn)
+-    {
+-        info->count++;
+-        return 0;
+-    }
+-
+-    assert( info->count );
+-    conn = info->conn++;
++    /* TCP state can change between the count and fill passes. Keep counting
++     * matching sockets, but never write past the allocated reply. */
++    if (info->count++ >= info->capacity) return 0;
++
++    conn = &info->conn[info->count - 1];
+     memset( conn, 0, sizeof(*conn) );
+ 
+     conn->common.family = sock->family;
+@@ -4300,8 +4297,6 @@
+         }
+     }
+ 
+-    info->count--;
+-
+     return 0;
+ }
+ 
+@@ -4313,16 +4308,26 @@
+ 
+     info.state_filter = req->state_filter;
+     info.conn = NULL;
+-    info.count = 0;
++    info.count = info.capacity = 0;
+     enum_handles_of_type( &sock_ops, enum_tcp_connections, &info );
+     reply->count = info.count;
+ 
+     if (max_conns < info.count)
+         set_error( STATUS_BUFFER_TOO_SMALL );
+-    else if ((conn = set_reply_data_size( info.count * sizeof(*conn) )))
++    else if (info.count && (conn = mem_alloc( info.count * sizeof(*conn) )))
+     {
+         info.conn = conn;
++        info.capacity = info.count;
++        info.count = 0;
+         enum_handles_of_type( &sock_ops, enum_tcp_connections, &info );
++        reply->count = info.count;
++
++        if (info.count > info.capacity)
++        {
++            free( conn );
++            set_error( STATUS_BUFFER_TOO_SMALL );
++        }
++        else set_reply_data_ptr( conn, info.count * sizeof(*conn) );
+     }
+ }
+ 

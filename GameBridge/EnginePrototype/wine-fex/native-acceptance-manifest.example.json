@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "engine": "native-wine-fex-dxmt",
+  "experimental": true,
+  "identity_patch_required": "patches/wine-image-identity-candidate.patch",
+  "artifacts": {
+    "host": {"path": "build/wine-arm64/loader/wine-16k-standard", "sha256": "", "format": "macho-arm64"},
+    "server": {"path": "build/wine-arm64/server/wineserver", "sha256": "", "format": "macho-arm64"},
+    "ntdll": {"path": "build/wine-arm64/dlls/ntdll/ntdll.so", "sha256": "", "format": "macho-arm64"},
+    "fex": {"path": "build/fex-arm64ec-16k/Bin/libarm64ecfex.dll", "sha256": "", "format": "pe-arm64ec"},
+    "d3d11": {"path": "stage/dxmt/aarch64-windows/d3d11.dll", "sha256": "", "format": "pe-arm64ec"},
+    "dxgi": {"path": "stage/dxmt/aarch64-windows/dxgi.dll", "sha256": "", "format": "pe-arm64ec"},
+    "d3d10core": {"path": "stage/dxmt/aarch64-windows/d3d10core.dll", "sha256": "", "format": "pe-arm64ec"},
+    "winemetal": {"path": "stage/dxmt/aarch64-windows/winemetal.dll", "sha256": "", "format": "pe-arm64ec"},
+    "winemetal_unix": {"path": "stage/dxmt/aarch64-unix/winemetal.so", "sha256": "", "format": "macho-arm64"},
+    "fixture": {"path": "fixture/gamebridge-integration.exe", "sha256": "", "format": "pe-amd64"},
+    "fixture_receipt": {"path": "fixture/build-result.json", "sha256": "", "format": "json"},
+    "fex_receipt": {"path": "fex-16k-build-result.json", "sha256": "", "format": "json"}
+  }
+}

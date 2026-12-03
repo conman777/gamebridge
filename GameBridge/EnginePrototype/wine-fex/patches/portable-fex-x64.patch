@@ -376,7 +376,7 @@ index 576f76b..9797043 100644
  }
  
  
-@@ -875,6 +879,60 @@ NTSTATUS call_user_exception_dispatcher( struct thread_data *data, EXCEPTION_REC
+@@ -875,6 +879,76 @@ NTSTATUS call_user_exception_dispatcher( struct thread_data *data, EXCEPTION_REC
  /***********************************************************************
   *           call_user_mode_callback
   */
@@ -413,6 +413,21 @@ index 576f76b..9797043 100644
 +                   "str x30, [sp, #-16]!\n\t" \
 +                   "bl " __ASM_NAME("gamebridge_get_teb_x16") "\n\t" \
 +                   "ldr x30, [sp], #16\n\t"
++/* Dispatcher entry runs on the caller's Windows stack until "mov sp, x10".
++ * usr1_handler recognises a thread suspended there only while its PC stays
++ * between the dispatcher start and the kernel-stack label, with SP and x30
++ * exactly as the caller left them.  So the entry lookup is inline: no call
++ * into gamebridge_get_teb_x16 (whose host PC would be resumed as x64 code)
++ * and no push.  x10 is free: the next instruction overwrites it. */
++#define GAMEBRIDGE_ENTRY_TEB_X16 \
++                   "mrs x16, tpidrro_el0\n\t" \
++                   "and x16, x16, #~7\n\t" \
++                   "adrp x10, " __ASM_NAME("thread_data_key") "@PAGE\n\t" \
++                   "ldr x10, [x10, " __ASM_NAME("thread_data_key") "@PAGEOFF]\n\t" \
++                   "ldr x16, [x16, x10, lsl #3]\n\t" \
++                   "cbz x16, 8f\n\t" \
++                   "ldr x16, [x16]\n" \
++                   "8:\n\t"
 +/* The frame's x18 slot is only a copy; re-read the TEB rather than trust it. */
 +#define GAMEBRIDGE_RELOAD_TEB_X16 GAMEBRIDGE_LOAD_TEB_X16
 +#define GAMEBRIDGE_RESTORE_TEB_X19 \
@@ -429,6 +444,7 @@ index 576f76b..9797043 100644
 +                   "9:\n\t"
 +#else
 +#define GAMEBRIDGE_LOAD_TEB_X16 "mov x16, x18\n\t"
++#define GAMEBRIDGE_ENTRY_TEB_X16 GAMEBRIDGE_LOAD_TEB_X16
 +#define GAMEBRIDGE_RELOAD_TEB_X16 "ldr x16, [x22, #0x90]\n\t"
 +#define GAMEBRIDGE_RESTORE_TEB_X19 "ldp x18, x19, [sp, #0x90]\n\t"
 +#define GAMEBRIDGE_SET_TEB_FROM_X19 "mov x18, x19\n\t"
@@ -767,7 +783,7 @@ index 576f76b..9797043 100644
 +    static const char hex[] = "0123456789abcdef";
 +    char buffer[256], *out = buffer;
 +    unsigned int i, n;
-+    if (!gamebridge_portable_mode || reported >= 8) return;
++    if (!gamebridge_vm_diagnostics || reported >= 8) return;
 +    reported++;
 +    for (i = 0; i < ARRAY_SIZE(values); i++)
 +    {
@@ -816,7 +832,7 @@ index 576f76b..9797043 100644
                     "hint 34\n\t" /* bti c */
 -                   "ldr x10, [x18, #0x378]\n\t" /* thread_data->syscall_frame */
 -                   "stp x18, x19, [x10, #0x90]\n\t"
-+                   GAMEBRIDGE_LOAD_TEB_X16
++                   GAMEBRIDGE_ENTRY_TEB_X16
 +                   "ldr x10, [x16, #0x378]\n\t" /* thread_data->syscall_frame */
 +                   "stp x16, x19, [x10, #0x90]\n\t"
                     "stp x20, x21, [x10, #0xa0]\n\t"
@@ -868,7 +884,7 @@ index 576f76b..9797043 100644
                     "hint 34\n\t" /* bti c */
 -                   "ldr x10, [x18, #0x378]\n\t" /* thread_data->syscall_frame */
 -                   "stp x18, x19, [x10, #0x90]\n\t"
-+                   GAMEBRIDGE_LOAD_TEB_X16
++                   GAMEBRIDGE_ENTRY_TEB_X16
 +                   "ldr x10, [x16, #0x378]\n\t" /* thread_data->syscall_frame */
 +                   "stp x16, x19, [x10, #0x90]\n\t"
                     "stp x20, x21, [x10, #0xa0]\n\t"
@@ -1009,11 +1025,12 @@ index 9b6401e..1cde284 100644
  static inline ULONG_PTR get_system_affinity_mask(void)
  {
      if (cpu_count >= sizeof(ULONG_PTR) * 8) return ~(ULONG_PTR)0;
-@@ -232,6 +236,11 @@ extern timeout_t server_start_time;
+@@ -232,6 +236,12 @@ extern timeout_t server_start_time;
  extern sigset_t server_block_set;
  extern pthread_mutex_t fd_cache_mutex;
  extern struct _KUSER_SHARED_DATA *user_shared_data;
 +extern BOOL gamebridge_portable_mode;
++extern BOOL gamebridge_vm_diagnostics;
 +extern BOOL gamebridge_shared_data_ready;
 +#if defined(__APPLE__) && defined(__aarch64__)
 +extern void gamebridge_probe_shared_data(void);
@@ -1033,7 +1050,7 @@ index 38cab90..bd150d6 100644
  # include <mach/thread_state.h>
  # include <mach/vm_map.h>
  #undef host_page_size
-@@ -194,11 +195,14 @@ static void *working_set_limit   = (void *)0x7fff0000;
+@@ -194,11 +195,15 @@ static void *working_set_limit   = (void *)0x7fff0000;
  #endif
  
  static void *host_addr_space_limit;  /* top of the host virtual address space */
@@ -1044,6 +1061,7 @@ index 38cab90..bd150d6 100644
  ULONG_PTR user_space_wow_limit = 0;
  struct _KUSER_SHARED_DATA *user_shared_data = (void *)0x7ffe0000;
 +BOOL gamebridge_portable_mode;
++BOOL gamebridge_vm_diagnostics;
 +BOOL gamebridge_shared_data_ready;
  
  /* TEB allocation blocks */
@@ -1418,13 +1436,15 @@ index 38cab90..bd150d6 100644
      }
  
  #ifdef VALGRIND_LOAD_PDB_DEBUGINFO
-@@ -3675,6 +3941,11 @@ void virtual_init(void)
+@@ -3675,6 +3941,13 @@ void virtual_init(void)
      int i;
      pthread_mutexattr_t attr;
  
 +#if defined(__APPLE__) && defined(__aarch64__)
 +    const char *portable = getenv( "WINE_GAMEBRIDGE_PORTABLE" );
++    const char *diagnostics = getenv( "WINE_GAMEBRIDGE_VM_DIAGNOSTICS" );
 +    gamebridge_portable_mode = portable && !strcmp( portable, "1" );
++    gamebridge_vm_diagnostics = gamebridge_portable_mode && diagnostics && !strcmp( diagnostics, "1" );
 +#endif
 +
      pthread_key_create( &thread_data_key, NULL );
@@ -1450,7 +1470,7 @@ index 38cab90..bd150d6 100644
 +         * top-down from the limit, so keep a margin below the host maximum. */
 +        host_addr_space_limit = min( host_addr_space_limit, (void *)(info.max_address - 0x200000) );
 +        host_addr_space_start = (void *)info.min_address;
-+        fprintf( stderr, "GAMEBRIDGE_HOST_VM min=%#llx max=%#llx\n", info.min_address, info.max_address );
++        if (gamebridge_vm_diagnostics) fprintf( stderr, "GAMEBRIDGE_HOST_VM min=%#llx max=%#llx\n", info.min_address, info.max_address );
 +    }
 +#endif
      TRACE( "host addr space limit: %p\n", host_addr_space_limit );
@@ -1483,7 +1503,7 @@ index 38cab90..bd150d6 100644
 +            ERR( "portable shared-data allocation unexpectedly below 4 GB\n" );
 +            exit(1);
 +        }
-+        fprintf( stderr, "GAMEBRIDGE_USD_RESERVED high=%p host_page=%lu\n",
++        if (gamebridge_vm_diagnostics) fprintf( stderr, "GAMEBRIDGE_USD_RESERVED high=%p host_page=%lu\n",
 +                 user_shared_data, (unsigned long)host_page_size );
 +    }
 +
@@ -1513,7 +1533,7 @@ index 38cab90..bd150d6 100644
 +        if (host_page_size > page_size)
 +            set_page_vprot( (char *)user_shared_data + page_size, host_page_size - page_size, 0 );
 +        gamebridge_shared_data_ready = TRUE;
-+        fprintf( stderr, "GAMEBRIDGE_USD_LIVE high=%p canonical=0x7ffe0000\n", user_shared_data );
++        if (gamebridge_vm_diagnostics) fprintf( stderr, "GAMEBRIDGE_USD_LIVE high=%p canonical=0x7ffe0000\n", user_shared_data );
 +    }
  }
  
@@ -1537,7 +1557,7 @@ index 38cab90..bd150d6 100644
          }
          else ret = grow_thread_stack( data, page, &stack_info );
 +#if defined(__APPLE__) && defined(__aarch64__)
-+        if (gamebridge_portable_mode && ret == STATUS_STACK_OVERFLOW)
++        if (gamebridge_vm_diagnostics && ret == STATUS_STACK_OVERFLOW)
 +        {
 +            Dl_info info;
 +            BOOL named = dladdr( rec->ExceptionAddress, &info ) && info.dli_fname;

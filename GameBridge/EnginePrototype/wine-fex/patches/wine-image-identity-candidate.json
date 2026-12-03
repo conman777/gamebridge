@@ -1,0 +1,83 @@
+{
+  "status": "isolated_built_experimental_candidate",
+  "patch": "GameBridge/EnginePrototype/wine-fex/patches/wine-image-identity-candidate.patch",
+  "apply_base": "work/gamebridge-wine-fex/sources",
+  "base_source_sha256": {
+    "wine-11.18/dlls/ntdll/unix/virtual.c": "128c8343ce9342c7b94ae2255042131944ec1c948c83c3709a7bf489fa3424bb"
+  },
+  "patch_sha256": "9553a2c3631335e424ba9e18c25a9f91bdb6fbcba6baeb4182f83bf3e3008aac",
+  "active_sources_modified": false,
+  "scope": "Opt-in Darwin mapped PE image descriptor evidence for the account-free native acceptance fixture.",
+  "opt_in": {
+    "WINE_GAMEBRIDGE_PORTABLE": "1",
+    "WINE_GAMEBRIDGE_IMAGE_IDENTITY": "1"
+  },
+  "evidence_fields": [
+    "Darwin Unix pid",
+    "mapped descriptor st_dev/st_ino/st_size",
+    "F_GETPATH path encoded as hexadecimal"
+  ],
+  "required_validation_before_activation": [
+    "Review pinned-source context and compile the native ntdll with F_GETPATH on each supported macOS toolchain.",
+    "Confirm full fixture and its child each report the exact pinned FEX descriptor and native ntdll image.",
+    "Confirm D3D11/DXGI/WineMetal PE and native bridge observations belong to the rendering process.",
+    "Exercise path spaces, trace interleave, truncated writes, changed inode, and missing records; acceptance must fail closed.",
+    "Inspect displayed pixels separately; mapped identities and Present success do not prove display or gameplay."
+  ],
+  "limitations": [
+    "Candidate native ntdll was built and linked in the isolated provider. Active original sources remain unchanged; actual mapped-image trace records require later runtime acceptance.",
+    "Only successfully mapped PE files are described; native ntdll and WineMetal observations currently use Darwin dyld trace paths.",
+    "Native dyld path observations are pre/post pinned but do not independently carry a mapped-file descriptor inode.",
+    "A trace write failure does not change runtime behavior and instead leaves acceptance incomplete.",
+    "No process arguments, registry content, Steam account data, browser content, or email are inspected."
+  ],
+  "unapplied_active_sources": true,
+  "experimental": true,
+  "isolated_source_syntax_checks_executed": true,
+  "full_engine_builds_executed": true,
+  "candidate_linking_executed": true,
+  "candidate_runtime_tests_executed": false,
+  "isolated_source_verification": {
+    "verification_set_check_count": 8,
+    "verification_set_passed": true,
+    "local_receipt": "GameBridge/.build-artifacts/verification/native-candidate-compile-sltnr6f3/result.json",
+    "local_driver": "GameBridge/.build-artifacts/verification/native-source-compile-check.py",
+    "local_evidence_ignored": true,
+    "driver_or_results_shipped": false,
+    "mode": "isolated copies; compiler -fsyntax-only; no objects, linking or runtime",
+    "native_apple_compiler": "Apple clang 21.0.0 (clang-2100.3.34.2)",
+    "windows_compiler_target": "arm64ec-w64-windows-gnu",
+    "active_base_hashes_unchanged": true,
+    "full_architecture_build_acceptance": false,
+    "linking_verified": false,
+    "runtime_verified": false,
+    "displayed_pixels_verified": false,
+    "portability_verified": false,
+    "candidate_relevant_check_count": 1,
+    "candidate_relevant_checks": [
+      {
+        "name": "wine-11.18-dlls-ntdll-unix-virtual.c",
+        "exit_code": 0,
+        "attempt": 1
+      }
+    ],
+    "tooling_corrections_retained": "The swapchain overlay initially lacked private headers; original read-only include fallbacks and copied Metal.hpp resolved the isolation errors. Failed attempts remain in the local receipt."
+  },
+  "isolated_provider_build": {
+    "local_build_receipt": "GameBridge/.build-artifacts/native-provider-clean-build/build-state.json",
+    "local_package_receipt": "GameBridge/.build-artifacts/native-provider-clean-build/provider.package-result.json",
+    "local_static_receipt": "GameBridge/.build-artifacts/verification/native-static-exports-clean/result.json",
+    "wine_clean_build": true,
+    "fex_and_dxmt_built": true,
+    "installed_and_packaged": true,
+    "manifest_sha256": "98f3715655ea00a036919076e6c287dfc89ff67098a7779ac610b98f8ef7b897",
+    "archive_sha256": "450a94f7ada0cb25ab8e09c64fdeaaa7f36669050760a5cbea144eccf472a3ab",
+    "native_macho_images": 51,
+    "windows_image_checks": 757,
+    "minimum_os_declared": "14.0",
+    "runtime_executed": false,
+    "runtime_accepted": false,
+    "experimental": true,
+    "active_original_sources_modified": false
+  }
+}

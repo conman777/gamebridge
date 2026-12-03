@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "patch": "GameBridge/EnginePrototype/wine-fex/patches/wine-lmdb-sec-reserve.patch",
+  "patch_sha256": "6d4b4c5d7e2cb684727c6f2f1d48269f73daa650ff30402527b440acdb3fb6b6",
+  "patch_directory": "wine-11.18",
+  "base_source_sha256": {
+    "wine-11.18/dlls/ntdll/unix/virtual.c": "49db3e3e13c7c0aaed653fb51b8f98bdd9e2edc7339a8559aec5f0102169a216",
+    "wine-11.18/server/mapping.c": "b8a84314b4d9444c789a4e35eb43f96eeaf5c0c826c28181094de332bb932bb3",
+    "wine-11.18/server/protocol.def": "100fa300a1792da89feb3d62606ffe6223c72ced737ed47cd22a66c8753ca6a0",
+    "wine-11.18/include/wine/server_protocol.h": "a480083850f1ca76507449a9f6c97a3d06222a178c8d8f4e8bcb9fd3afb9b3ad",
+    "wine-11.18/server/request_handlers.h": "b91dd0d6adc3e544b9202dea2c881a58c6d7bba7e346073a80c4b4b0ee83286d",
+    "wine-11.18/server/request_trace.h": "127d9cddd34c61126277a5ed75dcea741b931edec89b76e0b64a285129f02498"
+  },
+  "patched_source_sha256": {
+    "wine-11.18/dlls/ntdll/unix/virtual.c": "15167b78a3a3910026d89bfc8b1d58cf144ec1c18182a2db16c8584d8d7ee7e4",
+    "wine-11.18/server/mapping.c": "b9e1615fd39576a4496a5103236aabced7ec98fb445a5e5553b945292a0703a9",
+    "wine-11.18/server/protocol.def": "2a1c5b7ea1e6a29838ef5b3590fecaa51965cd2c661dfeb003d9a4e70562560a",
+    "wine-11.18/include/wine/server_protocol.h": "5cccc8b7f4fa45689faea1a4c723f077bf64250cc1a51a69c79bcdfce00d83e6",
+    "wine-11.18/server/request_handlers.h": "1ac400af294bc162102313891ab0d0d26ec5c2f1836dd81b370f9568cd162ff1",
+    "wine-11.18/server/request_trace.h": "71c40aedf56d0132aaccb6ae117e03d7d0842ca4b25cf7fda3f619c5e2d8e36f"
+  },
+  "native_4k_source_images": {
+    "base_source_sha256": {
+      "wine-11.18/dlls/ntdll/unix/virtual.c": "9d5a5cd0e504a6bcddeb03556e4e5a7e22c7cc543b81ddc7403107107988077c",
+      "wine-11.18/server/mapping.c": "b8a84314b4d9444c789a4e35eb43f96eeaf5c0c826c28181094de332bb932bb3",
+      "wine-11.18/server/protocol.def": "100fa300a1792da89feb3d62606ffe6223c72ced737ed47cd22a66c8753ca6a0",
+      "wine-11.18/include/wine/server_protocol.h": "a480083850f1ca76507449a9f6c97a3d06222a178c8d8f4e8bcb9fd3afb9b3ad",
+      "wine-11.18/server/request_handlers.h": "b91dd0d6adc3e544b9202dea2c881a58c6d7bba7e346073a80c4b4b0ee83286d",
+      "wine-11.18/server/request_trace.h": "127d9cddd34c61126277a5ed75dcea741b931edec89b76e0b64a285129f02498"
+    },
+    "patched_source_sha256": {
+      "wine-11.18/dlls/ntdll/unix/virtual.c": "bfd87c0059b0026dbcc77db14a005d1e828a950ba8ae868330fb0c6b25cdba25",
+      "wine-11.18/server/mapping.c": "b9e1615fd39576a4496a5103236aabced7ec98fb445a5e5553b945292a0703a9",
+      "wine-11.18/server/protocol.def": "2a1c5b7ea1e6a29838ef5b3590fecaa51965cd2c661dfeb003d9a4e70562560a",
+      "wine-11.18/include/wine/server_protocol.h": "5cccc8b7f4fa45689faea1a4c723f077bf64250cc1a51a69c79bcdfce00d83e6",
+      "wine-11.18/server/request_handlers.h": "1ac400af294bc162102313891ab0d0d26ec5c2f1836dd81b370f9568cd162ff1",
+      "wine-11.18/server/request_trace.h": "71c40aedf56d0132aaccb6ae117e03d7d0842ca4b25cf7fda3f619c5e2d8e36f"
+    }
+  }
+}

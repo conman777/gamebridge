@@ -13,8 +13,35 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from process_group import run_bounded
+
+
+def publish_stage(installed_stage, stage):
+    stage.parent.mkdir(parents=True, exist_ok=True)
+    candidate = Path(tempfile.mkdtemp(prefix=f".{stage.name}-publish-", dir=stage.parent))
+    previous = candidate.with_name(candidate.name + "-previous")
+    try:
+        shutil.copytree(installed_stage, candidate, dirs_exist_ok=True)
+        if stage.exists() or stage.is_symlink():
+            stage.rename(previous)
+        try:
+            candidate.rename(stage)
+        except OSError:
+            if previous.exists() or previous.is_symlink():
+                previous.rename(stage)
+            raise
+        if previous.is_symlink():
+            try:
+                previous.unlink()
+            except OSError:
+                pass
+        else:
+            shutil.rmtree(previous, ignore_errors=True)
+    finally:
+        # If rollback itself fails, keep the previous directory for recovery.
+        shutil.rmtree(candidate, ignore_errors=True)
 
 
 def main():
@@ -63,32 +90,63 @@ endian = 'little'
     setup = [str(tools / "meson"), "setup", str(build), str(source), f"--cross-file={cross}",
              "--buildtype=release", f"--prefix={stage}", f"-Dnative_llvm_path={llvm}",
              f"-Dwine_build_path={wine_build}", "-Dwine_builtin_dll=true", "-Dpage_size=16384"]
-    result = {"source": str(source), "stage": str(stage), "steps": []}
-    for name, command, timeout in (("setup", setup, 600),
-                                   ("build", [str(tools / "ninja"), "-C", str(build), "-j8"], 3 * 3600),
-                                   ("install", [str(tools / "meson"), "install", "-C", str(build)], 600)):
-        log_path = logs / f"dxmt-{name}.log"
-        start = time.monotonic()
-        with log_path.open("w") as log:
-            status = run_bounded(command, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=timeout).returncode
-        result["steps"].append({"step": name, "exit": status, "seconds": round(time.monotonic() - start, 1)})
-        print(f"dxmt {name}: exit {status} ({result['steps'][-1]['seconds']}s) log {log_path}", flush=True)
-        if status:
-            break
-    so = stage / "aarch64-unix/winemetal.so"
-    if so.exists():
-        # winemetal.so expects Wine's unix libraries beside it (an installed Wine). In this
-        # engine's build tree they live in separate directories, so add them to its rpath
-        # (win32u.so is needed indirectly, by winemac.so).
-        for directory in (wine_build / "dlls/winemac.drv", wine_build / "dlls/ntdll", wine_build / "dlls/win32u"):
-            subprocess.run(["/usr/bin/install_name_tool", "-add_rpath", str(directory), str(so)],
-                           check=True, capture_output=True)
-        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(so)], check=True, capture_output=True)
-    products = sorted(str(p.relative_to(stage)) for p in stage.rglob("*") if p.suffix in (".dll", ".so"))
-    result["products"] = products
+    result = {"source": str(source), "stage": str(stage), "steps": [], "products": [], "complete": False}
+    exit_status = 1
+    try:
+        # DESTDIR preserves the configured final prefix while making this install's
+        # products independent of any previous successful build.
+        with tempfile.TemporaryDirectory(prefix="dxmt-install-", dir=build.parent) as destination:
+            installed_stage = Path(destination) / stage.relative_to(stage.anchor)
+            for name, command, timeout in (("setup", setup, 600),
+                                           ("build", [str(tools / "ninja"), "-C", str(build), "-j8"], 3 * 3600),
+                                           ("install", [str(tools / "meson"), "install", "-C", str(build)], 600)):
+                log_path = logs / f"dxmt-{name}.log"
+                start = time.monotonic()
+                step = {"step": name}
+                try:
+                    with log_path.open("w") as log:
+                        step_env = dict(env, DESTDIR=destination) if name == "install" else env
+                        status = run_bounded(command, env=step_env, stdout=log, stderr=subprocess.STDOUT,
+                                             timeout=timeout).returncode
+                except subprocess.TimeoutExpired:
+                    status = 124
+                    step.update(timed_out=True, error=f"timed out after {timeout} seconds")
+                except OSError as error:
+                    status = 1
+                    step["error"] = str(error)
+                step.update(exit=status, seconds=round(time.monotonic() - start, 1))
+                result["steps"].append(step)
+                print(f"dxmt {name}: exit {status} ({step['seconds']}s) log {log_path}", flush=True)
+                if status:
+                    result["error"] = f"{name} failed: {step.get('error', f'exit {status}')}"
+                    exit_status = status if status > 0 else 1
+                    break
+            else:
+                expected = ("aarch64-unix/winemetal.so", *(
+                    f"aarch64-windows/{name}.dll" for name in ("d3d11", "dxgi", "d3d10core", "winemetal")))
+                missing = [name for name in expected if not (installed_stage / name).is_file()]
+                so = installed_stage / "aarch64-unix/winemetal.so"
+                if missing:
+                    result["error"] = f"install did not produce {', '.join(missing)}"
+                else:
+                    # The unix libraries live in separate Wine build directories.
+                    # Postprocess only the newly installed winemetal.so.
+                    for directory in (wine_build / "dlls/winemac.drv", wine_build / "dlls/ntdll", wine_build / "dlls/win32u"):
+                        subprocess.run(["/usr/bin/install_name_tool", "-add_rpath", str(directory), str(so)],
+                                       check=True, capture_output=True)
+                    subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(so)], check=True, capture_output=True)
+                    products = sorted(str(p.relative_to(installed_stage)) for p in installed_stage.rglob("*")
+                                      if p.suffix in (".dll", ".so"))
+                    publish_stage(installed_stage, stage)
+                    result.update(products=products, complete=True)
+                    exit_status = 0
+    except (OSError, subprocess.CalledProcessError) as error:
+        exit_status = 1
+        result["complete"] = False
+        result["error"] = str(error)
     (lab / "dxmt-build-result.json").write_text(json.dumps(result, indent=2) + "\n")
-    print("\n".join(products))
-    return 0 if any(p.endswith("winemetal.so") for p in products) else 1
+    print("\n".join(result["products"]))
+    return exit_status
 
 
 if __name__ == "__main__":

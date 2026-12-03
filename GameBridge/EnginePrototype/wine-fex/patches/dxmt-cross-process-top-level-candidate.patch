@@ -1,0 +1,1180 @@
+GameBridge DXMT/Wine foreign window swapchain candidate
+
+Runtime opt-in: DXMT_GAMEBRIDGE_CROSS_PROCESS_TOPLEVEL=1
+Supports windowed presentation to foreign top-level windows and child windows
+owned by the same process as their root window. Foreign fullscreen is rejected.
+The renderer owns the native swapchain. Wine posts the CAContext ID and child HWND
+to the owner, which positions the hosted layer in root-client coordinates.
+
+diff --git a/wine-11.18/dlls/winemac.drv/macdrv_cocoa.h b/wine-11.18/dlls/winemac.drv/macdrv_cocoa.h
+--- a/wine-11.18/dlls/winemac.drv/macdrv_cocoa.h
++++ b/wine-11.18/dlls/winemac.drv/macdrv_cocoa.h
+@@ -476,6 +476,8 @@
+ 
+ 
+ /* window */
++#define MACDRV_WINDOW_ORIGIN_LIMIT 16000
++
+ struct macdrv_window_features {
+     unsigned int    title_bar:1;
+     unsigned int    close_button:1;
+@@ -496,6 +498,7 @@
+     unsigned int    minimized:1;
+     unsigned int    minimized_valid:1;
+     unsigned int    maximized:1;
++    unsigned int    can_relocate:1;
+ };
+ 
+ struct window_surface;
+@@ -513,7 +516,7 @@
+ extern void macdrv_order_cocoa_window(WineWindow *window, WineWindow *prev,
+         WineWindow *next, bool activate);
+ extern void macdrv_hide_cocoa_window(WineWindow *window);
+-extern void macdrv_set_cocoa_window_frame(WineWindow *window, const CGRect* new_frame);
++extern void macdrv_set_cocoa_window_frame(WineWindow *window, const CGRect* new_frame, bool display_changed);
+ extern void macdrv_get_cocoa_window_frame(WineWindow *window, CGRect* out_frame);
+ extern void macdrv_set_cocoa_parent_window(WineWindow *window, WineWindow *parent);
+ extern void macdrv_window_set_color_image(WineWindow *window, CGImageRef image, CGRect rect, CGRect dirty);
+@@ -541,9 +544,20 @@
+ extern id_WineMetalSwapChain macdrv_create_offscreen_swapchain(void* hwnd, CGRect bounds);
+ extern CAMetalLayer *macdrv_swapchain_get_layer(id_WineMetalSwapChain swapchain);
+ extern void macdrv_destroy_swapchain(id_WineMetalSwapChain swapchain);
++/* GameBridge candidate ABI: opaque render-process owner and borrowed local layer.
++ * These exports accept a foreign window with a same-owner root. No native
++ * view pointer or client_surface layout is exposed to DXMT. */
++extern void *macdrv_dxmt_create_remote_swapchain(void *hwnd, id_MTLDevice device, CAMetalLayer **layer)
++    __attribute__((visibility("default")));
++extern int macdrv_dxmt_update_remote_swapchain(void *owner) __attribute__((visibility("default")));
++extern void macdrv_dxmt_release_remote_swapchain(void *owner) __attribute__((visibility("default")));
++extern id_WineMetalSwapChain macdrv_create_offscreen_swapchain_with_device(void *hwnd, void *root, CGRect bounds, id_MTLDevice device);
++extern void macdrv_swapchain_set_bounds(id_WineMetalSwapChain swapchain, CGRect bounds);
+ extern void macdrv_window_create_ca_layer_host_view(WineWindow *window, unsigned int context_id);
+ extern void macdrv_window_release_ca_layer_host_view(WineWindow *window, unsigned int context_id);
+-extern void macdrv_create_remote_layer(void* hwnd, unsigned int context_id);
++extern bool macdrv_create_remote_layer(void *root, void *hwnd, unsigned int context_id);
++extern void macdrv_window_update_child_layer(WineWindow *window, unsigned int context_id, CGRect rect);
++extern void macdrv_swapchain_update_remote_layer(id_WineMetalSwapChain swapchain);
+ extern void macdrv_release_remote_layer(void* hwnd, unsigned int context_id);
+ extern bool macdrv_get_view_backing_size(WineContentView *view, int backing_size[2]);
+ extern void macdrv_set_view_backing_size(WineContentView *view, const int backing_size[2]);
+diff --git a/wine-11.18/dlls/winemac.drv/window.c b/wine-11.18/dlls/winemac.drv/window.c
+--- a/wine-11.18/dlls/winemac.drv/window.c
++++ b/wine-11.18/dlls/winemac.drv/window.c
+@@ -135,6 +135,7 @@
+     state->minimized = (style & WS_MINIMIZE) != 0;
+     state->minimized_valid = state->minimized != data->minimized;
+     state->maximized = (style & WS_MAXIMIZE) != 0;
++    state->can_relocate = !(style & WS_CHILD) && !(ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE));
+ }
+ 
+ 
+@@ -154,10 +155,10 @@
+ 
+     if (origin)
+     {
+-        if (origin->x < -16000) origin->x = -16000;
+-        if (origin->y < -16000) origin->y = -16000;
+-        if (origin->x > 16000) origin->x = 16000;
+-        if (origin->y > 16000) origin->y = 16000;
++        if (origin->x < -MACDRV_WINDOW_ORIGIN_LIMIT) origin->x = -MACDRV_WINDOW_ORIGIN_LIMIT;
++        if (origin->y < -MACDRV_WINDOW_ORIGIN_LIMIT) origin->y = -MACDRV_WINDOW_ORIGIN_LIMIT;
++        if (origin->x > MACDRV_WINDOW_ORIGIN_LIMIT) origin->x = MACDRV_WINDOW_ORIGIN_LIMIT;
++        if (origin->y > MACDRV_WINDOW_ORIGIN_LIMIT) origin->y = MACDRV_WINDOW_ORIGIN_LIMIT;
+     }
+     if (size)
+     {
+@@ -750,7 +751,8 @@
+  *
+  * Synchronize the Mac window position with the Windows one
+  */
+-static void sync_window_position(struct macdrv_win_data *data, UINT swp_flags, const struct window_rects *old_rects)
++static void sync_window_position(struct macdrv_win_data *data, UINT swp_flags,
++                                 const struct window_rects *old_rects, bool display_changed)
+ {
+     CGRect frame = cgrect_from_rect(data->rects.visible);
+ 
+@@ -762,7 +764,7 @@
+         if (frame.size.width < 1 || frame.size.height < 1)
+             frame.size.width = frame.size.height = 1;
+ 
+-        macdrv_set_cocoa_window_frame(data->cocoa_window, &frame);
++        macdrv_set_cocoa_window_frame(data->cocoa_window, &frame, display_changed);
+     }
+ 
+     if (old_rects &&
+@@ -1163,6 +1165,102 @@
+     return &surface->client;
+ }
+ 
++/* The rendering process owns this token and all objects behind it. The
++ * HWND owner receives only a CAContext ID through Wine's existing driver
++ * messages. Retaining this token never retains a foreign Cocoa NSWindow. */
++struct dxmt_remote_swapchain
++{
++    HWND hwnd, root;
++    RECT root_rect;
++    DWORD owner_pid;
++    UINT dpi;
++    bool retina;
++    id_WineMetalSwapChain swapchain;
++};
++
++static BOOL remote_layer_rect(HWND hwnd, HWND root, DWORD pid, RECT *rect, UINT *monitor_dpi)
++{
++    DWORD child_pid = 0, root_pid = 0;
++    UINT dpi;
++
++    if (!root || root == NtUserGetDesktopWindow() || hwnd == NtUserGetDesktopWindow() ||
++        !NtUserGetWindowThread(hwnd, &child_pid) || child_pid != pid ||
++        !NtUserGetWindowThread(root, &root_pid) || root_pid != pid ||
++        NtUserGetAncestor(hwnd, GA_ROOT) != root) return FALSE;
++
++    dpi = NtUserGetWinMonitorDpi(root, MDT_RAW_DPI);
++    if (!NtUserGetClientRect(hwnd, rect, dpi)) return FALSE;
++    if (hwnd != root) NtUserMapWindowPoints(hwnd, root, (POINT *)rect, 2, dpi);
++    if (monitor_dpi) *monitor_dpi = dpi;
++    return TRUE;
++}
++
++void *macdrv_dxmt_create_remote_swapchain(void *hwnd_ptr, id_MTLDevice device, CAMetalLayer **layer)
++{
++    struct dxmt_remote_swapchain *owner;
++    RECT rect;
++
++    if (!layer) return NULL;
++    *layer = NULL;
++    if (!hwnd_ptr || !device || !(owner = calloc(1, sizeof(*owner)))) return NULL;
++    owner->hwnd = (HWND)hwnd_ptr;
++    NtUserGetWindowThread(owner->hwnd, &owner->owner_pid);
++    owner->root = NtUserGetAncestor(owner->hwnd, GA_ROOT);
++    if (owner->owner_pid == GetCurrentProcessId() ||
++        !remote_layer_rect(owner->hwnd, owner->root, owner->owner_pid, &owner->root_rect, NULL)) goto failed;
++    rect = owner->root_rect;
++    OffsetRect(&rect, -rect.left, -rect.top);
++
++    owner->swapchain = macdrv_create_offscreen_swapchain_with_device(hwnd_ptr, owner->root, cgrect_from_rect(rect), device);
++    if (!owner->swapchain) goto failed;
++    /* Creation can pump driver events. Re-check the full HWND, process and
++     * root relationship before returning a borrowed layer to DXMT. */
++    if (!remote_layer_rect(owner->hwnd, owner->root, owner->owner_pid, &owner->root_rect, &owner->dpi)) goto failed;
++    owner->retina = retina_on;
++    rect = owner->root_rect;
++    OffsetRect(&rect, -rect.left, -rect.top);
++    *layer = macdrv_swapchain_get_layer(owner->swapchain);
++    if (!*layer) goto failed;
++    macdrv_swapchain_set_bounds(owner->swapchain, cgrect_from_rect(rect));
++    return owner;
++
++failed:
++    if (owner->swapchain) macdrv_destroy_swapchain(owner->swapchain);
++    free(owner);
++    return NULL;
++}
++
++int macdrv_dxmt_update_remote_swapchain(void *ptr)
++{
++    struct dxmt_remote_swapchain *owner = ptr;
++    bool retina = retina_on;
++    RECT rect;
++    UINT dpi;
++
++    /* A dead owner or a reparented child ends presentation without touching
++     * a borrowed NSWindow. The local layer stays alive until token release. */
++    if (!owner || !remote_layer_rect(owner->hwnd, owner->root, owner->owner_pid, &rect, &dpi)) return FALSE;
++    if (!EqualRect(&rect, &owner->root_rect) || dpi != owner->dpi || retina != owner->retina)
++    {
++        owner->root_rect = rect;
++        owner->dpi = dpi;
++        owner->retina = retina;
++        OffsetRect(&rect, -rect.left, -rect.top);
++        macdrv_swapchain_set_bounds(owner->swapchain, cgrect_from_rect(rect));
++        macdrv_swapchain_update_remote_layer(owner->swapchain);
++    }
++    return TRUE;
++}
++
++void macdrv_dxmt_release_remote_swapchain(void *ptr)
++{
++    struct dxmt_remote_swapchain *owner = ptr;
++
++    if (!owner) return;
++    macdrv_destroy_swapchain(owner->swapchain);
++    free(owner);
++}
++
+ BOOL macdrv_client_surface_acquire_metal_swapchain(struct macdrv_client_surface *surface)
+ {
+     HWND hwnd = surface->client.hwnd;
+@@ -1559,7 +1657,13 @@
+         if ((data = get_win_data(hwnd)))
+         {
+             TRACE("WM_MACDRV_CREATE_REMOTE_LAYER context_id %u\n", (unsigned int)lp);
+-            if (data->cocoa_window) macdrv_window_create_ca_layer_host_view(data->cocoa_window, (unsigned int)lp);
++            if (data->cocoa_window)
++            {
++                RECT rect;
++                if (!wp) macdrv_window_create_ca_layer_host_view(data->cocoa_window, (unsigned int)lp);
++                else if (remote_layer_rect((HWND)wp, hwnd, GetCurrentProcessId(), &rect, NULL))
++                    macdrv_window_update_child_layer(data->cocoa_window, (unsigned int)lp, cgrect_from_rect(rect));
++            }
+             release_win_data(data);
+         }
+         return 0;
+@@ -1578,9 +1682,9 @@
+ }
+ 
+ 
+-void macdrv_create_remote_layer(void* hwnd_ptr, unsigned int context_id)
+-{
+-    NtUserPostMessage((HWND)hwnd_ptr, WM_MACDRV_CREATE_REMOTE_LAYER, 0, context_id);
++bool macdrv_create_remote_layer(void *root, void *hwnd, unsigned int context_id)
++{
++    return NtUserPostMessage(root, WM_MACDRV_CREATE_REMOTE_LAYER, root == hwnd ? 0 : (WPARAM)hwnd, context_id);
+ }
+ 
+ 
+@@ -1669,7 +1773,7 @@
+         (thread_data->current_event->type != WINDOW_FRAME_CHANGED &&
+          thread_data->current_event->type != WINDOW_DID_UNMINIMIZE))
+     {
+-        sync_window_position(data, swp_flags, &old_rects);
++        sync_window_position(data, swp_flags, &old_rects, false);
+         if (data->cocoa_window)
+             set_cocoa_window_properties(data);
+     }
+@@ -2105,7 +2209,7 @@
+     if (data)
+     {
+         if (data->cocoa_window && data->on_screen)
+-            sync_window_position(data, SWP_NOZORDER | SWP_NOACTIVATE, NULL);
++            sync_window_position(data, SWP_NOZORDER | SWP_NOACTIVATE, NULL, true);
+         release_win_data(data);
+     }
+ }
+diff --git a/wine-11.18/dlls/winemac.drv/cocoa_window.m b/wine-11.18/dlls/winemac.drv/cocoa_window.m
+--- a/wine-11.18/dlls/winemac.drv/cocoa_window.m
++++ b/wine-11.18/dlls/winemac.drv/cocoa_window.m
+@@ -252,6 +252,7 @@
+ 
+     WineMetalView *_metalView;
+     NSMutableDictionary<NSNumber*, CALayerHost*>* _caLayerHosts;
++    NSMutableDictionary<NSNumber*, NSValue*>* _caChildLayerRects;
+ }
+ 
+ @property (readonly, nonatomic) BOOL everHadGLContext;
+@@ -266,6 +267,8 @@
+     - (WineMetalView*) newMetalViewWithDevice:(id<MTLDevice>)device;
+     - (void) addCALayerHostViewWithContextId:(CAContextID)contextId;
+     - (void) removeCALayerHostView:(CAContextID)contextId;
++    - (void) updateChildLayerWithContextId:(CAContextID)contextId rect:(CGRect)rect;
++    - (void) layoutCALayerHosts;
+ 
+ @end
+ 
+@@ -278,6 +281,7 @@
+ @property (readwrite, nonatomic) BOOL floating;
+ @property (readwrite, nonatomic) BOOL drawnSinceShown;
+ @property (readwrite, nonatomic) BOOL closing;
++@property (nonatomic) BOOL canRelocate;
+ @property (readwrite, getter=isFakingClose, nonatomic) BOOL fakingClose;
+ @property (retain, nonatomic) NSWindow* latentParentWindow;
+ 
+@@ -377,6 +381,7 @@
+         [glContexts release];
+         [pendingGlContexts release];
+         [_caLayerHosts release];
++        [_caChildLayerRects release];
+         CGImageRelease(colorImage);
+         CGImageRelease(shapeImage);
+         [super dealloc];
+@@ -580,24 +585,78 @@
+         return _metalView;
+     }
+ 
++    - (void) layoutCALayerHosts
++    {
++        if (![_caLayerHosts count]) return;
++
++        CGRect bounds = NSRectToCGRect(self.bounds);
++        CGFloat scale = self.window.backingScaleFactor;
++        if (!scale) scale = retina_on ? 2.0 : 1.0;
++        BOOL flipped = self.layer.geometryFlipped;
++
++        [CATransaction begin];
++        [CATransaction setDisableActions:YES];
++        for (NSNumber* key in _caLayerHosts)
++        {
++            CALayerHost* host = [_caLayerHosts objectForKey:key];
++            NSValue* childRect = [_caChildLayerRects objectForKey:key];
++            CGRect frame = bounds;
++            if (childRect)
++            {
++                /* Keep the raw top-left Win32 rect so Retina mode changes can
++                 * convert it again and parent resizing can flip against the new height. */
++                frame = cgrect_mac_from_win(NSRectToCGRect([childRect rectValue]));
++                if (!flipped) frame.origin.y = bounds.size.height - CGRectGetMaxY(frame);
++                frame.origin.x += bounds.origin.x;
++                frame.origin.y += bounds.origin.y;
++            }
++            host.frame = frame;
++            host.contentsScale = scale;
++        }
++        [CATransaction commit];
++    }
++
++    - (void) setFrame:(NSRect)frame
++    {
++        [super setFrame:frame];
++        [self layoutCALayerHosts];
++    }
++
++    - (void) setFrameSize:(NSSize)size
++    {
++        [super setFrameSize:size];
++        [self layoutCALayerHosts];
++    }
++
++    - (void) viewDidChangeBackingProperties
++    {
++        [super viewDidChangeBackingProperties];
++        [self layoutCALayerHosts];
++    }
++
+     - (void) addCALayerHostViewWithContextId:(CAContextID)contextId
+     {
+-        if (!_caLayerHosts)
+-            _caLayerHosts = [[NSMutableDictionary alloc] init];
+-
+-        [self removeCALayerHostView:contextId];
+-
+-        CALayerHost* host = [CALayerHost layer];
+-        [host setContextId:contextId];
+-        host.magnificationFilter = kCAFilterNearest;
+-        host.contentsScale = retina_on ? 2.0 : 1.0;
+-        host.frame = self.layer.bounds;
+-        host.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+-
+-        [self.layer addSublayer:host];
+-        [_caLayerHosts setObject:host forKey:@(contextId)];
+-
+-        [(WineWindow*)self.window windowDidDrawContent];
++        NSNumber* key = @(contextId);
++        BOOL added = ![_caLayerHosts objectForKey:key];
++        if (added)
++        {
++            if (!_caLayerHosts) _caLayerHosts = [[NSMutableDictionary alloc] init];
++
++            CALayerHost* host = [CALayerHost layer];
++            [host setContextId:contextId];
++            host.magnificationFilter = kCAFilterNearest;
++            [self.layer addSublayer:host];
++            [_caLayerHosts setObject:host forKey:key];
++        }
++        [self layoutCALayerHosts];
++        if (added) [(WineWindow*)self.window windowDidDrawContent];
++    }
++
++    - (void) updateChildLayerWithContextId:(CAContextID)contextId rect:(CGRect)rect
++    {
++        if (!_caChildLayerRects) _caChildLayerRects = [[NSMutableDictionary alloc] init];
++        [_caChildLayerRects setObject:[NSValue valueWithRect:NSRectFromCGRect(rect)] forKey:@(contextId)];
++        [self addCALayerHostViewWithContextId:contextId];
+     }
+ 
+     - (void) removeCALayerHostView:(CAContextID)contextId
+@@ -605,6 +664,7 @@
+         NSNumber* key = @(contextId);
+         [[_caLayerHosts objectForKey:key] removeFromSuperlayer];
+         [_caLayerHosts removeObjectForKey:key];
++        [_caChildLayerRects removeObjectForKey:key];
+     }
+ 
+     - (void) setLayerRetinaProperties:(BOOL)mode
+@@ -645,9 +705,6 @@
+ #pragma clang diagnostic pop
+         [self updateGLContexts];
+         [self setLayerRetinaProperties:mode];
+-
+-        for (CALayerHost* host in [_caLayerHosts allValues])
+-            host.contentsScale = mode ? 2.0 : 1.0;
+ 
+         [super setRetinaMode:mode];
+     }
+@@ -980,6 +1037,10 @@
+                selector:@selector(updateFullscreen)
+                    name:WineDisplayConfigurationChangedNotification
+                  object:NSApp];
++        [nc addObserver:window
++               selector:@selector(screenParametersDidChange:)
++                   name:NSApplicationDidChangeScreenParametersNotification
++                 object:NSApp];
+         [window updateFullscreen];
+ 
+         [nc addObserver:window
+@@ -1202,6 +1263,7 @@
+ 
+         self.disabled = state->disabled;
+         self.noForeground = state->no_foreground;
++        self.canRelocate = state->can_relocate;
+ 
+         if (self.floating != state->floating)
+         {
+@@ -1637,6 +1699,7 @@
+             BOOL wasVisible;
+             WineWindow* parent;
+             WineWindow* child;
++            NSRect initialContentRect = NSZeroRect;
+ 
+             [controller transformProcessToForeground:!self.preventsAppActivation];
+             if ([NSApp isHidden])
+@@ -1647,6 +1710,13 @@
+                 [controller tryToActivateIgnoringOtherApps:YES];
+ 
+             NSDisableScreenUpdates();
++
++            if (!wasVisible && self.canRelocate && !pendingMinimize &&
++                !frame_intersects_screens(self.wine_fractionalFrame, [NSScreen screens]))
++            {
++                initialContentRect = [self contentRectForFrameRect:self.wine_fractionalFrame];
++                [controller flipRect:&initialContentRect];
++            }
+ 
+             if ([self becameEligibleParentOrChild])
+                 needAdjustWindowLevels = TRUE;
+@@ -1715,6 +1785,9 @@
+                 needAdjustWindowLevels = TRUE;
+             }
+             pendingOrderOut = FALSE;
++
++            if (!NSIsEmptyRect(initialContentRect))
++                [self setFrameFromWine:initialContentRect displayChanged:FALSE];
+ 
+             if ([self becameEligibleParentOrChild])
+                 needAdjustWindowLevels = TRUE;
+@@ -1846,8 +1919,50 @@
+ #endif
+     }
+ 
+-    - (void) setFrameFromWine:(NSRect)contentRect
+-    {
++    - (NSRect) recoveredFrame:(NSRect)frame contentRect:(NSRect)contentRect
++                  win32Rect:(CGRect)win32Rect displayChanged:(BOOL)displayChanged
++    {
++        /* Win32 applications also use intentionally unreachable coordinates
++         * and tiny windows as helpers. Keep the driver's existing origin limits. */
++        if (!self.canRelocate || self.closing || maximized || enteringFullScreen || exitingFullScreen ||
++            ([self styleMask] & NSWindowStyleMaskFullScreen) ||
++            fabs(win32Rect.origin.x) >= MACDRV_WINDOW_ORIGIN_LIMIT ||
++            fabs(win32Rect.origin.y) >= MACDRV_WINDOW_ORIGIN_LIMIT ||
++            (win32Rect.size.width <= 2 && win32Rect.size.height <= 2))
++            return frame;
++
++        NSArray<NSScreen*>* screens = [NSScreen screens];
++        NSScreen* target = [screens firstObject];
++        CGFloat largestOverlap = 0;
++        for (NSScreen* screen in screens)
++        {
++            /* Keep a Win32 fullscreen window sized to its connected display. */
++            if (NSEqualRects(contentRect, screen.frame)) return frame;
++            NSRect overlap = NSIntersectionRect(frame, screen.frame);
++            CGFloat area = overlap.size.width * overlap.size.height;
++            if (area > largestOverlap)
++            {
++                largestOverlap = area;
++                target = screen;
++            }
++        }
++
++        NSRect visible = target.visibleFrame;
++        if (NSIsEmptyRect(visible)) return frame;
++        if (largestOverlap && (!displayChanged ||
++            (frame.size.width <= visible.size.width && frame.size.height <= visible.size.height)))
++            return frame;
++
++        frame.size.width = MIN(frame.size.width, visible.size.width);
++        frame.size.height = MIN(frame.size.height, visible.size.height);
++        frame.origin.x = MAX(NSMinX(visible), MIN(NSMinX(frame), NSMaxX(visible) - frame.size.width));
++        frame.origin.y = MAX(NSMinY(visible), MIN(NSMinY(frame), NSMaxY(visible) - frame.size.height));
++        return frame;
++    }
++
++    - (void) setFrameFromWine:(NSRect)contentRect displayChanged:(BOOL)displayChanged
++    {
++        CGRect win32Rect = cgrect_win_from_mac(NSRectToCGRect(contentRect));
+         /* Origin is (left, top) in a top-down space.  Need to convert it to
+            (left, bottom) in a bottom-up space. */
+         [[WineApplicationController sharedController] flipRect:&contentRect];
+@@ -1860,10 +1975,13 @@
+ 
+         if (!NSIsEmptyRect(contentRect))
+         {
+-            NSRect frame, oldFrame;
++            NSRect frame, oldFrame, requestedFrame;
+ 
+             oldFrame = self.wine_fractionalFrame;
+-            frame = [self frameRectForContentRect:contentRect];
++            requestedFrame = frame = [self frameRectForContentRect:contentRect];
++            if (![self isMiniaturized] && [self wouldBeVisible])
++                frame = [self recoveredFrame:frame contentRect:contentRect win32Rect:win32Rect
++                              displayChanged:displayChanged];
+             if (!NSEqualRects(frame, oldFrame))
+             {
+                 BOOL equalSizes = NSEqualSizes(frame.size, oldFrame.size);
+@@ -1899,8 +2017,9 @@
+                 [self setFrameAndWineFrame:frame];
+                 if ([self preventResizing])
+                 {
+-                    [self setContentMinSize:contentRect.size];
+-                    [self setContentMaxSize:contentRect.size];
++                    NSSize size = [self contentRectForFrameRect:frame].size;
++                    [self setContentMinSize:size];
++                    [self setContentMaxSize:size];
+                 }
+ 
+                 if (needEnableScreenUpdates)
+@@ -1911,13 +2030,12 @@
+                     nonFullscreenFrame = frame;
+ 
+                 [self updateFullscreen];
+-
+-                if ([self isOrderedIn])
+-                {
+-                    /* In case Cocoa adjusted the frame we tried to set, generate a frame-changed
+-                       event.  The back end will ignore it if nothing actually changed. */
+-                    [self windowDidResize:nil skipSizeMove:TRUE];
+-                }
++            }
++
++            if ([self isOrderedIn] && (!NSEqualRects(frame, oldFrame) || !NSEqualRects(frame, requestedFrame)))
++            {
++                /* Tell Win32 about a recovered frame even if Cocoa already moved the window there. */
++                [self windowDidResize:nil skipSizeMove:TRUE];
+             }
+         }
+     }
+@@ -2319,12 +2437,23 @@
+     // working.  The only real danger would be if Apple changed the return type
+     // to a struct or floating-point type, which would change the calling
+     // convention.
+-    - (id) _displayChanged
++    - (void) queuePositionReassertion
+     {
+         macdrv_event* event = macdrv_create_event(REASSERT_WINDOW_POSITION, self);
+         [queue postEvent:event];
+         macdrv_release_event(event);
+-
++    }
++
++    - (void) screenParametersDidChange:(NSNotification*)notification
++    {
++        /* Recheck against the final AppKit screen list after the private callback. */
++        if ([self wouldBeVisible] && ![self isMiniaturized])
++            [self queuePositionReassertion];
++    }
++
++    - (id) _displayChanged
++    {
++        [self queuePositionReassertion];
+         return [super _displayChanged];
+     }
+ 
+@@ -2548,6 +2677,7 @@
+         ignore_windowResize = TRUE;
+         [self setFrameAndWineFrame:frame];
+         ignore_windowResize = FALSE;
++        [(WineContentView*)self.contentView layoutCALayerHosts];
+     }
+ 
+     - (void) setMask:(CGRect)rect
+@@ -3269,10 +3399,11 @@
+  *
+  * Move a Cocoa window.
+  */
+-void macdrv_set_cocoa_window_frame(WineWindow *window, const CGRect* new_frame)
++void macdrv_set_cocoa_window_frame(WineWindow *window, const CGRect* new_frame, bool display_changed)
+ {
+     OnMainThread(^{
+-        [window setFrameFromWine:NSRectFromCGRect(cgrect_mac_from_win(*new_frame))];
++        [window setFrameFromWine:NSRectFromCGRect(cgrect_mac_from_win(*new_frame))
++                   displayChanged:display_changed];
+     });
+ }
+ 
+@@ -3743,21 +3874,25 @@
+     CAMetalLayer* offscreen_layer;
+     CAContext* remote_context;
+     CAContextID context_id;
+-}
+-
+-- (instancetype) initWithHwnd:(void*)hwnd bounds:(CGRect)bounds;
++    void *root;
++}
++
++- (instancetype) initWithHwnd:(void*)hwnd root:(void*)rootWindow bounds:(CGRect)bounds device:(id<MTLDevice>)requestedDevice;
++- (void) updateRemoteLayer;
+ 
+ @end
+ 
+ @implementation CAContextSwapChain
+ 
+-- (instancetype) initWithHwnd:(void*)newHwnd bounds:(CGRect)bounds
++- (instancetype) initWithHwnd:(void*)newHwnd root:(void*)rootWindow bounds:(CGRect)bounds device:(id<MTLDevice>)requestedDevice
+ {
+     self = [super init];
+     if (!self) return nil;
+ 
+     hwnd = newHwnd;
+-    if (!(device = macdrv_create_metal_device()))
++    root = rootWindow;
++    device = requestedDevice ? [requestedDevice retain] : macdrv_create_metal_device();
++    if (!device)
+     {
+         [self release];
+         return nil;
+@@ -3795,7 +3930,13 @@
+         return nil;
+     }
+ 
+-    macdrv_create_remote_layer(hwnd, context_id);
++    /* Successful enqueueing is required. The owner handles attachment
++     * asynchronously; this is not an acknowledgement of displayed pixels. */
++    if (!root || !macdrv_create_remote_layer(root, hwnd, context_id))
++    {
++        [self release];
++        return nil;
++    }
+     return self;
+ }
+ 
+@@ -3804,9 +3945,14 @@
+     return offscreen_layer;
+ }
+ 
++- (void) updateRemoteLayer
++{
++    macdrv_create_remote_layer(root, hwnd, context_id);
++}
++
+ - (void) dealloc
+ {
+-    if (context_id) macdrv_release_remote_layer(hwnd, context_id);
++    if (context_id && root) macdrv_release_remote_layer(root, context_id);
+     CAContext *context = remote_context;
+     CAMetalLayer *layer = offscreen_layer;
+     id<MTLDevice> dev = device;
+@@ -3830,7 +3976,24 @@
+ 
+ id<WineMetalSwapChain> macdrv_create_offscreen_swapchain(void* hwnd, CGRect bounds)
+ {
+-    return [[CAContextSwapChain alloc] initWithHwnd:hwnd bounds:bounds];
++    return [[CAContextSwapChain alloc] initWithHwnd:hwnd root:hwnd bounds:bounds device:nil];
++}
++
++id<WineMetalSwapChain> macdrv_create_offscreen_swapchain_with_device(void *hwnd, void *root, CGRect bounds, id<MTLDevice> device)
++{
++    return [[CAContextSwapChain alloc] initWithHwnd:hwnd root:root bounds:bounds device:device];
++}
++
++void macdrv_swapchain_set_bounds(id<WineMetalSwapChain> swapchain, CGRect bounds)
++{
++    OnMainThread(^{
++        CAMetalLayer* layer = [swapchain layer];
++        [CATransaction begin];
++        [CATransaction setDisableActions:YES];
++        layer.bounds = cgrect_mac_from_win(bounds);
++        layer.contentsScale = retina_on ? 2.0 : 1.0;
++        [CATransaction commit];
++    });
+ }
+ 
+ CAMetalLayer *macdrv_swapchain_get_layer(id<WineMetalSwapChain> swapchain)
+@@ -3841,6 +4004,20 @@
+ void macdrv_destroy_swapchain(id<WineMetalSwapChain> swapchain)
+ {
+     [swapchain release];
++}
++
++void macdrv_swapchain_update_remote_layer(id<WineMetalSwapChain> swapchain)
++{
++    [(CAContextSwapChain *)swapchain updateRemoteLayer];
++}
++
++void macdrv_window_update_child_layer(WineWindow *window, unsigned int context_id, CGRect rect)
++{
++    OnMainThread(^{
++        WineContentView *view = (WineContentView *)[window contentView];
++        if ([view isKindOfClass:[WineContentView class]])
++            [view updateChildLayerWithContextId:context_id rect:rect];
++    });
+ }
+ 
+ void macdrv_window_create_ca_layer_host_view(WineWindow *window, unsigned int context_id)
+diff --git a/dxmt/src/winemetal/winemetal.h b/dxmt/src/winemetal/winemetal.h
+--- a/dxmt/src/winemetal/winemetal.h
++++ b/dxmt/src/winemetal/winemetal.h
+@@ -1655,6 +1655,13 @@
+ 
+ WINEMETAL_API void MetalLayer_getProps(obj_handle_t layer, struct WMTLayerProps *props);
+ 
++/* This opaque owner is a native C allocation, not an NSObject. Use only
++ * UpdateRemoteMetalSwapChain / ReleaseRemoteMetalSwapChain with the returned
++ * handle. The layer is borrowed from that owner in the rendering process. */
++WINEMETAL_API obj_handle_t CreateRemoteMetalSwapChainFromHWND(intptr_t hwnd, obj_handle_t device, obj_handle_t *layer);
++WINEMETAL_API bool UpdateRemoteMetalSwapChain(obj_handle_t owner);
++WINEMETAL_API void ReleaseRemoteMetalSwapChain(obj_handle_t owner);
++
+ WINEMETAL_API obj_handle_t CreateMetalViewFromHWND(intptr_t hwnd, obj_handle_t device, obj_handle_t *layer);
+ 
+ WINEMETAL_API void ReleaseMetalView(obj_handle_t view);
+diff --git a/dxmt/src/winemetal/winemetal_thunks.c b/dxmt/src/winemetal/winemetal_thunks.c
+--- a/dxmt/src/winemetal/winemetal_thunks.c
++++ b/dxmt/src/winemetal/winemetal_thunks.c
+@@ -712,6 +712,33 @@
+ }
+ 
+ WINEMETAL_API obj_handle_t
++CreateRemoteMetalSwapChainFromHWND(intptr_t hwnd, obj_handle_t device, obj_handle_t *layer) {
++  /* The existing 8-byte-packed record has four uint64 fields on every PE
++   * architecture. ret_view carries the opaque owner for this separate call. */
++  struct unixcall_create_metal_view_from_hwnd params = {0};
++  params.hwnd = (uint64_t)(uintptr_t)hwnd;
++  params.device = device;
++  UNIX_CALL(132, &params);
++  *layer = params.ret_layer;
++  return params.ret_view;
++}
++
++WINEMETAL_API bool
++UpdateRemoteMetalSwapChain(obj_handle_t owner) {
++  struct unixcall_generic_obj_uint64_ret params = {0};
++  params.handle = owner;
++  UNIX_CALL(133, &params);
++  return params.ret != 0;
++}
++
++WINEMETAL_API void
++ReleaseRemoteMetalSwapChain(obj_handle_t owner) {
++  struct unixcall_generic_obj_noret params;
++  params.handle = owner;
++  UNIX_CALL(134, &params);
++}
++
++WINEMETAL_API obj_handle_t
+ CreateMetalViewFromHWND(intptr_t hwnd, obj_handle_t device, obj_handle_t *layer) {
+   struct unixcall_create_metal_view_from_hwnd params;
+   params.hwnd = (uint64_t)(uintptr_t)hwnd;
+diff --git a/dxmt/src/winemetal/unix/winemetal_unix.c b/dxmt/src/winemetal/unix/winemetal_unix.c
+--- a/dxmt/src/winemetal/unix/winemetal_unix.c
++++ b/dxmt/src/winemetal/unix/winemetal_unix.c
+@@ -1,5 +1,6 @@
+ #include <stdatomic.h>
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <dlfcn.h>
+ #import <Cocoa/Cocoa.h>
+ #import <ColorSync/ColorSync.h>
+@@ -1556,7 +1557,7 @@
+ static NTSTATUS
+ metal_view_failure(const char *stage) {
+   fprintf(stderr, "GameBridge DXMT: Metal view creation failed at %s\n", stage);
+-  return STATUS_UNSUCCESSFUL;
++  return STATUS_SUCCESS; /* zero output handles report an expected creation failure */
+ }
+ 
+ static NTSTATUS
+@@ -1617,6 +1618,61 @@
+   if (!release_view || [NSThread isMainThread])
+     return STATUS_UNSUCCESSFUL;
+   release_view((macdrv_metal_view)params->handle);
++  return STATUS_SUCCESS;
++}
++
++/* Keep the exact release callback alongside its owner. Destruction does
++ * not repeat dlsym and never treats this native C allocation as an NSObject. */
++struct remote_metal_swapchain_owner {
++  void *wine_owner;
++  int (*update)(void *);
++  void (*release)(void *);
++};
++
++static NTSTATUS
++_CreateRemoteMetalSwapChainFromHWND(void *obj) {
++  struct unixcall_create_metal_view_from_hwnd *params = obj;
++  params->ret_view = 0;
++  params->ret_layer = 0;
++  void *(*create)(void *, id<MTLDevice>, CAMetalLayer **) =
++      dlsym(RTLD_DEFAULT, "macdrv_dxmt_create_remote_swapchain");
++  int (*update)(void *) = dlsym(RTLD_DEFAULT, "macdrv_dxmt_update_remote_swapchain");
++  void (*release)(void *) = dlsym(RTLD_DEFAULT, "macdrv_dxmt_release_remote_swapchain");
++  if (!create || !update || !release || !params->hwnd || !params->device || [NSThread isMainThread])
++    return STATUS_SUCCESS; /* creation failure is the zero owner, never a debug assertion */
++
++  struct remote_metal_swapchain_owner *owner = calloc(1, sizeof(*owner));
++  if (!owner) return STATUS_SUCCESS;
++  CAMetalLayer *layer = nil;
++  owner->wine_owner = create((void *)(uintptr_t)params->hwnd, (id<MTLDevice>)params->device, &layer);
++  if (!owner->wine_owner || !layer) {
++    if (owner->wine_owner) release(owner->wine_owner);
++    free(owner);
++    return STATUS_SUCCESS;
++  }
++  owner->update = update;
++  owner->release = release;
++  params->ret_view = (obj_handle_t)(uintptr_t)owner;
++  params->ret_layer = (obj_handle_t)layer;
++  return STATUS_SUCCESS;
++}
++
++static NTSTATUS
++_UpdateRemoteMetalSwapChain(void *obj) {
++  struct unixcall_generic_obj_uint64_ret *params = obj;
++  struct remote_metal_swapchain_owner *owner = (void *)(uintptr_t)params->handle;
++  params->ret = owner && ![NSThread isMainThread] && owner->update(owner->wine_owner);
++  return STATUS_SUCCESS;
++}
++
++static NTSTATUS
++_ReleaseRemoteMetalSwapChain(void *obj) {
++  struct unixcall_generic_obj_noret *params = obj;
++  struct remote_metal_swapchain_owner *owner = (void *)(uintptr_t)params->handle;
++  if (owner) {
++    owner->release(owner->wine_owner);
++    free(owner);
++  }
+   return STATUS_SUCCESS;
+ }
+ 
+@@ -2951,6 +3007,9 @@
+     &_MTLCommandBuffer_blitCommandEncoderWithSampleBuffers,
+     &_MTLCommandBuffer_property,
+     &_MTLDevice_newTileRenderPipelineState,
++    &_CreateRemoteMetalSwapChainFromHWND,
++    &_UpdateRemoteMetalSwapChain,
++    &_ReleaseRemoteMetalSwapChain,
+ };
+ 
+ #ifndef DXMT_NATIVE
+@@ -3087,5 +3146,8 @@
+     &_MTLCommandBuffer_blitCommandEncoderWithSampleBuffers,
+     &_MTLCommandBuffer_property,
+     &_MTLDevice_newTileRenderPipelineState,
++    &_CreateRemoteMetalSwapChainFromHWND,
++    &_UpdateRemoteMetalSwapChain,
++    &_ReleaseRemoteMetalSwapChain,
+ };
+ #endif
+diff --git a/dxmt/src/d3d11/d3d11_swapchain.cpp b/dxmt/src/d3d11/d3d11_swapchain.cpp
+--- a/dxmt/src/d3d11/d3d11_swapchain.cpp
++++ b/dxmt/src/d3d11/d3d11_swapchain.cpp
+@@ -15,6 +15,7 @@
+ #include "d3d11_device.hpp"
+ #include "util_cpu_fence.hpp"
+ #include "util_env.hpp"
++#include "util_error.hpp"
+ #include "util_string.hpp"
+ #include "util_win32_compat.h"
+ #include "wsi_monitor.hpp"
+@@ -25,6 +26,8 @@
+ #include <atomic>
+ #include <cfloat>
+ #include <format>
++#include <new>
++#include <utility>
+ 
+ /**
+ Ref: https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_3/nf-dxgi1_3-idxgiswapchain2-setmaximumframelatency
+@@ -113,17 +116,66 @@
+   };
+ };
+ 
++/* Own the native token before constructing the COM swapchain. Constructor
++ * failure unwinds this member, and normal destruction waits for GPU idle
++ * before release. The returned Metal layer is always borrowed from it. */
++class NativeMetalSurface {
++  obj_handle_t owner_ = 0;
++  WMT::MetalLayer layer_;
++  bool remote_ = false;
++
++public:
++  NativeMetalSurface(HWND hwnd, WMT::Device device, bool remote) : remote_(remote) {
++    /* A renderer may own no local HWND. Initialize Wine's lazy user driver
++     * through its normal PE API before looking up the native bridge exports. */
++#ifdef _WIN32
++    if (remote_) {
++      HDC dc = ::GetDC(nullptr);
++      if (!dc) return;
++      ::ReleaseDC(nullptr, dc);
++    }
++#endif
++    owner_ = remote ? ::CreateRemoteMetalSwapChainFromHWND((intptr_t)hwnd, device.handle, &layer_.handle)
++                    : ::CreateMetalViewFromHWND((intptr_t)hwnd, device.handle, &layer_.handle);
++  }
++  NativeMetalSurface(const NativeMetalSurface &) = delete;
++  NativeMetalSurface &operator=(const NativeMetalSurface &) = delete;
++  NativeMetalSurface(NativeMetalSurface &&other) noexcept
++      : owner_(other.owner_), layer_(other.layer_), remote_(other.remote_) {
++    other.owner_ = 0;
++    other.layer_ = {};
++  }
++  ~NativeMetalSurface() { reset(); }
++  void reset() {
++    if (owner_) {
++      if (remote_) ::ReleaseRemoteMetalSwapChain(owner_);
++      else ::ReleaseMetalView(owner_);
++      owner_ = 0;
++      layer_ = {};
++    }
++  }
++  explicit operator bool() const { return owner_ && layer_.handle; }
++  WMT::MetalLayer layer() const { return layer_; }
++  bool remote() const { return remote_; }
++  bool update() const { return !remote_ || ::UpdateRemoteMetalSwapChain(owner_); }
++};
++
++struct Win32HandleCloser {
++  void operator()(void *handle) const { if (handle) CloseHandle(handle); }
++};
++
+ template <bool EnableMetalFX>
+ class MTLD3D11SwapChain final : public MTLDXGISubObject<IDXGISwapChain4, MTLD3D11Device> {
+ public:
+   MTLD3D11SwapChain(
+       IDXGIFactory1 *pFactory, MTLD3D11Device *pDevice, IMTLDXGIDevice *pDXGIDevice,
+        HWND hWnd, const DXGI_SWAP_CHAIN_DESC1 *pDesc,
+-      const DXGI_SWAP_CHAIN_FULLSCREEN_DESC *pFullscreenDesc
++      const DXGI_SWAP_CHAIN_FULLSCREEN_DESC *pFullscreenDesc, NativeMetalSurface surface
+   ) :
+       MTLDXGISubObject(pDevice),
+       factory_(pFactory),
+       dxgi_device_(pDXGIDevice),
++      native_surface_(std::move(surface)),
+       presentation_count_(0),
+       desc_(*pDesc),
+       device_context_(pDevice->GetImmediateContextPrivate()),
+@@ -131,12 +183,7 @@
+       monitor_(wsi::getWindowMonitor(hWnd)),
+       hud(WMT::DeveloperHUDProperties::instance()) {
+ 
+-    native_view_ = WMT::CreateMetalViewFromHWND((intptr_t)hWnd, pDevice->GetMTLDevice(), layer_weak_);
+-
+-    if (!native_view_) {
+-      ERR("Failed to create metal view, it seems like your Wine has no exported symbols needed by DXMT.");
+-      abort();
+-    }
++    layer_weak_ = native_surface_.layer();
+ 
+     if constexpr (EnableMetalFX) {
+       scale_factor = std::max(Config::getInstance().getOption<float>("d3d11.metalSpatialUpscaleFactor", 2), 1.0f);
+@@ -147,8 +194,14 @@
+                                  scale_factor, desc_.SampleDesc.Count));
+ 
+     frame_latency = kSwapchainLatency;
+-    present_semaphore_ = CreateSemaphore(nullptr, frame_latency,
+-                                         DXGI_MAX_SWAP_CHAIN_BUFFERS, nullptr);
++    present_semaphore_.reset(CreateSemaphore(nullptr, frame_latency,
++                                             DXGI_MAX_SWAP_CHAIN_BUFFERS, nullptr));
++#ifdef _WIN32
++    if (!present_semaphore_) {
++      initialization_status_ = HRESULT_FROM_WIN32(GetLastError());
++      return;
++    }
++#endif
+ 
+     // without this flag, there is still a DXGIDevice level of frame latency control
+     if (desc_.Flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) {
+@@ -198,17 +251,17 @@
+     if (desc_.BufferUsage & DXGI_USAGE_UNORDERED_ACCESS)
+       backbuffer_desc_.BindFlags |= D3D11_BIND_UNORDERED_ACCESS;
+ 
+-    // FIXME: check HRESULT!
+-    ResizeBuffers(0, desc_.Width, desc_.Height, DXGI_FORMAT_UNKNOWN, desc_.Flags);
++    initialization_status_ = ResizeBuffers(0, desc_.Width, desc_.Height, DXGI_FORMAT_UNKNOWN, desc_.Flags);
++    if (FAILED(initialization_status_)) return;
+     if (!fullscreen_desc_.Windowed)
+       EnterFullscreenMode(nullptr);
+   };
+ 
++  HRESULT initializationStatus() const { return initialization_status_; }
++
+   ~MTLD3D11SwapChain() {
+     device_context_->WaitUntilGPUIdle();
+-    WMT::ReleaseMetalView(native_view_);
+-    native_view_ = {};
+-    CloseHandle(present_semaphore_);
++    native_surface_.reset();
+   };
+ 
+   HRESULT
+@@ -262,6 +315,7 @@
+   HRESULT
+   STDMETHODCALLTYPE
+   SetFullscreenState(BOOL Fullscreen, IDXGIOutput *pTarget) final {
++    if (Fullscreen && native_surface_.remote()) return DXGI_ERROR_UNSUPPORTED;
+     Com<IDXGIOutput1> target;
+ 
+     if (pTarget) {
+@@ -476,6 +530,7 @@
+   STDMETHODCALLTYPE
+   ResizeBuffers(UINT BufferCount, UINT Width, UINT Height, DXGI_FORMAT Format,
+                 UINT flags) final {
++    if (!native_surface_.update()) return DXGI_ERROR_INVALID_CALL;
+     /* BufferCount ignored */
+     if (Width == 0 || Height == 0) {
+       wsi::getWindowSize(hWnd, &desc_.Width, &desc_.Height);
+@@ -735,12 +790,13 @@
+       return DXGI_ERROR_INVALID_CALL;
+ 
+     HRESULT hr = S_OK;
+-    bool window_minimized = wsi::isMinimized(hWnd);
++    bool surface_valid = native_surface_.update();
++    bool window_minimized = !surface_valid || wsi::isMinimized(hWnd);
+     if ((window_minimized || desc_.Width == 0 || desc_.Height == 0)
+         // MSDN: You will not receive DXGI_STATUS_OCCLUDED if you're using a flip model swap chain.
+         && desc_.SwapEffect <= DXGI_SWAP_EFFECT_SEQUENTIAL)
+       hr = DXGI_STATUS_OCCLUDED;
+-    bool should_exit_fs = handle_alt_tab_ // At the moment this is still broken for certain games
++    bool should_exit_fs = surface_valid && handle_alt_tab_ // At the moment this is still broken for certain games
+                           && !fullscreen_desc_.Windowed && !window_minimized && !wsi::isForeground(hWnd);
+     if (hr == S_OK && should_exit_fs)
+       hr = DXGI_STATUS_OCCLUDED;
+@@ -753,7 +809,7 @@
+     std::unique_lock<d3d11_device_mutex> lock(device_->mutex);
+ 
+     device_context_->PrepareFlush();
+-    if (hr == DXGI_STATUS_OCCLUDED) {
++    if (hr == DXGI_STATUS_OCCLUDED || !surface_valid) {
+       // flush commands without presenting
+       device_context_->Commit();
+       return hr;
+@@ -787,7 +843,7 @@
+         scaler_info.output_height = upscaled->height();
+         ctx.upscale(backbuffer, upscaled, scaler);
+         ctx.present(upscaled, presenter, vsync_duration, state.metadata);
+-        ReleaseSemaphore(present_semaphore_, 1, nullptr);
++        ReleaseSemaphore(present_semaphore_.get(), 1, nullptr);
+         this->UpdateStatistics(ctx.queue().statistics, ctx.currentFrameId());
+       });
+     } else {
+@@ -797,7 +853,7 @@
+         backbuffer = backbuffer_->texture()
+       ](ArgumentEncodingContext &ctx) mutable {
+         ctx.present(backbuffer, presenter, vsync_duration, state.metadata);
+-        ReleaseSemaphore(present_semaphore_, 1, nullptr);
++        ReleaseSemaphore(present_semaphore_.get(), 1, nullptr);
+         this->UpdateStatistics(ctx.queue().statistics, ctx.currentFrameId());
+       });
+     }
+@@ -954,7 +1010,7 @@
+       return E_INVALIDARG;
+     }
+     if (max_latency > frame_latency) {
+-      ReleaseSemaphore(present_semaphore_, max_latency - frame_latency,
++      ReleaseSemaphore(present_semaphore_.get(), max_latency - frame_latency,
+                        nullptr);
+     }
+     frame_latency = max_latency;
+@@ -977,7 +1033,7 @@
+     HANDLE result = nullptr;
+     HANDLE processHandle = GetCurrentProcess();
+ 
+-    if (!DuplicateHandle(processHandle, present_semaphore_, processHandle,
++    if (!DuplicateHandle(processHandle, present_semaphore_.get(), processHandle,
+                          &result, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+       return nullptr;
+     }
+@@ -1055,7 +1111,7 @@
+ 
+   Com<IDXGIFactory1> factory_;
+   Com<IMTLDXGIDevice> dxgi_device_;
+-  WMT::Object native_view_;
++  NativeMetalSurface native_surface_;
+   WMT::MetalLayer layer_weak_;
+   ULONG presentation_count_;
+   DXGI_SWAP_CHAIN_DESC1 desc_;
+@@ -1063,7 +1119,8 @@
+   D3D11_TEXTURE2D_DESC1 backbuffer_desc_;
+   IMTLD3D11DeviceContext* device_context_;
+   Com<D3D11ResourceCommon, false> backbuffer_;
+-  HANDLE present_semaphore_;
++  std::unique_ptr<void, Win32HandleCloser> present_semaphore_;
++  HRESULT initialization_status_ = S_OK;
+   std::unique_ptr<CpuFence> frame_latency_fence_;
+   HWND hWnd;
+   HMONITOR monitor_;
+@@ -1096,12 +1153,20 @@
+     return DXGI_ERROR_INVALID_CALL;
+   InitReturnPtr(ppSwapChain);
+ 
+-  DWORD window_process_id;
+-  GetWindowThreadProcessId(hWnd, &window_process_id);
+-  if (GetProcessId(GetCurrentProcess()) != window_process_id) {
+-    ERR("CreateSwapChain: cross-process swapchain not supported yet");
+-    return E_FAIL;
+-  }
++  bool remote = false;
++#ifdef _WIN32
++  DWORD window_process_id = 0;
++  if (!GetWindowThreadProcessId(hWnd, &window_process_id)) return DXGI_ERROR_INVALID_CALL;
++  remote = GetCurrentProcessId() != window_process_id;
++  if (remote) {
++    /* Foreign presentation requires the native window bridge. */
++    if (env::getEnvVar("DXMT_GAMEBRIDGE_CROSS_PROCESS_TOPLEVEL") != "1" ||
++        (pFullscreenDesc && !pFullscreenDesc->Windowed)) {
++      ERR("CreateSwapChain: foreign HWND needs the experimental windowed bridge");
++      return DXGI_ERROR_UNSUPPORTED;
++    }
++  }
++#endif
+ 
+   Com<IMTLDXGIDevice> layer_factory;
+   if (FAILED(pDevice->QueryInterface(IID_PPV_ARGS(&layer_factory)))) {
+@@ -1113,20 +1178,37 @@
+       pDesc->BufferCount != 1) {
+     WARN("CreateSwapChain: unsupported swap effect ", pDesc->SwapEffect, " with backbuffer size ", pDesc->BufferCount);
+   }
+-  if (env::getEnvVar("DXMT_METALFX_SPATIAL_SWAPCHAIN") == "1") {
+-    if (pDevice->GetMTLDevice().supportsFXSpatialScaler()) {
+-      *ppSwapChain = new MTLD3D11SwapChain<true>(
+-          pFactory, pDevice, layer_factory.ptr(), hWnd, pDesc, pFullscreenDesc
+-      );
+-      return S_OK;
+-    } else {
++  try {
++    NativeMetalSurface surface(hWnd, pDevice->GetMTLDevice(), remote);
++    if (!surface) {
++      ERR("CreateSwapChain: native surface creation failed");
++      return E_FAIL;
++    }
++    if (env::getEnvVar("DXMT_METALFX_SPATIAL_SWAPCHAIN") == "1") {
++      if (pDevice->GetMTLDevice().supportsFXSpatialScaler()) {
++        auto *swapchain = new MTLD3D11SwapChain<true>(
++            pFactory, pDevice, layer_factory.ptr(), hWnd, pDesc, pFullscreenDesc, std::move(surface)
++        );
++        HRESULT hr = swapchain->initializationStatus();
++        if (FAILED(hr)) { swapchain->Release(); return hr; }
++        *ppSwapChain = swapchain;
++        return S_OK;
++      }
+       WARN("MetalFX spatial scaler is not supported on this device");
+     }
+-  }
+-  *ppSwapChain = new MTLD3D11SwapChain<false>(
+-      pFactory, pDevice, layer_factory.ptr(), hWnd, pDesc, pFullscreenDesc
+-  );
+-  return S_OK;
++    auto *swapchain = new MTLD3D11SwapChain<false>(
++        pFactory, pDevice, layer_factory.ptr(), hWnd, pDesc, pFullscreenDesc, std::move(surface)
++    );
++    HRESULT hr = swapchain->initializationStatus();
++    if (FAILED(hr)) { swapchain->Release(); return hr; }
++    *ppSwapChain = swapchain;
++    return S_OK;
++  } catch (const std::bad_alloc &) {
++    return E_OUTOFMEMORY;
++  } catch (const MTLD3DError &error) {
++    ERR("CreateSwapChain: ", error.what());
++    return E_FAIL;
++  }
+ };
+ 
+ } // namespace dxmt

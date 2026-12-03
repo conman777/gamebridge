@@ -1,0 +1,1280 @@
+--- a/dlls/win32u/vulkan.c
++++ b/dlls/win32u/vulkan.c
+@@ -59,6 +59,13 @@
+                                               VK_EXTERNAL_FENCE_HANDLE_TYPE_OPAQUE_WIN32_KMT_BIT;
+ 
+ #define ROUND_SIZE(size, mask) ((((SIZE_T)(size) + (mask)) & ~(SIZE_T)(mask)))
++
++static BOOL mask_unsupported_geometry_shader(void)
++{
++    const char *mask = getenv("WINE_VULKAN_MASK_UNSUPPORTED_GEOMETRY_SHADER");
++
++    return mask ? !strcmp(mask, "1") : vulkan_is_path_of_exile();
++}
+ 
+ static BOOL use_external_memory(void)
+ {
+@@ -455,11 +462,20 @@
+      * external semaphore fds to implement it, so we enable the instance extensions too */
+     instance->obj.extensions.has_VK_KHR_external_semaphore_capabilities = 1;
+ 
+-    if (!(extensions = mem_alloc( pool, sizeof(instance->obj.extensions) * 8 * sizeof(*extensions) ))) return VK_ERROR_OUT_OF_HOST_MEMORY;
++    if (!(extensions = mem_alloc( pool, (sizeof(instance->obj.extensions) * 8 + 2) * sizeof(*extensions) ))) return VK_ERROR_OUT_OF_HOST_MEMORY;
+ #define USE_VK_EXT(x) if (instance->obj.extensions.has_ ## x) extensions[count++] = #x;
+     ALL_VK_INSTANCE_EXTS
+ #undef USE_VK_EXT
+ 
++    {
++        const char *en_port = getenv( "WINE_VULKAN_ENABLE_PORTABILITY" );
++        if (en_port && en_port[0] == '1')
++        {
++            extensions[count++] = "VK_KHR_portability_enumeration";
++            info->flags |= 0x00000001; /* VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR */
++        }
++    }
++
+     TRACE( "Enabling %u host instance extensions\n", count );
+     for (const char **extension = extensions, **end = extension + count; extension < end; extension++)
+         TRACE( "  - %s\n", debugstr_a(*extension) );
+@@ -721,10 +737,16 @@
+         physical_device->extensions.has_VK_EXT_swapchain_maintenance1)
+         device->extensions.has_VK_EXT_swapchain_maintenance1 = 1;
+ 
+-    if (!(extensions = mem_alloc( pool, sizeof(device->extensions) * 8 * sizeof(*extensions) ))) return VK_ERROR_OUT_OF_HOST_MEMORY;
++    if (!(extensions = mem_alloc( pool, (sizeof(device->extensions) * 8 + 2) * sizeof(*extensions) ))) return VK_ERROR_OUT_OF_HOST_MEMORY;
+ #define USE_VK_EXT(x) if (device->extensions.has_ ## x) extensions[count++] = #x;
+     ALL_VK_DEVICE_EXTS
+ #undef USE_VK_EXT
++
++    {
++        const char *en_port = getenv( "WINE_VULKAN_ENABLE_PORTABILITY" );
++        if (en_port && en_port[0] == '1')
++            extensions[count++] = "VK_KHR_portability_subset";
++    }
+ 
+     TRACE( "Enabling %u host device extensions\n", count );
+     for (const char **extension = extensions, **end = extension + count; extension < end; extension++)
+@@ -732,6 +754,39 @@
+ 
+     info->ppEnabledExtensionNames = extensions;
+     info->enabledExtensionCount = count;
++
++    {
++        if (mask_unsupported_geometry_shader())
++        {
++            VkPhysicalDeviceFeatures host_features;
++            instance->p_vkGetPhysicalDeviceFeatures( physical_device->host.physical_device, &host_features );
++            if (!host_features.geometryShader)
++            {
++                if (info->pEnabledFeatures && info->pEnabledFeatures->geometryShader)
++                {
++                    VkPhysicalDeviceFeatures *copy;
++                    if (!(copy = mem_alloc( pool, sizeof(*copy) ))) return VK_ERROR_OUT_OF_HOST_MEMORY;
++                    *copy = *info->pEnabledFeatures;
++                    copy->geometryShader = VK_FALSE;
++                    info->pEnabledFeatures = copy;
++                    WARN( "Masking unsupported geometryShader in VkDeviceCreateInfo.pEnabledFeatures\n" );
++                }
++                for (VkBaseOutStructure *next = (VkBaseOutStructure *)info->pNext; next; next = next->pNext)
++                {
++                    if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2)
++                    {
++                        VkPhysicalDeviceFeatures2 *f2 = (VkPhysicalDeviceFeatures2 *)next;
++                        if (f2->features.geometryShader)
++                        {
++                            f2->features.geometryShader = VK_FALSE;
++                            WARN( "Masking unsupported geometryShader in VkPhysicalDeviceFeatures2\n" );
++                        }
++                    }
++                }
++            }
++        }
++    }
++
+     return VK_SUCCESS;
+ }
+ 
+--- a/dlls/winevulkan/vulkan.c
++++ b/dlls/winevulkan/vulkan.c
+@@ -37,6 +37,265 @@
+ 
+ const struct vulkan_funcs *vk_funcs;
+ 
++#define TIMESTAMP_POOL_CAPACITY 4096
++#define TIMESTAMP_POOL_COUNT 8
++
++struct timestamp_pool
++{
++    VkQueryPool host;
++    uint64_t occupied[TIMESTAMP_POOL_CAPACITY / 64];
++};
++
++struct timestamp_arena
++{
++    struct list entry;
++    struct vulkan_device *device;
++    struct timestamp_pool pools[TIMESTAMP_POOL_COUNT];
++};
++
++struct query_pool
++{
++    VkQueryPool host;
++    struct timestamp_pool *backing;
++    uint32_t first, count;
++};
++
++static struct list timestamp_arenas = LIST_INIT(timestamp_arenas);
++static pthread_mutex_t timestamp_mutex = PTHREAD_MUTEX_INITIALIZER;
++static pthread_once_t timestamp_config_once = PTHREAD_ONCE_INIT;
++static uint32_t timestamp_capacity;
++
++static void read_timestamp_config(void)
++{
++    const char *value = getenv("WINE_VULKAN_MAX_TIMESTAMP_QUERIES");
++    unsigned long capacity;
++    char *end;
++
++    if (!value || *value < '0' || *value > '9') return;
++    capacity = strtoul(value, &end, 10);
++    if (!*end && capacity <= TIMESTAMP_POOL_CAPACITY) timestamp_capacity = capacity;
++}
++
++static struct query_pool *query_pool_from_handle(VkQueryPool handle)
++{
++    pthread_once(&timestamp_config_once, read_timestamp_config);
++    return timestamp_capacity ? (struct query_pool *)(uintptr_t)handle : NULL;
++}
++
++VkQueryPool wine_vk_resolve_query_pool(VkQueryPool handle, uint32_t *index)
++{
++    const struct query_pool *pool = query_pool_from_handle(handle);
++
++    if (!pool) return handle;
++    if (index) *index += pool->first;
++    return pool->host;
++}
++
++static struct timestamp_arena *find_timestamp_arena(struct vulkan_device *device)
++{
++    struct timestamp_arena *arena;
++
++    LIST_FOR_EACH_ENTRY(arena, &timestamp_arenas, struct timestamp_arena, entry)
++        if (arena->device == device) return arena;
++    return NULL;
++}
++
++static void timestamp_mark_range(struct timestamp_pool *pool, uint32_t first, uint32_t count, BOOL used)
++{
++    for (uint32_t i = first; i < first + count; ++i)
++    {
++        uint64_t bit = UINT64_C(1) << (i % 64);
++        if (used) pool->occupied[i / 64] |= bit;
++        else pool->occupied[i / 64] &= ~bit;
++    }
++}
++
++static void reserve_timestamp_range(struct vulkan_device *device, const VkQueryPoolCreateInfo *info,
++                                    struct query_pool *pool)
++{
++    struct timestamp_arena *arena;
++
++    pthread_mutex_lock(&timestamp_mutex);
++    if (!(arena = find_timestamp_arena(device))) goto done;
++
++    for (unsigned int i = 0; i < ARRAY_SIZE(arena->pools); ++i)
++    {
++        struct timestamp_pool *backing = &arena->pools[i];
++        uint32_t length = 0;
++
++        if (!backing->host)
++        {
++            VkQueryPoolCreateInfo backing_info = *info;
++            VkQueryPool host;
++
++            backing_info.queryCount = timestamp_capacity;
++            if (device->p_vkCreateQueryPool(device->host.device, &backing_info, NULL, &host) != VK_SUCCESS)
++                break;
++            backing->host = host;
++            TRACE("Created timestamp backing pool %u with %u queries.\n", i, timestamp_capacity);
++        }
++
++        for (uint32_t j = 0; j < timestamp_capacity; ++j)
++        {
++            if (backing->occupied[j / 64] & (UINT64_C(1) << (j % 64))) length = 0;
++            else if (++length == info->queryCount)
++            {
++                pool->first = j + 1 - length;
++                pool->count = length;
++                pool->host = backing->host;
++                pool->backing = backing;
++                timestamp_mark_range(backing, pool->first, length, TRUE);
++                goto done;
++            }
++        }
++    }
++
++done:
++    pthread_mutex_unlock(&timestamp_mutex);
++}
++
++VkResult wine_vkCreateQueryPool(VkDevice handle, const VkQueryPoolCreateInfo *info,
++                                const VkAllocationCallbacks *allocator, VkQueryPool *query_pool)
++{
++    struct vulkan_device *device = vulkan_device_from_handle(handle);
++    struct query_pool *pool;
++    VkResult result;
++
++    pthread_once(&timestamp_config_once, read_timestamp_config);
++    if (!timestamp_capacity)
++        return device->p_vkCreateQueryPool(device->host.device, info, NULL, query_pool);
++    if (!(pool = calloc(1, sizeof(*pool)))) return VK_ERROR_OUT_OF_HOST_MEMORY;
++
++    if (info->queryType == VK_QUERY_TYPE_TIMESTAMP && !info->pNext && !info->flags &&
++        info->queryCount && info->queryCount <= timestamp_capacity)
++        reserve_timestamp_range(device, info, pool);
++
++    if (!pool->backing &&
++        (result = device->p_vkCreateQueryPool(device->host.device, info, NULL, &pool->host)) != VK_SUCCESS)
++    {
++        free(pool);
++        return result;
++    }
++    *query_pool = (VkQueryPool)(uintptr_t)pool;
++    return VK_SUCCESS;
++}
++
++void wine_vkDestroyQueryPool(VkDevice handle, VkQueryPool query_pool, const VkAllocationCallbacks *allocator)
++{
++    struct vulkan_device *device = vulkan_device_from_handle(handle);
++    struct query_pool *pool = query_pool_from_handle(query_pool);
++
++    if (pool && pool->backing)
++    {
++        pthread_mutex_lock(&timestamp_mutex);
++        timestamp_mark_range(pool->backing, pool->first, pool->count, FALSE);
++        pthread_mutex_unlock(&timestamp_mutex);
++    }
++    else device->p_vkDestroyQueryPool(device->host.device, pool ? pool->host : query_pool, NULL);
++    free(pool);
++}
++
++static void reset_query_pool(VkDevice handle, VkQueryPool query_pool, uint32_t first, uint32_t count, BOOL ext)
++{
++    struct vulkan_device *device = vulkan_device_from_handle(handle);
++    struct query_pool *pool = query_pool_from_handle(query_pool);
++    PFN_vkResetQueryPool reset = ext ? device->p_vkResetQueryPoolEXT : device->p_vkResetQueryPool;
++
++    /* Vulkan requires host access to a query pool to be externally synchronized. */
++    if (pool && pool->backing) pthread_mutex_lock(&timestamp_mutex);
++    reset(device->host.device, pool ? pool->host : query_pool, first + (pool ? pool->first : 0), count);
++    if (pool && pool->backing) pthread_mutex_unlock(&timestamp_mutex);
++}
++
++void wine_vkResetQueryPool(VkDevice handle, VkQueryPool pool, uint32_t first, uint32_t count)
++{
++    reset_query_pool(handle, pool, first, count, FALSE);
++}
++
++void wine_vkResetQueryPoolEXT(VkDevice handle, VkQueryPool pool, uint32_t first, uint32_t count)
++{
++    reset_query_pool(handle, pool, first, count, TRUE);
++}
++
++VkResult wine_vkCreateDevice(VkPhysicalDevice physical, const VkDeviceCreateInfo *info,
++                             const VkAllocationCallbacks *allocator, VkDevice *handle)
++{
++    const VkPhysicalDevicePrivateDataFeatures *private_data =
++        find_next_struct(info->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIVATE_DATA_FEATURES);
++    const VkPhysicalDeviceVulkan13Features *features =
++        find_next_struct(info->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES);
++    VkResult result = vk_funcs->p_vkCreateDevice(physical, info, allocator, handle);
++    struct timestamp_arena *arena;
++
++    pthread_once(&timestamp_config_once, read_timestamp_config);
++    /* Private data requires independent host object identities. */
++    if (result == VK_SUCCESS && timestamp_capacity &&
++        !(private_data && private_data->privateData) && !(features && features->privateData) &&
++        (arena = calloc(1, sizeof(*arena))))
++    {
++        arena->device = vulkan_device_from_handle(*handle);
++        pthread_mutex_lock(&timestamp_mutex);
++        list_add_head(&timestamp_arenas, &arena->entry);
++        pthread_mutex_unlock(&timestamp_mutex);
++    }
++    return result;
++}
++
++void wine_vkDestroyDevice(VkDevice handle, const VkAllocationCallbacks *allocator)
++{
++    struct vulkan_device *device = vulkan_device_from_handle(handle);
++    struct timestamp_arena *arena;
++
++    pthread_mutex_lock(&timestamp_mutex);
++    if ((arena = find_timestamp_arena(device))) list_remove(&arena->entry);
++    pthread_mutex_unlock(&timestamp_mutex);
++    if (arena)
++    {
++        for (unsigned int i = 0; i < ARRAY_SIZE(arena->pools); ++i)
++            if (arena->pools[i].host)
++                device->p_vkDestroyQueryPool(device->host.device, arena->pools[i].host, NULL);
++        free(arena);
++    }
++    vk_funcs->p_vkDestroyDevice(handle, allocator);
++}
++
++static BOOL force_fifo_present_mode(void)
++{
++    const char *mode = getenv("WINE_VULKAN_FORCE_PRESENT_MODE");
++    const char *force = getenv("WINE_VULKAN_FORCE_FIFO");
++
++    if (mode) return !strcmp(mode, "fifo");
++    if (force) return !strcmp(force, "1");
++    return vulkan_is_path_of_exile();
++}
++
++VkResult wine_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR *info,
++                                   const VkAllocationCallbacks *allocator, VkSwapchainKHR *swapchain)
++{
++    VkSwapchainCreateInfoKHR paced_info;
++
++    if (force_fifo_present_mode() &&
++        (info->presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR || info->presentMode == VK_PRESENT_MODE_MAILBOX_KHR))
++    {
++        const VkSwapchainPresentModesCreateInfoKHR *modes =
++            find_next_struct(info->pNext, VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODES_CREATE_INFO_KHR);
++        BOOL fifo_allowed = !modes;
++
++        if (modes)
++            for (uint32_t i = 0; i < modes->presentModeCount; ++i)
++                if (modes->pPresentModes[i] == VK_PRESENT_MODE_FIFO_KHR) fifo_allowed = TRUE;
++
++        if (fifo_allowed)
++        {
++            TRACE("Overriding swapchain present mode %u with FIFO.\n", info->presentMode);
++            paced_info = *info;
++            paced_info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
++            info = &paced_info;
++        }
++    }
++    return vk_funcs->p_vkCreateSwapchainKHR(device, info, allocator, swapchain);
++}
++
+ static UINT64 call_vulkan_debug_report_callback;
+ static UINT64 call_vulkan_debug_utils_callback;
+ 
+--- a/dlls/winevulkan/vulkan_private.h
++++ b/dlls/winevulkan/vulkan_private.h
+@@ -25,6 +25,8 @@
+ #include "vulkan_loader.h"
+ #include "vulkan_thunks.h"
+ 
++VkQueryPool wine_vk_resolve_query_pool(VkQueryPool handle, uint32_t *index);
++
+ #include "wine/rbtree.h"
+ 
+ extern const struct vulkan_funcs *vk_funcs;
+--- a/dlls/winevulkan/make_vulkan
++++ b/dlls/winevulkan/make_vulkan
+@@ -250,11 +250,16 @@
+     "vkCreateDebugReportCallbackEXT",
+     "vkCreateDebugUtilsMessengerEXT",
+     "vkCreateDeferredOperationKHR",
++    "vkCreateDevice",
+     "vkCreateInstance",
++    "vkCreateQueryPool",
++    "vkCreateSwapchainKHR",
+     "vkDestroyCommandPool",
+     "vkDestroyDebugReportCallbackEXT",
+     "vkDestroyDebugUtilsMessengerEXT",
+     "vkDestroyDeferredOperationKHR",
++    "vkDestroyDevice",
++    "vkDestroyQueryPool",
+     "vkEnumerateDeviceLayerProperties",
+     "vkEnumerateInstanceExtensionProperties",
+     "vkEnumerateInstanceLayerProperties",
+@@ -272,6 +277,8 @@
+     "vkGetPhysicalDeviceExternalFenceProperties",
+     "vkGetPhysicalDeviceExternalFencePropertiesKHR",
+     "vkGetSwapchainTimeDomainPropertiesEXT",
++    "vkResetQueryPool",
++    "vkResetQueryPoolEXT",
+ }
+ 
+ # loader functions which are entirely manually implemented
+@@ -298,6 +305,7 @@
+ 
+ # Force making copies of structs even without chains
+ FORCE_STRUCT_CONVERSIONS = {
++    "VkVideoInlineQueryInfoKHR",
+     "VkPhysicalDeviceExternalBufferInfo",
+     "VkPhysicalDeviceExternalBufferInfoKHR",
+     "VkPhysicalDeviceExternalFenceInfo",
+@@ -750,7 +758,16 @@
+         body = ""
+         needs_alloc = False
+         deferred_op = None
++        query_pool = next((p for p in self.params if p.type_name == "VkQueryPool"
++                           and not p.is_pointer()), None)
++        query_index = next((p for p in self.params if p.name in ("query", "firstQuery")), None)
++        resolve_query = query_pool is not None and self.name not in MANUAL_UNIX_THUNKS
+ 
++        if resolve_query:
++            assert query_index is not None
++            body += "    VkQueryPool host_query_pool;\n"
++            body += f"    uint32_t host_query_index = {params_prefix}{query_index.name};\n"
++
+         # Declare any tmp parameters for conversion.
+         for p in self.params:
+             if p.needs_variable(conv, self.unwrap):
+@@ -805,7 +822,11 @@
+         # Build list of parameters containing converted and non-converted parameters.
+         # The param itself knows if conversion is needed and applies it when we set conv=True.
+         unwrap = Unwrap.NONE if self.name in MANUAL_UNIX_THUNKS else self.unwrap
+-        params = ", ".join([p.variable(conv, unwrap, params_prefix) for p in self.params])
++        if resolve_query:
++            body += f"    host_query_pool = wine_vk_resolve_query_pool({params_prefix}{query_pool.name}, &host_query_index);\n"
++        params = ", ".join("host_query_pool" if resolve_query and p == query_pool else
++                           "host_query_index" if resolve_query and p == query_index else
++                           p.variable(conv, unwrap, params_prefix) for p in self.params)
+ 
+         if self.name in MANUAL_UNIX_THUNKS:
+             func_prefix = "wine_"
+@@ -1309,6 +1330,10 @@
+ 
+     def copy(self, input, output, direction, conv, unwrap, parent_const, conversions):
+         is_const = self.is_const() if self.is_pointer() else parent_const
++
++        if direction == Direction.INPUT and self.parent.name == "VkVideoInlineQueryInfoKHR" and self.name == "queryPool":
++            # Inline video queries cannot use timestamp pools.
++            return f"{output}queryPool = wine_vk_resolve_query_pool({input}queryPool, NULL);\n"
+ 
+         if self.needs_conversion(conv, unwrap, direction, False):
+             if self.is_dynamic_array():
+@@ -2412,6 +2437,8 @@
+         f.write("{\n")
+         f.write("    switch(type)\n")
+         f.write("    {\n")
++        f.write("    case VK_OBJECT_TYPE_QUERY_POOL:\n")
++        f.write("        return wine_vk_resolve_query_pool(handle, NULL);\n")
+         for handle in Type.all(Handle, Handle.is_wrapped, by_name=True):
+             f.write("    case {}:\n".format(handle.object_type))
+             if handle.is_dispatchable():
+--- a/dlls/winevulkan/vulkan_thunks.c
++++ b/dlls/winevulkan/vulkan_thunks.c
+@@ -11098,6 +11098,8 @@
+ {
+     switch(type)
+     {
++    case VK_OBJECT_TYPE_QUERY_POOL:
++        return wine_vk_resolve_query_pool(handle, NULL);
+     case VK_OBJECT_TYPE_COMMAND_BUFFER:
+         return (uint64_t) (uintptr_t) vulkan_command_buffer_from_handle(((VkCommandBuffer) (uintptr_t) handle))->host.command_buffer;
+     case VK_OBJECT_TYPE_COMMAND_POOL:
+@@ -15054,7 +15056,95 @@
+     memcpy(out->color, in->color, 4 * sizeof(float));
+     if (in->pNext)
+         FIXME("Unexpected pNext\n");
++}
++
++#ifdef _WIN64
++static void convert_VkVideoDecodeInfoKHR_win64_to_host(struct conversion_context *ctx, const VkVideoDecodeInfoKHR *in, VkVideoDecodeInfoKHR *out)
++{
++    const VkBaseInStructure *in_header;
++    VkBaseOutStructure *out_header = (void *)out;
++
++    if (!in) return;
++
++    out->sType = in->sType;
++    out->pNext = NULL;
++    out->flags = in->flags;
++    out->srcBuffer = in->srcBuffer;
++    out->srcBufferOffset = in->srcBufferOffset;
++    out->srcBufferRange = in->srcBufferRange;
++    out->dstPictureResource = in->dstPictureResource;
++    out->pSetupReferenceSlot = in->pSetupReferenceSlot;
++    out->referenceSlotCount = in->referenceSlotCount;
++    out->pReferenceSlots = in->pReferenceSlots;
++
++    for (in_header = (void *)in->pNext; in_header; in_header = (void *)in_header->pNext)
++    {
++        switch (in_header->sType)
++        {
++        case VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PICTURE_INFO_KHR:
++        {
++            VkVideoDecodeAV1PictureInfoKHR *out_ext = conversion_context_alloc(ctx, sizeof(*out_ext));
++            const VkVideoDecodeAV1PictureInfoKHR *in_ext = (const VkVideoDecodeAV1PictureInfoKHR *)in_header;
++            out_ext->sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PICTURE_INFO_KHR;
++            out_ext->pNext = NULL;
++            out_ext->pStdPictureInfo = in_ext->pStdPictureInfo;
++            memcpy(out_ext->referenceNameSlotIndices, in_ext->referenceNameSlotIndices, VK_MAX_VIDEO_AV1_REFERENCES_PER_FRAME_KHR * sizeof(int32_t));
++            out_ext->frameHeaderOffset = in_ext->frameHeaderOffset;
++            out_ext->tileCount = in_ext->tileCount;
++            out_ext->pTileOffsets = in_ext->pTileOffsets;
++            out_ext->pTileSizes = in_ext->pTileSizes;
++            out_header->pNext = (void *)out_ext;
++            out_header = (void *)out_ext;
++            break;
++        }
++        case VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PICTURE_INFO_KHR:
++        {
++            VkVideoDecodeH264PictureInfoKHR *out_ext = conversion_context_alloc(ctx, sizeof(*out_ext));
++            const VkVideoDecodeH264PictureInfoKHR *in_ext = (const VkVideoDecodeH264PictureInfoKHR *)in_header;
++            out_ext->sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PICTURE_INFO_KHR;
++            out_ext->pNext = NULL;
++            out_ext->pStdPictureInfo = in_ext->pStdPictureInfo;
++            out_ext->sliceCount = in_ext->sliceCount;
++            out_ext->pSliceOffsets = in_ext->pSliceOffsets;
++            out_header->pNext = (void *)out_ext;
++            out_header = (void *)out_ext;
++            break;
++        }
++        case VK_STRUCTURE_TYPE_VIDEO_DECODE_VP9_PICTURE_INFO_KHR:
++        {
++            VkVideoDecodeVP9PictureInfoKHR *out_ext = conversion_context_alloc(ctx, sizeof(*out_ext));
++            const VkVideoDecodeVP9PictureInfoKHR *in_ext = (const VkVideoDecodeVP9PictureInfoKHR *)in_header;
++            out_ext->sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_VP9_PICTURE_INFO_KHR;
++            out_ext->pNext = NULL;
++            out_ext->pStdPictureInfo = in_ext->pStdPictureInfo;
++            memcpy(out_ext->referenceNameSlotIndices, in_ext->referenceNameSlotIndices, VK_MAX_VIDEO_VP9_REFERENCES_PER_FRAME_KHR * sizeof(int32_t));
++            out_ext->uncompressedHeaderOffset = in_ext->uncompressedHeaderOffset;
++            out_ext->compressedHeaderOffset = in_ext->compressedHeaderOffset;
++            out_ext->tilesOffset = in_ext->tilesOffset;
++            out_header->pNext = (void *)out_ext;
++            out_header = (void *)out_ext;
++            break;
++        }
++        case VK_STRUCTURE_TYPE_VIDEO_INLINE_QUERY_INFO_KHR:
++        {
++            VkVideoInlineQueryInfoKHR *out_ext = conversion_context_alloc(ctx, sizeof(*out_ext));
++            const VkVideoInlineQueryInfoKHR *in_ext = (const VkVideoInlineQueryInfoKHR *)in_header;
++            out_ext->sType = VK_STRUCTURE_TYPE_VIDEO_INLINE_QUERY_INFO_KHR;
++            out_ext->pNext = NULL;
++            out_ext->queryPool = wine_vk_resolve_query_pool(in_ext->queryPool, NULL);
++            out_ext->firstQuery = in_ext->firstQuery;
++            out_ext->queryCount = in_ext->queryCount;
++            out_header->pNext = (void *)out_ext;
++            out_header = (void *)out_ext;
++            break;
++        }
++        default:
++            FIXME("Unhandled sType %u.\n", in_header->sType);
++            break;
++        }
++    }
+ }
++#endif /* _WIN64 */
+ 
+ static void convert_StdVideoAV1TileInfo_win32_to_host(const StdVideoAV1TileInfo32 *in, StdVideoAV1TileInfo *out)
+ {
+@@ -15246,7 +15336,7 @@
+             const VkVideoInlineQueryInfoKHR32 *in_ext = (const VkVideoInlineQueryInfoKHR32 *)in_header;
+             out_ext->sType = VK_STRUCTURE_TYPE_VIDEO_INLINE_QUERY_INFO_KHR;
+             out_ext->pNext = NULL;
+-            out_ext->queryPool = in_ext->queryPool;
++            out_ext->queryPool = wine_vk_resolve_query_pool(in_ext->queryPool, NULL);
+             out_ext->firstQuery = in_ext->firstQuery;
+             out_ext->queryCount = in_ext->queryCount;
+             out_header->pNext = (void *)out_ext;
+@@ -15414,7 +15504,107 @@
+     out->maxDrawCount = in->maxDrawCount;
+     if (in->pNext)
+         FIXME("Unexpected pNext\n");
++}
++
++#ifdef _WIN64
++static void convert_VkVideoEncodeInfoKHR_win64_to_host(struct conversion_context *ctx, const VkVideoEncodeInfoKHR *in, VkVideoEncodeInfoKHR *out)
++{
++    const VkBaseInStructure *in_header;
++    VkBaseOutStructure *out_header = (void *)out;
++
++    if (!in) return;
++
++    out->sType = in->sType;
++    out->pNext = NULL;
++    out->flags = in->flags;
++    out->dstBuffer = in->dstBuffer;
++    out->dstBufferOffset = in->dstBufferOffset;
++    out->dstBufferRange = in->dstBufferRange;
++    out->srcPictureResource = in->srcPictureResource;
++    out->pSetupReferenceSlot = in->pSetupReferenceSlot;
++    out->referenceSlotCount = in->referenceSlotCount;
++    out->pReferenceSlots = in->pReferenceSlots;
++    out->precedingExternallyEncodedBytes = in->precedingExternallyEncodedBytes;
++
++    for (in_header = (void *)in->pNext; in_header; in_header = (void *)in_header->pNext)
++    {
++        switch (in_header->sType)
++        {
++        case VK_STRUCTURE_TYPE_VIDEO_ENCODE_AV1_PICTURE_INFO_KHR:
++        {
++            VkVideoEncodeAV1PictureInfoKHR *out_ext = conversion_context_alloc(ctx, sizeof(*out_ext));
++            const VkVideoEncodeAV1PictureInfoKHR *in_ext = (const VkVideoEncodeAV1PictureInfoKHR *)in_header;
++            out_ext->sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_AV1_PICTURE_INFO_KHR;
++            out_ext->pNext = NULL;
++            out_ext->predictionMode = in_ext->predictionMode;
++            out_ext->rateControlGroup = in_ext->rateControlGroup;
++            out_ext->constantQIndex = in_ext->constantQIndex;
++            out_ext->pStdPictureInfo = in_ext->pStdPictureInfo;
++            memcpy(out_ext->referenceNameSlotIndices, in_ext->referenceNameSlotIndices, VK_MAX_VIDEO_AV1_REFERENCES_PER_FRAME_KHR * sizeof(int32_t));
++            out_ext->primaryReferenceCdfOnly = in_ext->primaryReferenceCdfOnly;
++            out_ext->generateObuExtensionHeader = in_ext->generateObuExtensionHeader;
++            out_header->pNext = (void *)out_ext;
++            out_header = (void *)out_ext;
++            break;
++        }
++        case VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_PICTURE_INFO_KHR:
++        {
++            VkVideoEncodeH264PictureInfoKHR *out_ext = conversion_context_alloc(ctx, sizeof(*out_ext));
++            const VkVideoEncodeH264PictureInfoKHR *in_ext = (const VkVideoEncodeH264PictureInfoKHR *)in_header;
++            out_ext->sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_PICTURE_INFO_KHR;
++            out_ext->pNext = NULL;
++            out_ext->naluSliceEntryCount = in_ext->naluSliceEntryCount;
++            out_ext->pNaluSliceEntries = in_ext->pNaluSliceEntries;
++            out_ext->pStdPictureInfo = in_ext->pStdPictureInfo;
++            out_ext->generatePrefixNalu = in_ext->generatePrefixNalu;
++            out_header->pNext = (void *)out_ext;
++            out_header = (void *)out_ext;
++            break;
++        }
++        case VK_STRUCTURE_TYPE_VIDEO_ENCODE_INTRA_REFRESH_INFO_KHR:
++        {
++            VkVideoEncodeIntraRefreshInfoKHR *out_ext = conversion_context_alloc(ctx, sizeof(*out_ext));
++            const VkVideoEncodeIntraRefreshInfoKHR *in_ext = (const VkVideoEncodeIntraRefreshInfoKHR *)in_header;
++            out_ext->sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_INTRA_REFRESH_INFO_KHR;
++            out_ext->pNext = NULL;
++            out_ext->intraRefreshCycleDuration = in_ext->intraRefreshCycleDuration;
++            out_ext->intraRefreshIndex = in_ext->intraRefreshIndex;
++            out_header->pNext = (void *)out_ext;
++            out_header = (void *)out_ext;
++            break;
++        }
++        case VK_STRUCTURE_TYPE_VIDEO_ENCODE_QUANTIZATION_MAP_INFO_KHR:
++        {
++            VkVideoEncodeQuantizationMapInfoKHR *out_ext = conversion_context_alloc(ctx, sizeof(*out_ext));
++            const VkVideoEncodeQuantizationMapInfoKHR *in_ext = (const VkVideoEncodeQuantizationMapInfoKHR *)in_header;
++            out_ext->sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_QUANTIZATION_MAP_INFO_KHR;
++            out_ext->pNext = NULL;
++            out_ext->quantizationMap = in_ext->quantizationMap;
++            out_ext->quantizationMapExtent = in_ext->quantizationMapExtent;
++            out_header->pNext = (void *)out_ext;
++            out_header = (void *)out_ext;
++            break;
++        }
++        case VK_STRUCTURE_TYPE_VIDEO_INLINE_QUERY_INFO_KHR:
++        {
++            VkVideoInlineQueryInfoKHR *out_ext = conversion_context_alloc(ctx, sizeof(*out_ext));
++            const VkVideoInlineQueryInfoKHR *in_ext = (const VkVideoInlineQueryInfoKHR *)in_header;
++            out_ext->sType = VK_STRUCTURE_TYPE_VIDEO_INLINE_QUERY_INFO_KHR;
++            out_ext->pNext = NULL;
++            out_ext->queryPool = wine_vk_resolve_query_pool(in_ext->queryPool, NULL);
++            out_ext->firstQuery = in_ext->firstQuery;
++            out_ext->queryCount = in_ext->queryCount;
++            out_header->pNext = (void *)out_ext;
++            out_header = (void *)out_ext;
++            break;
++        }
++        default:
++            FIXME("Unhandled sType %u.\n", in_header->sType);
++            break;
++        }
++    }
+ }
++#endif /* _WIN64 */
+ 
+ static void convert_StdVideoEncodeAV1PictureInfo_win32_to_host(struct conversion_context *ctx, const StdVideoEncodeAV1PictureInfo32 *in, StdVideoEncodeAV1PictureInfo *out)
+ {
+@@ -15675,7 +15865,7 @@
+             const VkVideoInlineQueryInfoKHR32 *in_ext = (const VkVideoInlineQueryInfoKHR32 *)in_header;
+             out_ext->sType = VK_STRUCTURE_TYPE_VIDEO_INLINE_QUERY_INFO_KHR;
+             out_ext->pNext = NULL;
+-            out_ext->queryPool = in_ext->queryPool;
++            out_ext->queryPool = wine_vk_resolve_query_pool(in_ext->queryPool, NULL);
+             out_ext->firstQuery = in_ext->firstQuery;
+             out_ext->queryCount = in_ext->queryCount;
+             out_header->pNext = (void *)out_ext;
+@@ -51740,8 +51930,11 @@
+ static void thunk64_vkCmdBeginQuery(void *args)
+ {
+     struct vkCmdBeginQuery_params *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->query;
+ 
+-    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdBeginQuery(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, params->queryPool, params->query, params->flags);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdBeginQuery(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, host_query_pool, host_query_index, params->flags);
+ }
+ #endif /* _WIN64 */
+ 
+@@ -51754,16 +51947,22 @@
+         uint32_t query;
+         VkQueryControlFlags flags;
+     } *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->query;
+ 
+-    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdBeginQuery(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, params->queryPool, params->query, params->flags);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdBeginQuery(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, host_query_pool, host_query_index, params->flags);
+ }
+ 
+ #ifdef _WIN64
+ static void thunk64_vkCmdBeginQueryIndexedEXT(void *args)
+ {
+     struct vkCmdBeginQueryIndexedEXT_params *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->query;
+ 
+-    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdBeginQueryIndexedEXT(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, params->queryPool, params->query, params->flags, params->index);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdBeginQueryIndexedEXT(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, host_query_pool, host_query_index, params->flags, params->index);
+ }
+ #endif /* _WIN64 */
+ 
+@@ -51777,8 +51976,11 @@
+         VkQueryControlFlags flags;
+         uint32_t index;
+     } *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->query;
+ 
+-    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdBeginQueryIndexedEXT(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, params->queryPool, params->query, params->flags, params->index);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdBeginQueryIndexedEXT(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, host_query_pool, host_query_index, params->flags, params->index);
+ }
+ 
+ #ifdef _WIN64
+@@ -53660,8 +53862,11 @@
+ static void thunk64_vkCmdCopyQueryPoolResults(void *args)
+ {
+     struct vkCmdCopyQueryPoolResults_params *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->firstQuery;
+ 
+-    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdCopyQueryPoolResults(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, params->queryPool, params->firstQuery, params->queryCount, params->dstBuffer, params->dstOffset, params->stride, params->flags);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdCopyQueryPoolResults(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, host_query_pool, host_query_index, params->queryCount, params->dstBuffer, params->dstOffset, params->stride, params->flags);
+ }
+ #endif /* _WIN64 */
+ 
+@@ -53678,16 +53883,22 @@
+         VkDeviceSize DECLSPEC_ALIGN(8) stride;
+         VkQueryResultFlags flags;
+     } *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->firstQuery;
+ 
+-    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdCopyQueryPoolResults(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, params->queryPool, params->firstQuery, params->queryCount, params->dstBuffer, params->dstOffset, params->stride, params->flags);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdCopyQueryPoolResults(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, host_query_pool, host_query_index, params->queryCount, params->dstBuffer, params->dstOffset, params->stride, params->flags);
+ }
+ 
+ #ifdef _WIN64
+ static void thunk64_vkCmdCopyQueryPoolResultsToMemoryKHR(void *args)
+ {
+     struct vkCmdCopyQueryPoolResultsToMemoryKHR_params *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->firstQuery;
+ 
+-    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdCopyQueryPoolResultsToMemoryKHR(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, params->queryPool, params->firstQuery, params->queryCount, params->pDstRange, params->dstFlags, params->queryResultFlags);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdCopyQueryPoolResultsToMemoryKHR(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, host_query_pool, host_query_index, params->queryCount, params->pDstRange, params->dstFlags, params->queryResultFlags);
+ }
+ #endif /* _WIN64 */
+ 
+@@ -53703,10 +53914,13 @@
+         VkAddressCommandFlagsKHR dstFlags;
+         VkQueryResultFlags queryResultFlags;
+     } *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->firstQuery;
+     VkStridedDeviceAddressRangeKHR pDstRange_host;
+ 
+     convert_VkStridedDeviceAddressRangeKHR_win32_to_host((const VkStridedDeviceAddressRangeKHR32 *)UlongToPtr(params->pDstRange), &pDstRange_host);
+-    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdCopyQueryPoolResultsToMemoryKHR(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, params->queryPool, params->firstQuery, params->queryCount, &pDstRange_host, params->dstFlags, params->queryResultFlags);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdCopyQueryPoolResultsToMemoryKHR(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, host_query_pool, host_query_index, params->queryCount, &pDstRange_host, params->dstFlags, params->queryResultFlags);
+ }
+ 
+ #ifdef _WIN64
+@@ -53824,8 +54038,14 @@
+ static void thunk64_vkCmdDecodeVideoKHR(void *args)
+ {
+     struct vkCmdDecodeVideoKHR_params *params = args;
++    VkVideoDecodeInfoKHR pDecodeInfo_host;
++    struct conversion_context local_ctx;
++    struct conversion_context *ctx = &local_ctx;
+ 
+-    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdDecodeVideoKHR(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, params->pDecodeInfo);
++    init_conversion_context(ctx);
++    convert_VkVideoDecodeInfoKHR_win64_to_host(ctx, params->pDecodeInfo, &pDecodeInfo_host);
++    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdDecodeVideoKHR(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, &pDecodeInfo_host);
++    free_conversion_context(ctx);
+ }
+ #endif /* _WIN64 */
+ 
+@@ -54775,8 +54995,14 @@
+ static void thunk64_vkCmdEncodeVideoKHR(void *args)
+ {
+     struct vkCmdEncodeVideoKHR_params *params = args;
++    VkVideoEncodeInfoKHR pEncodeInfo_host;
++    struct conversion_context local_ctx;
++    struct conversion_context *ctx = &local_ctx;
+ 
+-    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdEncodeVideoKHR(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, params->pEncodeInfo);
++    init_conversion_context(ctx);
++    convert_VkVideoEncodeInfoKHR_win64_to_host(ctx, params->pEncodeInfo, &pEncodeInfo_host);
++    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdEncodeVideoKHR(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, &pEncodeInfo_host);
++    free_conversion_context(ctx);
+ }
+ #endif /* _WIN64 */
+ 
+@@ -54909,8 +55135,11 @@
+ static void thunk64_vkCmdEndQuery(void *args)
+ {
+     struct vkCmdEndQuery_params *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->query;
+ 
+-    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdEndQuery(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, params->queryPool, params->query);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdEndQuery(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, host_query_pool, host_query_index);
+ }
+ #endif /* _WIN64 */
+ 
+@@ -54922,16 +55151,22 @@
+         VkQueryPool DECLSPEC_ALIGN(8) queryPool;
+         uint32_t query;
+     } *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->query;
+ 
+-    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdEndQuery(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, params->queryPool, params->query);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdEndQuery(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, host_query_pool, host_query_index);
+ }
+ 
+ #ifdef _WIN64
+ static void thunk64_vkCmdEndQueryIndexedEXT(void *args)
+ {
+     struct vkCmdEndQueryIndexedEXT_params *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->query;
+ 
+-    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdEndQueryIndexedEXT(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, params->queryPool, params->query, params->index);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdEndQueryIndexedEXT(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, host_query_pool, host_query_index, params->index);
+ }
+ #endif /* _WIN64 */
+ 
+@@ -54944,8 +55179,11 @@
+         uint32_t query;
+         uint32_t index;
+     } *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->query;
+ 
+-    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdEndQueryIndexedEXT(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, params->queryPool, params->query, params->index);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdEndQueryIndexedEXT(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, host_query_pool, host_query_index, params->index);
+ }
+ 
+ #ifdef _WIN64
+@@ -55988,8 +56226,11 @@
+ static void thunk64_vkCmdResetQueryPool(void *args)
+ {
+     struct vkCmdResetQueryPool_params *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->firstQuery;
+ 
+-    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdResetQueryPool(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, params->queryPool, params->firstQuery, params->queryCount);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdResetQueryPool(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, host_query_pool, host_query_index, params->queryCount);
+ }
+ #endif /* _WIN64 */
+ 
+@@ -56002,8 +56243,11 @@
+         uint32_t firstQuery;
+         uint32_t queryCount;
+     } *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->firstQuery;
+ 
+-    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdResetQueryPool(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, params->queryPool, params->firstQuery, params->queryCount);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdResetQueryPool(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, host_query_pool, host_query_index, params->queryCount);
+ }
+ 
+ #ifdef _WIN64
+@@ -58698,8 +58942,11 @@
+ static void thunk64_vkCmdWriteAccelerationStructuresPropertiesKHR(void *args)
+ {
+     struct vkCmdWriteAccelerationStructuresPropertiesKHR_params *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->firstQuery;
+ 
+-    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdWriteAccelerationStructuresPropertiesKHR(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, params->accelerationStructureCount, params->pAccelerationStructures, params->queryType, params->queryPool, params->firstQuery);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdWriteAccelerationStructuresPropertiesKHR(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, params->accelerationStructureCount, params->pAccelerationStructures, params->queryType, host_query_pool, host_query_index);
+ }
+ #endif /* _WIN64 */
+ 
+@@ -58714,16 +58961,22 @@
+         VkQueryPool DECLSPEC_ALIGN(8) queryPool;
+         uint32_t firstQuery;
+     } *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->firstQuery;
+ 
+-    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdWriteAccelerationStructuresPropertiesKHR(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, params->accelerationStructureCount, (const VkAccelerationStructureKHR *)UlongToPtr(params->pAccelerationStructures), params->queryType, params->queryPool, params->firstQuery);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdWriteAccelerationStructuresPropertiesKHR(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, params->accelerationStructureCount, (const VkAccelerationStructureKHR *)UlongToPtr(params->pAccelerationStructures), params->queryType, host_query_pool, host_query_index);
+ }
+ 
+ #ifdef _WIN64
+ static void thunk64_vkCmdWriteAccelerationStructuresPropertiesNV(void *args)
+ {
+     struct vkCmdWriteAccelerationStructuresPropertiesNV_params *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->firstQuery;
+ 
+-    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdWriteAccelerationStructuresPropertiesNV(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, params->accelerationStructureCount, params->pAccelerationStructures, params->queryType, params->queryPool, params->firstQuery);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdWriteAccelerationStructuresPropertiesNV(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, params->accelerationStructureCount, params->pAccelerationStructures, params->queryType, host_query_pool, host_query_index);
+ }
+ #endif /* _WIN64 */
+ 
+@@ -58738,8 +58991,11 @@
+         VkQueryPool DECLSPEC_ALIGN(8) queryPool;
+         uint32_t firstQuery;
+     } *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->firstQuery;
+ 
+-    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdWriteAccelerationStructuresPropertiesNV(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, params->accelerationStructureCount, (const VkAccelerationStructureNV *)UlongToPtr(params->pAccelerationStructures), params->queryType, params->queryPool, params->firstQuery);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdWriteAccelerationStructuresPropertiesNV(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, params->accelerationStructureCount, (const VkAccelerationStructureNV *)UlongToPtr(params->pAccelerationStructures), params->queryType, host_query_pool, host_query_index);
+ }
+ 
+ #ifdef _WIN64
+@@ -58814,8 +59070,11 @@
+ static void thunk64_vkCmdWriteMicromapsPropertiesEXT(void *args)
+ {
+     struct vkCmdWriteMicromapsPropertiesEXT_params *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->firstQuery;
+ 
+-    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdWriteMicromapsPropertiesEXT(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, params->micromapCount, params->pMicromaps, params->queryType, params->queryPool, params->firstQuery);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdWriteMicromapsPropertiesEXT(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, params->micromapCount, params->pMicromaps, params->queryType, host_query_pool, host_query_index);
+ }
+ #endif /* _WIN64 */
+ 
+@@ -58830,16 +59089,22 @@
+         VkQueryPool DECLSPEC_ALIGN(8) queryPool;
+         uint32_t firstQuery;
+     } *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->firstQuery;
+ 
+-    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdWriteMicromapsPropertiesEXT(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, params->micromapCount, (const VkMicromapEXT *)UlongToPtr(params->pMicromaps), params->queryType, params->queryPool, params->firstQuery);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdWriteMicromapsPropertiesEXT(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, params->micromapCount, (const VkMicromapEXT *)UlongToPtr(params->pMicromaps), params->queryType, host_query_pool, host_query_index);
+ }
+ 
+ #ifdef _WIN64
+ static void thunk64_vkCmdWriteTimestamp(void *args)
+ {
+     struct vkCmdWriteTimestamp_params *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->query;
+ 
+-    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdWriteTimestamp(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, params->pipelineStage, params->queryPool, params->query);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdWriteTimestamp(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, params->pipelineStage, host_query_pool, host_query_index);
+ }
+ #endif /* _WIN64 */
+ 
+@@ -58852,16 +59117,22 @@
+         VkQueryPool DECLSPEC_ALIGN(8) queryPool;
+         uint32_t query;
+     } *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->query;
+ 
+-    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdWriteTimestamp(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, params->pipelineStage, params->queryPool, params->query);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdWriteTimestamp(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, params->pipelineStage, host_query_pool, host_query_index);
+ }
+ 
+ #ifdef _WIN64
+ static void thunk64_vkCmdWriteTimestamp2(void *args)
+ {
+     struct vkCmdWriteTimestamp2_params *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->query;
+ 
+-    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdWriteTimestamp2(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, params->stage, params->queryPool, params->query);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdWriteTimestamp2(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, params->stage, host_query_pool, host_query_index);
+ }
+ #endif /* _WIN64 */
+ 
+@@ -58874,16 +59145,22 @@
+         VkQueryPool DECLSPEC_ALIGN(8) queryPool;
+         uint32_t query;
+     } *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->query;
+ 
+-    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdWriteTimestamp2(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, params->stage, params->queryPool, params->query);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdWriteTimestamp2(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, params->stage, host_query_pool, host_query_index);
+ }
+ 
+ #ifdef _WIN64
+ static void thunk64_vkCmdWriteTimestamp2KHR(void *args)
+ {
+     struct vkCmdWriteTimestamp2KHR_params *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->query;
+ 
+-    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdWriteTimestamp2KHR(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, params->stage, params->queryPool, params->query);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle(params->commandBuffer)->device->p_vkCmdWriteTimestamp2KHR(vulkan_command_buffer_from_handle(params->commandBuffer)->host.command_buffer, params->stage, host_query_pool, host_query_index);
+ }
+ #endif /* _WIN64 */
+ 
+@@ -58896,8 +59173,11 @@
+         VkQueryPool DECLSPEC_ALIGN(8) queryPool;
+         uint32_t query;
+     } *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->query;
+ 
+-    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdWriteTimestamp2KHR(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, params->stage, params->queryPool, params->query);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->device->p_vkCmdWriteTimestamp2KHR(vulkan_command_buffer_from_handle((VkCommandBuffer)UlongToPtr(params->commandBuffer))->host.command_buffer, params->stage, host_query_pool, host_query_index);
+ }
+ 
+ #ifdef _WIN64
+@@ -59975,7 +60255,7 @@
+ 
+     init_conversion_context(ctx);
+     convert_VkDeviceCreateInfo_win64_to_host(ctx, params->pCreateInfo, &pCreateInfo_host);
+-    params->result = vk_funcs->p_vkCreateDevice(params->physicalDevice, &pCreateInfo_host, params->pAllocator, params->pDevice);
++    params->result = wine_vkCreateDevice(params->physicalDevice, &pCreateInfo_host, params->pAllocator, params->pDevice);
+     free_conversion_context(ctx);
+     return STATUS_SUCCESS;
+ }
+@@ -60001,7 +60281,7 @@
+     init_conversion_context(ctx);
+     convert_VkDeviceCreateInfo_win32_to_host(ctx, (const VkDeviceCreateInfo32 *)UlongToPtr(params->pCreateInfo), &pCreateInfo_host);
+     pDevice_host = UlongToPtr(*(PTR32 *)UlongToPtr(params->pDevice));
+-    params->result = vk_funcs->p_vkCreateDevice((VkPhysicalDevice)UlongToPtr(params->physicalDevice), &pCreateInfo_host, (const VkAllocationCallbacks *)UlongToPtr(params->pAllocator), &pDevice_host);
++    params->result = wine_vkCreateDevice((VkPhysicalDevice)UlongToPtr(params->physicalDevice), &pCreateInfo_host, (const VkAllocationCallbacks *)UlongToPtr(params->pAllocator), &pDevice_host);
+     *(PTR32 *)UlongToPtr(params->pDevice) = PtrToUlong(pDevice_host);
+     free_conversion_context(ctx);
+     return STATUS_SUCCESS;
+@@ -60642,7 +60922,7 @@
+ 
+     TRACE("%p, %p, %p, %p\n", params->device, params->pCreateInfo, params->pAllocator, params->pQueryPool);
+ 
+-    params->result = vulkan_device_from_handle(params->device)->p_vkCreateQueryPool(vulkan_device_from_handle(params->device)->host.device, params->pCreateInfo, NULL, params->pQueryPool);
++    params->result = wine_vkCreateQueryPool(params->device, params->pCreateInfo, params->pAllocator, params->pQueryPool);
+     return STATUS_SUCCESS;
+ }
+ #endif /* _WIN64 */
+@@ -60665,7 +60945,7 @@
+ 
+     init_conversion_context(ctx);
+     convert_VkQueryPoolCreateInfo_win32_to_host(ctx, (const VkQueryPoolCreateInfo32 *)UlongToPtr(params->pCreateInfo), &pCreateInfo_host);
+-    params->result = vulkan_device_from_handle((VkDevice)UlongToPtr(params->device))->p_vkCreateQueryPool(vulkan_device_from_handle((VkDevice)UlongToPtr(params->device))->host.device, &pCreateInfo_host, NULL, (VkQueryPool *)UlongToPtr(params->pQueryPool));
++    params->result = wine_vkCreateQueryPool((VkDevice)UlongToPtr(params->device), &pCreateInfo_host, (const VkAllocationCallbacks *)UlongToPtr(params->pAllocator), (VkQueryPool *)UlongToPtr(params->pQueryPool));
+     free_conversion_context(ctx);
+     return STATUS_SUCCESS;
+ }
+@@ -61111,7 +61391,7 @@
+ 
+     TRACE("%p, %p, %p, %p\n", params->device, params->pCreateInfo, params->pAllocator, params->pSwapchain);
+ 
+-    params->result = vk_funcs->p_vkCreateSwapchainKHR(params->device, params->pCreateInfo, params->pAllocator, params->pSwapchain);
++    params->result = wine_vkCreateSwapchainKHR(params->device, params->pCreateInfo, params->pAllocator, params->pSwapchain);
+     return STATUS_SUCCESS;
+ }
+ #endif /* _WIN64 */
+@@ -61134,7 +61414,7 @@
+ 
+     init_conversion_context(ctx);
+     convert_VkSwapchainCreateInfoKHR_win32_to_unwrapped_host(ctx, (const VkSwapchainCreateInfoKHR32 *)UlongToPtr(params->pCreateInfo), &pCreateInfo_host);
+-    params->result = vk_funcs->p_vkCreateSwapchainKHR((VkDevice)UlongToPtr(params->device), &pCreateInfo_host, (const VkAllocationCallbacks *)UlongToPtr(params->pAllocator), (VkSwapchainKHR *)UlongToPtr(params->pSwapchain));
++    params->result = wine_vkCreateSwapchainKHR((VkDevice)UlongToPtr(params->device), &pCreateInfo_host, (const VkAllocationCallbacks *)UlongToPtr(params->pAllocator), (VkSwapchainKHR *)UlongToPtr(params->pSwapchain));
+     free_conversion_context(ctx);
+     return STATUS_SUCCESS;
+ }
+@@ -61877,7 +62157,7 @@
+     if (!params->device)
+         return STATUS_SUCCESS;
+ 
+-    vk_funcs->p_vkDestroyDevice(params->device, params->pAllocator);
++    wine_vkDestroyDevice(params->device, params->pAllocator);
+     return STATUS_SUCCESS;
+ }
+ #endif /* _WIN64 */
+@@ -61895,7 +62175,7 @@
+     if (!params->device)
+         return STATUS_SUCCESS;
+ 
+-    vk_funcs->p_vkDestroyDevice((VkDevice)UlongToPtr(params->device), (const VkAllocationCallbacks *)UlongToPtr(params->pAllocator));
++    wine_vkDestroyDevice((VkDevice)UlongToPtr(params->device), (const VkAllocationCallbacks *)UlongToPtr(params->pAllocator));
+     return STATUS_SUCCESS;
+ }
+ 
+@@ -62397,7 +62677,7 @@
+ 
+     TRACE("%p, 0x%s, %p\n", params->device, wine_dbgstr_longlong(params->queryPool), params->pAllocator);
+ 
+-    vulkan_device_from_handle(params->device)->p_vkDestroyQueryPool(vulkan_device_from_handle(params->device)->host.device, params->queryPool, NULL);
++    wine_vkDestroyQueryPool(params->device, params->queryPool, params->pAllocator);
+     return STATUS_SUCCESS;
+ }
+ #endif /* _WIN64 */
+@@ -62413,7 +62693,7 @@
+ 
+     TRACE("%#x, 0x%s, %#x\n", params->device, wine_dbgstr_longlong(params->queryPool), params->pAllocator);
+ 
+-    vulkan_device_from_handle((VkDevice)UlongToPtr(params->device))->p_vkDestroyQueryPool(vulkan_device_from_handle((VkDevice)UlongToPtr(params->device))->host.device, params->queryPool, NULL);
++    wine_vkDestroyQueryPool((VkDevice)UlongToPtr(params->device), params->queryPool, (const VkAllocationCallbacks *)UlongToPtr(params->pAllocator));
+     return STATUS_SUCCESS;
+ }
+ 
+@@ -68726,10 +69006,13 @@
+ static NTSTATUS thunk64_vkGetQueryPoolResults(void *args)
+ {
+     struct vkGetQueryPoolResults_params *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->firstQuery;
+ 
+     TRACE("%p, 0x%s, %u, %u, 0x%s, %p, 0x%s, %#x\n", params->device, wine_dbgstr_longlong(params->queryPool), params->firstQuery, params->queryCount, wine_dbgstr_longlong(params->dataSize), params->pData, wine_dbgstr_longlong(params->stride), params->flags);
+ 
+-    params->result = vulkan_device_from_handle(params->device)->p_vkGetQueryPoolResults(vulkan_device_from_handle(params->device)->host.device, params->queryPool, params->firstQuery, params->queryCount, params->dataSize, params->pData, params->stride, params->flags);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    params->result = vulkan_device_from_handle(params->device)->p_vkGetQueryPoolResults(vulkan_device_from_handle(params->device)->host.device, host_query_pool, host_query_index, params->queryCount, params->dataSize, params->pData, params->stride, params->flags);
+     return STATUS_SUCCESS;
+ }
+ #endif /* _WIN64 */
+@@ -68748,10 +69031,13 @@
+         VkQueryResultFlags flags;
+         VkResult result;
+     } *params = args;
++    VkQueryPool host_query_pool;
++    uint32_t host_query_index = params->firstQuery;
+ 
+     TRACE("%#x, 0x%s, %u, %u, 0x%s, %#x, 0x%s, %#x\n", params->device, wine_dbgstr_longlong(params->queryPool), params->firstQuery, params->queryCount, wine_dbgstr_longlong(params->dataSize), params->pData, wine_dbgstr_longlong(params->stride), params->flags);
+ 
+-    params->result = vulkan_device_from_handle((VkDevice)UlongToPtr(params->device))->p_vkGetQueryPoolResults(vulkan_device_from_handle((VkDevice)UlongToPtr(params->device))->host.device, params->queryPool, params->firstQuery, params->queryCount, params->dataSize, (void *)UlongToPtr(params->pData), params->stride, params->flags);
++    host_query_pool = wine_vk_resolve_query_pool(params->queryPool, &host_query_index);
++    params->result = vulkan_device_from_handle((VkDevice)UlongToPtr(params->device))->p_vkGetQueryPoolResults(vulkan_device_from_handle((VkDevice)UlongToPtr(params->device))->host.device, host_query_pool, host_query_index, params->queryCount, params->dataSize, (void *)UlongToPtr(params->pData), params->stride, params->flags);
+     return STATUS_SUCCESS;
+ }
+ 
+@@ -70755,7 +71041,7 @@
+ 
+     TRACE("%p, 0x%s, %u, %u\n", params->device, wine_dbgstr_longlong(params->queryPool), params->firstQuery, params->queryCount);
+ 
+-    vulkan_device_from_handle(params->device)->p_vkResetQueryPool(vulkan_device_from_handle(params->device)->host.device, params->queryPool, params->firstQuery, params->queryCount);
++    wine_vkResetQueryPool(params->device, params->queryPool, params->firstQuery, params->queryCount);
+     return STATUS_SUCCESS;
+ }
+ #endif /* _WIN64 */
+@@ -70772,7 +71058,7 @@
+ 
+     TRACE("%#x, 0x%s, %u, %u\n", params->device, wine_dbgstr_longlong(params->queryPool), params->firstQuery, params->queryCount);
+ 
+-    vulkan_device_from_handle((VkDevice)UlongToPtr(params->device))->p_vkResetQueryPool(vulkan_device_from_handle((VkDevice)UlongToPtr(params->device))->host.device, params->queryPool, params->firstQuery, params->queryCount);
++    wine_vkResetQueryPool((VkDevice)UlongToPtr(params->device), params->queryPool, params->firstQuery, params->queryCount);
+     return STATUS_SUCCESS;
+ }
+ 
+@@ -70783,7 +71069,7 @@
+ 
+     TRACE("%p, 0x%s, %u, %u\n", params->device, wine_dbgstr_longlong(params->queryPool), params->firstQuery, params->queryCount);
+ 
+-    vulkan_device_from_handle(params->device)->p_vkResetQueryPoolEXT(vulkan_device_from_handle(params->device)->host.device, params->queryPool, params->firstQuery, params->queryCount);
++    wine_vkResetQueryPoolEXT(params->device, params->queryPool, params->firstQuery, params->queryCount);
+     return STATUS_SUCCESS;
+ }
+ #endif /* _WIN64 */
+@@ -70800,7 +71086,7 @@
+ 
+     TRACE("%#x, 0x%s, %u, %u\n", params->device, wine_dbgstr_longlong(params->queryPool), params->firstQuery, params->queryCount);
+ 
+-    vulkan_device_from_handle((VkDevice)UlongToPtr(params->device))->p_vkResetQueryPoolEXT(vulkan_device_from_handle((VkDevice)UlongToPtr(params->device))->host.device, params->queryPool, params->firstQuery, params->queryCount);
++    wine_vkResetQueryPoolEXT((VkDevice)UlongToPtr(params->device), params->queryPool, params->firstQuery, params->queryCount);
+     return STATUS_SUCCESS;
+ }
+ 
+--- a/dlls/winevulkan/vulkan_thunks.h
++++ b/dlls/winevulkan/vulkan_thunks.h
+@@ -25,11 +25,16 @@
+ VkResult wine_vkCreateDebugReportCallbackEXT(VkInstance instance, const VkDebugReportCallbackCreateInfoEXT *pCreateInfo, const VkAllocationCallbacks *pAllocator, VkDebugReportCallbackEXT *pCallback);
+ VkResult wine_vkCreateDebugUtilsMessengerEXT(VkInstance instance, const VkDebugUtilsMessengerCreateInfoEXT *pCreateInfo, const VkAllocationCallbacks *pAllocator, VkDebugUtilsMessengerEXT *pMessenger);
+ VkResult wine_vkCreateDeferredOperationKHR(VkDevice device, const VkAllocationCallbacks *pAllocator, VkDeferredOperationKHR *pDeferredOperation);
++VkResult wine_vkCreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreateInfo *pCreateInfo, const VkAllocationCallbacks *pAllocator, VkDevice *pDevice);
+ VkResult wine_vkCreateInstance(const VkInstanceCreateInfo *pCreateInfo, const VkAllocationCallbacks *pAllocator, VkInstance *pInstance);
++VkResult wine_vkCreateQueryPool(VkDevice device, const VkQueryPoolCreateInfo *pCreateInfo, const VkAllocationCallbacks *pAllocator, VkQueryPool *pQueryPool);
++VkResult wine_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR *pCreateInfo, const VkAllocationCallbacks *pAllocator, VkSwapchainKHR *pSwapchain);
+ void wine_vkDestroyCommandPool(VkDevice device, VkCommandPool commandPool, const VkAllocationCallbacks *pAllocator);
+ void wine_vkDestroyDebugReportCallbackEXT(VkInstance instance, VkDebugReportCallbackEXT callback, const VkAllocationCallbacks *pAllocator);
+ void wine_vkDestroyDebugUtilsMessengerEXT(VkInstance instance, VkDebugUtilsMessengerEXT messenger, const VkAllocationCallbacks *pAllocator);
+ void wine_vkDestroyDeferredOperationKHR(VkDevice device, VkDeferredOperationKHR operation, const VkAllocationCallbacks *pAllocator);
++void wine_vkDestroyDevice(VkDevice device, const VkAllocationCallbacks *pAllocator);
++void wine_vkDestroyQueryPool(VkDevice device, VkQueryPool queryPool, const VkAllocationCallbacks *pAllocator);
+ VkResult wine_vkEnumerateDeviceLayerProperties(VkPhysicalDevice physicalDevice, uint32_t *pPropertyCount, VkLayerProperties *pProperties);
+ VkResult wine_vkEnumerateInstanceExtensionProperties(const char *pLayerName, uint32_t *pPropertyCount, VkExtensionProperties *pProperties);
+ VkResult wine_vkEnumerateInstanceVersion(uint32_t *pApiVersion);
+@@ -44,5 +49,7 @@
+ void wine_vkGetPhysicalDeviceExternalFenceProperties(VkPhysicalDevice physicalDevice, const VkPhysicalDeviceExternalFenceInfo *pExternalFenceInfo, VkExternalFenceProperties *pExternalFenceProperties);
+ void wine_vkGetPhysicalDeviceExternalFencePropertiesKHR(VkPhysicalDevice physicalDevice, const VkPhysicalDeviceExternalFenceInfo *pExternalFenceInfo, VkExternalFenceProperties *pExternalFenceProperties);
+ VkResult wine_vkGetSwapchainTimeDomainPropertiesEXT(VkDevice device, VkSwapchainKHR swapchain, VkSwapchainTimeDomainPropertiesEXT *pSwapchainTimeDomainProperties, uint64_t *pTimeDomainsCounter);
++void wine_vkResetQueryPool(VkDevice device, VkQueryPool queryPool, uint32_t firstQuery, uint32_t queryCount);
++void wine_vkResetQueryPoolEXT(VkDevice device, VkQueryPool queryPool, uint32_t firstQuery, uint32_t queryCount);
+ 
+ #endif /* __WINE_VULKAN_THUNKS_H */
+--- a/include/wine/vulkan_driver.h
++++ b/include/wine/vulkan_driver.h
+@@ -88,6 +88,35 @@
+ #include "wine/rbtree.h"
+ #include "wine/list.h"
+ 
++#include "winternl.h"
++#include "wine/unixlib.h"
++
++static inline BOOL vulkan_is_path_of_exile(void)
++{
++    const PEB *peb = NtCurrentTeb()->Peb;
++    const UNICODE_STRING *image;
++    const WCHAR *name, *end;
++    unsigned int len;
++    static const WCHAR * const names[] =
++    {
++        u"PathOfExileSteam.exe", u"PathOfExile.exe",
++        u"PathOfExile_x64Steam.exe", u"PathOfExile_x64.exe",
++    };
++
++    /* The native process parameters are initialized before any guest Vulkan call. */
++    if (!peb || !peb->ProcessParameters) return FALSE;
++    image = &peb->ProcessParameters->ImagePathName;
++    if (!image->Buffer) return FALSE;
++
++    end = image->Buffer + image->Length / sizeof(WCHAR);
++    name = end;
++    while (name > image->Buffer && name[-1] != '\\' && name[-1] != '/') --name;
++    len = end - name;
++    for (unsigned int i = 0; i < ARRAY_SIZE(names); ++i)
++        if (len == wcslen(names[i]) && !wcsnicmp(name, names[i], len)) return TRUE;
++    return FALSE;
++}
++
+ /* Wine internal vulkan driver version, needs to be bumped upon vulkan_funcs changes. */
+ #define WINE_VULKAN_DRIVER_VERSION 48
+ 

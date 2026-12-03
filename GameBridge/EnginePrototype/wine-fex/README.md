@@ -1,4 +1,194 @@
-# Native Wine/FEX integration status — 23 September 2026
+# Native Wine/FEX integration status — 12 October 2026
+
+## Path of Exile 2 on KosmicKrisp
+
+Wine reads the guest executable basename for the geometry-shader mask and
+FIFO default. It recognizes the Steam and standalone PoE2 executables, with
+or without the `_x64` suffix, regardless of case. Explicit
+`WINE_VULKAN_MASK_UNSUPPORTED_GEOMETRY_SHADER`,
+`WINE_VULKAN_FORCE_PRESENT_MODE`, and `WINE_VULKAN_FORCE_FIFO` values take
+precedence. See the [Vulkan patch](patches/wine-vulkan-kosmickrisp-poe2.patch)
+and [provider build recipe](build-native-provider.md).
+
+The inspected `PathOfExileSteam.exe` (SHA-256
+`dfc10ef7e4e4411df7418779c5467d804def225e80814be6ee88f96cbd10dcca`) looks
+up `wine_get_version` in `ntdll.dll`. At RVA `0x113537`, startup calls
+the detector and passes the result directly to the Deck settings initializer
+at RVA `0x213d5a0`. A successful symbol lookup sets the Deck flag and triggers
+the graphics defaults when the game recreates its settings. The detector
+does not read the `SteamDeck` environment variable. GameBridge leaves Wine's
+export and the game's executable intact.
+
+## Steam browser stability on Apple Silicon — 26 November 2026
+
+The private 0.3.9 provider runs Steam's 64-bit Chromium renderers with
+`--js-flags=--jitless`. On 0.3.8 the desktop repeatedly reloaded while
+Steam's main process stayed alive. Disabling GPU acceleration produced a
+black window. Interpreter mode retains GPU rendering for the Library and Store.
+
+To reproduce the 0.3.9 change from the 0.3.8 Wine sources, apply the
+[Steam renderer patch](patches/wine-steam-renderer-jitless.patch) with
+`patch -p1` in the Wine source tree, rebuild `dlls/ntdll/ntdll.so`, and
+stage it as `lib/wine/aarch64-unix/ntdll.so` before packaging the provider.
+The switch applies to renderer children of Steam's bundled 64-bit web helper.
+Explicit JavaScript flags take precedence.
+
+**16 October 2026:** the Apple 4 KB process-mode route below is retired — macOS
+rejects 4 KB mode for every native ARM64 image. The memory-protection blocker is
+now planned as software-enforced 4 KB guest protection on 16 KB pages; see the
+[software page protection plan](SOFTWARE-PAGE-PROTECTION.md).
+
+## Clean isolated provider — 12 October 2026
+
+The user has selected the native macOS 28 path. A source audit confirms a
+memory-protection blocker in the frozen provider: Wine unions guest 4 KiB
+permissions within each 16 KiB host page, and FEX emits direct host memory
+accesses. A RO/NOACCESS guest page beside a RW guest page can therefore remain
+hardware-accessible. This is a source-level incompatibility; no new runtime
+result is claimed. The next provider needs actual supported Apple 4 KB process
+mode, valid provisioning and per-process/child enforcement. See the updated
+[completion plan](../../COMPLETION-PLAN.md) and [platform fixture](../loader/README.md).
+
+The separate [x18 restore candidate](patches/wine-portable-x18-restore-candidate.json)
+preserves physical Darwin x18 in two portable-mode signal-context restoration
+loops. Exact private baseline/candidate ARM64 objects compiled and an independent
+disassembly review verified both skip/store paths. It is unapplied to the frozen
+provider and does not fix the memory model or dispatcher suspension race.
+
+The new [4 KB process candidate](patches/wine-native-4k-process-candidate.json)
+checks actual task/libc pages before ntdll, permits only one public-mode
+self-reexec, requests the mode for PE-child replacements, and adds a secondary
+memory-init guard. All three exact private ARM64 translation units compile and
+independent review passes. Original arguments and IPC setup are retained;
+returned failures terminate. This remains a separate unapplied candidate.
+The [source audit](patches/wine-native-4k-process-audit.md) records exact Wine/FEX
+identities and pinned Apple kernel evidence, including production-provisioning
+limits and uncovered Unix-server/shared-graphics gates.
+
+The [offline provider builder](build-native-provider.md) completed a clean Wine
+build/install, full FEX build and paired ARM64EC/native DXMT build, with all three
+candidate patches applied only to copied sources. Rebuilt GMP/Nettle/GnuTLS/
+FreeType and every final native image declare macOS14.0. The experimental local
+provider has 1,232 inventoried components plus `provider.json`, 102 notice paths, 51 ARM64 Mach-O checks,
+757 Windows-image checks and a 351,097,507-byte gzip archive. Original active
+source and engine folders remain untouched.
+
+The [build receipt](../../.build-artifacts/native-provider-clean-build/build-state.json)
+and [package receipt](../../.build-artifacts/native-provider-clean-build/provider.package-result.json)
+bind the exact components. A fresh [compiled static audit](../../.build-artifacts/verification/native-static-exports-clean/result.json)
+matches the new exports/imports, both 135-slot tables, the regular packaged
+portable loader and 57 non-system dependency resolutions. GameBridge's packaged
+CLI passively verifies all files and keeps launching disabled. These checks do
+not execute the loader, dispatch calls or renderer.
+
+The real archive also passed [file-only installer integration against the final Core](../../.build-artifacts/native-installer-integration-current-core-20261012/integration-result.json):
+initial install, cached no-op, damage detection, repair with an intact backup,
+quarantine, metadata-only version promotion, atomic rollback and redo. All 1,232
+components and the manifest verify across 13 checkpoints, with no prefixes or download sessions. The
+check used controlled process-group supervision and a proven local transport
+guard; an additional OS sandbox was unavailable and is not claimed.
+
+The archive also passes bounded gzip/tar validation and authenticated update
+verification with a public RFC8032 fixture key through system CryptoKit and the
+final packaged CLI. Tampering is rejected; no owner trust keys, runtime execution
+or publication is involved ([receipt](../../.build-artifacts/verification/native-update-final-prefix/result.json)).
+
+[Preferred sources and notices](../../.build-artifacts/native-provider-source-materials/source-materials.json)
+are captured in 75,307 files and bound to the final receipts/archive. Exact
+compiler-runtime source closure and owner licensing decisions remain unresolved.
+The current captured recipe includes later status-only changes, so this is not
+a bit-reproducible execution claim. See [release provenance](../../Release/NATIVE-SOURCE-PROVENANCE.md).
+
+No Wine runtime, fixture executable, Steam, game or app GUI launched. Engine
+execution, cross-process displayed pixels/lifecycle, normal Steam browser,
+gameplay, performance and OS compatibility remain unverified. `experimental`
+stays true and activation remains blocked. The source-check records below
+describe the earlier syntax-only milestone; their linking limitations are
+superseded by the clean build and static evidence above.
+
+## Isolated candidate source checks — 12 October 2026
+
+The revised [combined fixture builder](build-fixture.md) defaults to a passive
+plan and requires a fresh workspace output for compilation. The final authored
+AMD64 PE32+ [build receipt](../../.build-artifacts/verification/native-combined-fixture-final/build-result.json)
+binds unchanged source/helper/compiler/header inputs; no fixture executed.
+
+The new [packaged acceptance runner](run-packaged-acceptance.py) also defaults to
+passive planning. Twenty-three synthetic/system-worker checks and independent
+review cover receipt/inventory guards, private prefixes, bounded logs, owned
+cleanup and final-integrity failures. [Actual passive plans](../../.build-artifacts/packaged-acceptance-verification-final2/verification-result.json)
+each verify all 1,232 frozen-provider files without creating a prefix or running
+Wine. The current protection blocker is explicit and cannot be reported as full
+API acceptance. Historical cross-process receipts with weaker provenance are
+passive-only. A later explicitly authorized runtime phase still needs a rebuilt
+4 KB provider and independent displayed-pixel/lifecycle acceptance.
+
+The [foreign top-level DXMT/Wine bridge candidate](patches/dxmt-cross-process-top-level-candidate.json)
+and [Wine image-identity candidate](patches/wine-image-identity-candidate.json)
+remain experimental and unapplied to the active source trees. Their patch
+identities and all eight pinned base-source hashes matched before isolated
+checks; those active source hashes were unchanged afterward.
+
+Eight bounded checks passed using candidate copies in workspace-owned scratch:
+
+| Target | Checked source or ABI | Passes |
+| --- | --- | --- |
+| Darwin ARM64 Wine | `virtual.c`, `window.c`, `cocoa_window.m` | 3 |
+| Darwin ARM64 DXMT | `winemetal_unix.c` | 1 |
+| ARM64EC Windows DXMT | `winemetal_thunks.c`, `d3d11_swapchain.cpp` | 2 |
+| Darwin ARM64 and ARM64EC Windows | Thunk handle widths, record sizes/alignment/offsets and remote API signatures | 2 |
+
+The checks used Apple clang 21 and the installed LLVM-MinGW ARM64EC compiler
+(`arm64ec-w64-windows-gnu`), with existing read-only headers. The C++ check
+initially lacked private headers in its scratch overlay; preserving the original
+read-only include directories and copying `Metal.hpp` resolved that tooling
+issue. Exact compiler arguments, outputs, exits and those attempts are retained
+in the local [source-check receipt](../../.build-artifacts/verification/native-candidate-compile-sltnr6f3/result.json).
+The earlier [patch dry-run receipt](../../.build-artifacts/verification/native-patch-dry-run.json)
+records clean applicability with zero fuzz and no reported offsets.
+
+The account-free [cross-process graphics fixture](cross-process-graphics.c) also
+compiled as AMD64 PE32+ with warnings treated as errors, using the existing Zig
+toolchain and workspace-only caches. Its [build receipt](../../.build-artifacts/verification/cross-process-fixture.wWEu3l/build-result.json)
+records source/compiler hashes. The executable was never run; this establishes
+fixture compilation, not engine or displayed-pixel behavior.
+
+These passes establish source syntax/type compatibility and the asserted thunk
+layouts on the two checked targets. At that milestone, full architecture builds,
+linking and exported symbols were unverified; the later clean build above now
+supplies that offline evidence. Dispatch behavior, cross-process lifecycle,
+displayed pixels and portability remain unverified. No runtime, Steam, game, probe or fixture
+executable ran in these checks. The candidate still supports only an opt-in
+windowed foreign top-level HWND; child HWNDs and foreign fullscreen remain
+unsupported. Owner attachment acknowledgement, release-message failure, display
+transitions and OS private-interface compatibility still require validation.
+
+The driver, copied sources, receipts and logs under `GameBridge/.build-artifacts/verification`
+are ignored local evidence. They are not shipped tooling or engine artifacts.
+No complete provider had been prepared at that source-only milestone. The later
+clean provider is prepared but remains experimental, unaccepted and launch-blocked.
+
+The [portable installed-layout candidate](patches/wine-portable-layout-candidate.json)
+addresses a separate source-level packaging mismatch. With exact
+`WINE_GAMEBRIDGE_PORTABLE=1` on Darwin ARM64, installed ntdll chooses the canonical
+`bin_dir/wine` as its child loader and requires a regular executable. Build-tree
+development retains the canonical `loader/wine-16k-standard` path with the same
+validation. A real packaged `wine/bin/wine` loads
+`wine/lib/wine/aarch64-unix/ntdll.so`; invalid or unloadable selected package
+libraries terminate with a clear diagnostic. These paths never consume Wine's
+rewritten DOS `WINELOADER` value. Nonportable lookup behavior is retained.
+
+Independent review and two further isolated Darwin ARM64 syntax checks passed
+for `ntdll/unix/loader.c` and `loader/main.c`; their active base hashes are
+unchanged. The local [portable-layout receipt](../../.build-artifacts/verification/native-portable-layout-syntax-_nuxswwr/result.json)
+retains exact compiler arguments and expanded recorded directory macros. The
+candidate remains unapplied to active sources. Relinking and static package
+dependency checks subsequently passed in the isolated provider. Alternate-
+architecture loaders and relocated runtime child/image identity checks remain
+pending. Canonical regular-file checks alone do not establish package
+confinement or protect against later replacement.
+
+## Historical runtime evidence — 6 October 2026
 
 **An x86-64 Windows program now runs through FEX on the native ARM64 Wine host,
 without Rosetta.** The x86_64 smoke fixture starts a second thread, checks thread
@@ -12,10 +202,138 @@ development runtime, not a replacement for the app's existing runtime.
 translated by FEX creates a feature level 11_0 device, compiles and runs Shader
 Model 5 shaders with correct pixels, presents 5,714 frames without device loss
 (present p50 1.4 ms, p99 8.3 ms) and passes all nine pixel checks across
-resizing and swap-chain recreation. Steam's client and Chromium browser run
-without crashing; Steam's window was black before Direct3D existed and has not
-been rechecked with DXMT. CS2 has not been run with DXMT yet. Input, audio,
-32-bit programs and performance remain unverified.
+resizing and swap-chain recreation. Steam reaches its sign-in window, but its
+browser still has a rendering/startup blocker. The recorded checks are below. Playable
+CS2 rendering, input, audio, online play and performance remain unverified.
+
+## CS2 startup through the native engine — 6 October 2026
+
+The current host, wineserver, Unix ntdll and DXMT Unix bridge are thin ARM64
+Mach-O binaries. A fresh isolated `codex-native-cs2` prefix boots successfully;
+the x64 thread/TLS/LastError fixture and DXMT's nine resize/recreation pixel
+checks pass again. These checks do not establish that CS2 is playable.
+
+CS2's executable now reaches its 1280×720 `SDL_app` window and DXMT feature
+level 11_1 device creation. Two path problems had prevented this:
+
+- Starting through the long development `Z:` path triggers CRT fail-fast
+  `c0000409`, parameter 5, during a 260-character path concatenation. The bounded
+  `debug-startup.c` fixture captures the guest context and reaps its own child.
+- A short `C:\CS2` Unix directory symlink gets past that failure but breaks
+  Source2's ancestor search. Wine advertises the directory as a reparse point,
+  while querying its reparse data fails; CS2 falls back to the executable
+  directory and cannot find `csgo\gameinfo.gi`.
+
+Map a DOS drive directly to the **whole installation**, not its `game` folder.
+For example, map `G:` to `Counter-Strike Global Offensive` and launch
+`G:\game\bin\win64\cs2.exe`. Mapping the `game` folder as the drive root
+fails the game's requirement that `game` and `content` be sibling paths.
+For a genuine Steam launch, map `S:` to the Steam installation's **parent** and
+use `S:\Steam\steam.exe -applaunch 730`; this also keeps Steam's game path short.
+Putting Steam at the drive root causes its updater to report insufficient free
+space on this engine despite ample disk space. The parent mapping avoids that
+error and completes the ordinary manifest and executable-checksum verification.
+
+`run-native-cs2.py` performs that isolated setup and launch, verifies FEX's
+receipt, preserves Steam launch handoffs, and stops the selected native prefix
+at the session deadline or interruption. It refuses to overwrite an existing
+`S:` mapping to another directory. From the repository root:
+
+Preview the launch without starting Steam, Wine or the game:
+
+```sh
+python3 GameBridge/EnginePrototype/wine-fex/run-native-cs2.py --dry-run \
+  --steam-dir 'work/gamebridge-data/prefixes/steam/drive_c/Program Files (x86)/Steam' \
+  --prefix codex-native-cs2 --timeout 600 --software-steam-browser
+```
+
+The JSON reports the planned command, prefix bootstrap requirement, `S:` mapping,
+DXMT path and session deadline. It checks installation paths and mapping
+collisions without creating or changing the prefix. Runtime, FEX receipts and
+DXMT artifacts remain unverified by this preview.
+
+To run the bounded experimental session:
+
+```sh
+python3 GameBridge/EnginePrototype/wine-fex/run-native-cs2.py \
+  --steam-dir 'work/gamebridge-data/prefixes/steam/drive_c/Program Files (x86)/Steam' \
+  --prefix codex-native-cs2 --timeout 600 --software-steam-browser
+```
+
+Arguments after `--` replace the default windowed CS2 arguments. The optional
+software-browser flag affects Steam CEF only; DXMT remains enabled for the game.
+Repeatable `--steam-arg=ARG` options add Steam flags before `-applaunch`; they do
+not become CS2 arguments.
+A launcher exit code is not a gameplay acceptance result.
+
+Direct CS2 startup then reports that it cannot determine the Steam client
+directory. Starting the genuine Steam client registers `SteamPath` and the
+client DLLs in the isolated prefix and reaches `Sign in to Steam`. Steam's
+hardware browser hits DXMT's explicit unsupported cross-process swapchain
+path. `-cef-disable-gpu -cef-disable-gpu-compositing` avoids that specific
+error, but the user confirmed that the software-browser sign-in window is
+blank/black. An authenticated game session is still unverified. Native
+`PrintWindow` captures are black and do not establish what
+Metal presents on the Mac screen.
+
+The bounded `gdi-window-probe.c` fixture paints and reads back the expected
+pixel on both native ARM64 and translated x64. Both exit 0 with prefix cleanup
+0. This establishes basic owned-window GDI painting through both paths; it
+does not establish physical Mac display correctness or CEF browser painting.
+
+The existing browser forwarder also passes a synthetic x64 helper test on this
+native engine: literal/empty/Unicode arguments and child exit status are preserved;
+after bounded termination its dummy child is absent before prefix cleanup.
+Evidence is `20261006-214354-96166-codex-native-browser-fixture` and
+`20261006-214424-96288-codex-native-browser-fixture` / `20261006-214427-96308-codex-native-browser-fixture`.
+This does not establish that the actual CEF browser works. A live Steam
+single-process trial has not been performed; that mode reduces browser process
+isolation and is not enabled by the native launcher.
+
+`probe-native-steam-browser.py` prepares that experiment as a dry run by
+default. It takes the same explicit Steam directory and native prefix, plus
+`--wrapper` pointing to the compiled `Tools/steam-browser-probe.c` forwarder.
+Only `--run-experiment` permits replacement. The experiment adds browser
+`--disable-gpu --single-process` and Steam `-noverifyfiles` for that session;
+the latter skips startup verification so Steam does not immediately replace
+the diagnostic helper. These are experimental isolation/verification changes,
+not shipping defaults.
+
+The driver backs up the official executable, refuses running Windows Steam
+or CS2 sessions, and stops/waits for its native prefix before restoration.
+It retains displaced files in recorded recovery paths and publishes files
+exclusively so concurrent updater/user replacements are preserved. Cleanup
+failures produce `recovery-required` with the backup location. All 27 offline
+tests pass, including interruption, updater races and process-check failure;
+the real already-stopped-prefix cleanup and read-only validation also pass.
+These checks establish experiment preparation, not actual browser usability.
+
+The repeated tier0 allocation failures are followed by successful same-size
+unbounded allocations. They are consistent with address-range capability
+probes, rather than proof of exhausted RAM or the observed startup blocker.
+
+Evidence under `work/gamebridge-wine-fex/portable-runs`:
+
+| Check | Receipt / log directory |
+| --- | --- |
+| Fresh native prefix boot, exit 0 | `20261006-203151-55126-codex-native-cs2` |
+| FEX x64 thread/TLS/LastError pass, exit 0 | `20261006-203239-55505-codex-native-cs2` |
+| DXMT nine pixel checks pass, exit 0 | `20261006-203319-56180-codex-native-cs2` |
+| Long-path CRT fail-fast captured; child reaped | `20261006-203953-59956-codex-native-cs2` |
+| Directory-symlink root search / failed gameinfo lookup | `20261006-205040-66909-codex-native-cs2` |
+| Correct full-install drive mapping; SDL window / D3D11 device | `20261006-205139-67538-codex-native-cs2` |
+| Actual Steamworks error dialog labels | `20261006-205418-69725-codex-native-cs2` |
+| Genuine Steam sign-in; unsupported cross-process browser swapchain | `20261006-205505-70228-codex-native-cs2` |
+| Software browser flags; sign-in window exists | `20261006-205619-71155-codex-native-cs2` |
+| Steam in a short subdirectory; normal update verification, no false free-space error | `20261006-210253-74885-codex-native-cs2` |
+| Final native helper reaches sign-in; 60-second deadline exits 124 and cleanup exits 0 | `20261006-210448-76304-codex-native-cs2`, `20261006-210549-77044-codex-native-cs2` |
+| Software browser blank/black, confirmed by user | `20261006-214749-97923-codex-native-cs2` |
+| Native ARM64 GDI owned-window pixel pass | `20261006-215656-3712-codex-native-browser-fixture` |
+| Translated x64 GDI owned-window pixel pass | `20261006-215715-3878-codex-native-browser-fixture` |
+
+Game binaries and graphics stages were not replaced. The app's existing runtime
+and normal Steam prefix were not promoted to this development engine. CS2 video
+configuration hashes remain unchanged after these startup checks.
 
 ## Direct3D 11 through DXMT — 1 October 2026
 

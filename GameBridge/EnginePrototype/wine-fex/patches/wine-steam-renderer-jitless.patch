@@ -1,0 +1,75 @@
+--- a/dlls/ntdll/unix/env.c
++++ b/dlls/ntdll/unix/env.c
+@@ -1993,6 +1993,31 @@
+ }
+ 
+ 
++/* Run Steam's browser UI under V8's interpreter on native Apple Silicon Wine.
++ * Only renderer children need this. Leave explicit V8 flags and game processes alone. */
++static BOOL gamebridge_steam_renderer( const UNICODE_STRING *image )
++{
++#if defined(__APPLE__) && defined(__aarch64__)
++    static const WCHAR suffix[] = u"\\bin\\cef\\cef.win64\\steamwebhelper.exe";
++    unsigned int length = image->Length / sizeof(WCHAR);
++    BOOL renderer = FALSE;
++    int i;
++
++    if (length < ARRAY_SIZE(suffix) - 1 ||
++        wcsnicmp( image->Buffer + length - (ARRAY_SIZE(suffix) - 1), suffix, ARRAY_SIZE(suffix) - 1 ))
++        return FALSE;
++
++    for (i = 2; i < main_argc; i++)
++    {
++        if (!strcmp( main_argv[i], "--js-flags" ) || !strncmp( main_argv[i], "--js-flags=", 11 )) return FALSE;
++        if (!strcmp( main_argv[i], "--type=renderer" )) renderer = TRUE;
++    }
++    return renderer;
++#else
++    return FALSE;
++#endif
++}
++
+ /*************************************************************************
+  *		init_startup_info
+  */
+@@ -2005,6 +2030,8 @@
+     struct startup_info_data *info;
+     UNICODE_STRING nt_name;
+     USHORT machine;
++    static const WCHAR jitless[] = u" --js-flags=--jitless";
++    SIZE_T extra = 0;
+     BOOL debugged;
+ 
+     if (!startup_info_size)
+@@ -2037,6 +2064,8 @@
+ 
+     nt_name.Buffer = (WCHAR *)(info + 1);
+     nt_name.Length = info->imagepath_len;
++    if (info->cmdline_len <= 0xfffe - sizeof(jitless) && gamebridge_steam_renderer( &nt_name ))
++        extra = sizeof(jitless) - sizeof(WCHAR);
+     status = load_main_exe( &nt_name, machine );
+     if (!NT_SUCCESS(status))
+     {
+@@ -2050,7 +2079,7 @@
+             + info->imagepath_len + sizeof(WCHAR)
+             + MAX_PATH * sizeof(WCHAR)  /* curdir */
+             + info->dllpath_len + sizeof(WCHAR)
+-            + info->cmdline_len + sizeof(WCHAR)
++            + info->cmdline_len + extra + sizeof(WCHAR)
+             + info->title_len + sizeof(WCHAR)
+             + info->desktop_len + sizeof(WCHAR)
+             + info->shellinfo_len + sizeof(WCHAR)
+@@ -2093,6 +2122,13 @@
+ 
+     if (info->dllpath_len) copy_unicode_string( &src, &dst, &params->DllPath, info->dllpath_len );
+     copy_unicode_string( &src, &dst, &params->CommandLine, info->cmdline_len );
++    if (extra)
++    {
++        memcpy( dst - 1, jitless, sizeof(jitless) );
++        dst += extra / sizeof(WCHAR);
++        params->CommandLine.Length += extra;
++        params->CommandLine.MaximumLength += extra;
++    }
+     copy_unicode_string( &src, &dst, &params->WindowTitle, info->title_len );
+     copy_unicode_string( &src, &dst, &params->Desktop, info->desktop_len );
+     copy_unicode_string( &src, &dst, &params->ShellInfo, info->shellinfo_len );
