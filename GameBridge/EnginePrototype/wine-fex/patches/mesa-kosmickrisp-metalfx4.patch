@@ -1,0 +1,83 @@
+diff --git a/src/kosmickrisp/bridge/meson.build b/src/kosmickrisp/bridge/meson.build
+index 03ba43b..2b1e11c 100644
+--- a/src/kosmickrisp/bridge/meson.build
++++ b/src/kosmickrisp/bridge/meson.build
+@@ -19,6 +19,7 @@ if host_machine.system() == 'darwin'
+     'mtl_device.m',
+     'mtl_encoder.m',
+     'mtl_heap.m',
++    'mtl_metalfx.m',
+     'mtl_render_state.m',
+     'mtl_residency_set.m',
+     'mtl_sampler.m',
+@@ -54,7 +55,7 @@ mtl_bridge_dependencies = [
+ if host_machine.system() == 'darwin'
+   mtl_bridge_dependencies += dependency(
+     'appleframeworks',
+-    modules : ['Foundation']
++    modules : ['Foundation', 'Metal', 'MetalFX']
+   )
+ endif
+ 
+diff --git a/src/kosmickrisp/bridge/mtl_bridge.h b/src/kosmickrisp/bridge/mtl_bridge.h
+index 2e5f83e..5a57bc9 100644
+--- a/src/kosmickrisp/bridge/mtl_bridge.h
++++ b/src/kosmickrisp/bridge/mtl_bridge.h
+@@ -38,6 +38,19 @@
+ 
+ mtl_texture *mtl_drawable_get_texture(void *drawable_ptr);
+ 
++bool mtl_encode_metalfx_temporal(mtl_device *dev_handle,
++                                 mtl_compiler *compiler_handle,
++                                 mtl_command_buffer *cmd_buf_handle,
++                                 mtl_texture *color_handle,
++                                 mtl_texture *depth_handle,
++                                 mtl_texture *motion_handle,
++                                 mtl_texture *output_handle,
++                                 uint32_t in_w, uint32_t in_h,
++                                 uint32_t out_w, uint32_t out_h,
++                                 float jitter_x, float jitter_y,
++                                 float mv_scale_x, float mv_scale_y,
++                                 bool reset, bool depth_reversed);
++
+ void *mtl_retain(void *handle);
+ void mtl_release(void *handle);
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index ed10963..526eaf3 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -1358,6 +1358,33 @@ kk_CmdInsertDebugUtilsLabelEXT(VkCommandBuffer _commandBuffer,
+    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+    struct kk_physical_device *pdev = kk_device_physical(dev);
+ 
++   if (pLabelInfo && pLabelInfo->pLabelName &&
++       strncmp(pLabelInfo->pLabelName, "__GAMEBRIDGE_METALFX4__:", 24) == 0) {
++      unsigned long long c_h = 0, d_h = 0, m_h = 0, o_h = 0;
++      unsigned int in_w = 0, in_h = 0, out_w = 0, out_h = 0, reset = 0, rev = 1;
++      float jx = 0.0f, jy = 0.0f, mvx = 1.0f, mvy = 1.0f;
++      if (sscanf(pLabelInfo->pLabelName + 24,
++                 "c=%llx,d=%llx,m=%llx,o=%llx,iw=%u,ih=%u,ow=%u,oh=%u,jx=%f,jy=%f,mvx=%f,mvy=%f,r=%u,rev=%u",
++                 &c_h, &d_h, &m_h, &o_h, &in_w, &in_h, &out_w, &out_h,
++                 &jx, &jy, &mvx, &mvy, &reset, &rev) == 14) {
++         VK_FROM_HANDLE(kk_image, c_img, (VkImage)c_h);
++         VK_FROM_HANDLE(kk_image, d_img, (VkImage)d_h);
++         VK_FROM_HANDLE(kk_image, m_img, (VkImage)m_h);
++         VK_FROM_HANDLE(kk_image, o_img, (VkImage)o_h);
++         if (c_img && d_img && m_img && o_img && cmd->metal.cmd_buf) {
++            cs_end(cmd);
++            mtl_encode_metalfx_temporal(
++               dev->mtl_handle, dev->mtl_compiler_handle, cmd->metal.cmd_buf,
++               c_img->planes[0].mtl_handle, d_img->planes[0].mtl_handle,
++               m_img->planes[0].mtl_handle, o_img->planes[0].mtl_handle,
++               in_w, in_h, out_w, out_h, jx, jy, mvx, mvy,
++               reset != 0, rev != 0);
++            kk_cmd_barrier(cmd, kk_enabled_stages(dev), kk_enabled_stages(dev));
++         }
++      }
++      return;
++   }
++
+    if (pdev->settings.gpu_capture_enabled &&
+        !pdev->settings.gpu_capture_immediately) {
+       if (!dev->gpu_capture_active &&
