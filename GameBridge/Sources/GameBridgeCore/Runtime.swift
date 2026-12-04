@@ -272,6 +272,9 @@ public struct CommandPlan {
             args += steamGameFlags
             args += ["-applaunch", profile.steamID]
             args += profile.launchArguments
+            if profile.steamID == "2694490", !profile.launchArguments.contains("--enable-dx12-pso-cache") {
+                args.append("--enable-dx12-pso-cache")
+            }
         }
         let plan = wine(paths, arguments: args, metalFX: install ? nil : metalFX)
         var environment = plan.environment
@@ -279,6 +282,12 @@ public struct CommandPlan {
             let overrides = ProcessInfo.processInfo.environment
             environment["WINE_VULKAN_MASK_UNSUPPORTED_GEOMETRY_SHADER"] =
                 overrides["WINE_VULKAN_MASK_UNSUPPORTED_GEOMETRY_SHADER"] ?? "1"
+            if let caps = paths.providerManifest?.graphicsCapabilities, caps.contains("vkd3d-d3d12-metal") {
+                environment["WINEDLLOVERRIDES"] = mergeDLLOverrides(
+                    environment["WINEDLLOVERRIDES"] ?? "",
+                    with: "d3d12,d3d12core,dxgi,libxess=n,b"
+                )
+            }
         }
         return CommandPlan(executable: plan.executable, arguments: plan.arguments, environment: environment,
                            activity: install ? .steam : .game)

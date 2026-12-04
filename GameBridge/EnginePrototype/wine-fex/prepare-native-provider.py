@@ -47,6 +47,7 @@ APP_MINIMUM_OS = (14, 0, 0)
 DXMT_DLLS = ("d3d11.dll", "dxgi.dll", "d3d10core.dll", "winemetal.dll")
 VKD3D_DLLS = ("d3d12.dll", "d3d12core.dll")
 VKD3D_STAGE_DLLS = ("d3d12.dll", "d3d12core.dll", "dxgi.dll")
+VKD3D_OPTIONAL_DLLS = ("libxess.dll",)
 HOST_DYLIBS = ("libgnutls.30.dylib", "libfreetype.6.dylib", "libgmp.10.dylib", "libhogweed.7.dylib")
 VULKAN_LOADERS = ("libvulkan.1.dylib", "libvulkan.dylib")
 VULKAN_UNIXLIB = "wine/lib/wine/aarch64-unix/winevulkan.so"
@@ -839,6 +840,9 @@ def inspect_inputs(args):
             })
         manifest["environment"]["WINEDLLOVERRIDES"] += ";d3d12,d3d12core=n"
         manifest["environment"]["VKD3D_FEATURE_LEVEL"] = "12_0"
+        if "vkd3d/aarch64-windows/libxess.dll" in files:
+            manifest["environment"]["VKD3D_CONFIG"] = "debug_utils"
+            manifest["environment"]["WINEDLLOVERRIDES"] += ";libxess=n"
         if has_kosmickrisp(files, components):
             manifest["graphicsCapabilities"].extend(["vkd3d-d3d12-metal", "dxmt-d3d12-metal"])
     manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")
