@@ -1,14 +1,17 @@
 /*
- * GameBridge MetalFX 4 Temporal Scaler bridge for KosmicKrisp (Metal 4).
+ * GameBridge MetalFX 4 Temporal Scaler + Frame Interpolator bridge for KosmicKrisp (Metal 4).
  */
 #import <Foundation/Foundation.h>
+#import <QuartzCore/CAMetalLayer.h>
 #import <Metal/Metal.h>
 #import <MetalFX/MetalFX.h>
 
 #include "mtl_bridge.h"
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 struct gb_mfx_slot {
    uint32_t max_in_w;
@@ -28,6 +31,65 @@ static struct gb_mfx_slot g_mfx_slots[GB_MFX_SLOTS];
 static uint32_t g_mfx_next_slot = 0;
 static pthread_mutex_t g_mfx_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_mfx_logged_once = 0;
+
+/* Latest temporal frame inputs snapshotted for MTL4FXFrameInterpolator */
+struct gb_fg_state {
+   int env_checked;
+   int enabled;
+   int logged_once;
+   void *dev_ptr;
+   id<MTLTexture> last_depth;
+   id<MTLTexture> last_motion;
+   uint32_t in_w;
+   uint32_t in_h;
+   float jitter_x;
+   float jitter_y;
+   float mv_scale_x;
+   float mv_scale_y;
+   bool depth_reversed;
+   bool pending_reset;
+
+   /* Frame interpolator instance & history */
+   id<MTL4FXFrameInterpolator> fi;
+   id<MTLTexture> prev_color;
+   uint32_t fi_in_w;
+   uint32_t fi_in_h;
+   uint32_t fi_out_w;
+   uint32_t fi_out_h;
+   MTLPixelFormat fi_color_fmt;
+   MTLPixelFormat fi_depth_fmt;
+   MTLPixelFormat fi_motion_fmt;
+   bool prev_valid;
+   double last_present_time;
+
+   /* Metal 4 command ring for framegen */
+   id<MTL4CommandAllocator> allocs[4];
+   id<MTLResidencySet> res_set;
+   id<MTL4CommandQueue> res_queue;
+   id<MTLSharedEvent> event;
+   uint64_t seq;
+};
+
+static struct gb_fg_state g_fg;
+
+static double
+now_seconds(void)
+{
+   struct timespec ts;
+   clock_gettime(CLOCK_MONOTONIC, &ts);
+   return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+static int
+fg_is_enabled(void)
+{
+   if (!g_fg.env_checked) {
+      const char *v = getenv("GAMEBRIDGE_METALFX_FRAME_GEN");
+      g_fg.enabled = (v && strcmp(v, "1") == 0) ? 1 : 0;
+      g_fg.env_checked = 1;
+   }
+   return g_fg.enabled;
+}
 
 bool
 mtl_encode_metalfx_temporal(mtl_device *dev_handle,
@@ -100,7 +162,6 @@ mtl_encode_metalfx_temporal(mtl_device *dev_handle,
 
          scaler = [desc newTemporalScalerWithDevice:dev compiler:compiler];
          if (!scaler) {
-            /* Fallback without dynamic inputContentProperties if format/scale rejected */
             desc.inputContentPropertiesEnabled = NO;
             desc.inputWidth = in_w;
             desc.inputHeight = in_h;
@@ -145,6 +206,21 @@ mtl_encode_metalfx_temporal(mtl_device *dev_handle,
 
       [scaler encodeToCommandBuffer:cmd_buf];
 
+      /* Snapshot depth + motion for MTL4FXFrameInterpolator if frame gen is enabled */
+      if (fg_is_enabled()) {
+         g_fg.dev_ptr = dev_handle;
+         g_fg.last_depth = depth;
+         g_fg.last_motion = motion;
+         g_fg.in_w = in_w;
+         g_fg.in_h = in_h;
+         g_fg.jitter_x = jitter_x;
+         g_fg.jitter_y = jitter_y;
+         g_fg.mv_scale_x = mv_scale_x;
+         g_fg.mv_scale_y = mv_scale_y;
+         g_fg.depth_reversed = depth_reversed;
+         if (reset) g_fg.pending_reset = true;
+      }
+
       if (!g_mfx_logged_once) {
          g_mfx_logged_once = 1;
          fprintf(stderr,
@@ -155,5 +231,222 @@ mtl_encode_metalfx_temporal(mtl_device *dev_handle,
       }
       pthread_mutex_unlock(&g_mfx_lock);
       return true;
+   }
+}
+
+void
+mtl_metalfx_framegen_before_present(mtl_device *dev_handle,
+                                    mtl_compiler *compiler_handle,
+                                    mtl_command_queue *queue_handle,
+                                    void *drawable_ptr)
+{
+   if (!fg_is_enabled())
+      return;
+   if (!dev_handle || !compiler_handle || !queue_handle || !drawable_ptr)
+      return;
+
+   @autoreleasepool {
+      pthread_mutex_lock(&g_mfx_lock);
+      if (g_fg.dev_ptr != dev_handle || !g_fg.last_depth || !g_fg.last_motion) {
+         pthread_mutex_unlock(&g_mfx_lock);
+         return;
+      }
+
+      id<MTLDevice> dev = (__bridge id<MTLDevice>)dev_handle;
+      id<MTL4Compiler> compiler = (__bridge id<MTL4Compiler>)compiler_handle;
+      id<MTL4CommandQueue> queue = (__bridge id<MTL4CommandQueue>)queue_handle;
+      id<CAMetalDrawable> real_drawable = (__bridge id<CAMetalDrawable>)drawable_ptr;
+      id<MTLTexture> real_tex = real_drawable.texture;
+      CAMetalLayer *layer = real_drawable.layer;
+      if (!real_tex || !layer) {
+         pthread_mutex_unlock(&g_mfx_lock);
+         return;
+      }
+
+      uint32_t out_w = (uint32_t)real_tex.width;
+      uint32_t out_h = (uint32_t)real_tex.height;
+      uint32_t in_w = (uint32_t)g_fg.last_depth.width;
+      uint32_t in_h = (uint32_t)g_fg.last_depth.height;
+      MTLPixelFormat color_fmt = real_tex.pixelFormat;
+      MTLPixelFormat depth_fmt = g_fg.last_depth.pixelFormat;
+      MTLPixelFormat motion_fmt = g_fg.last_motion.pixelFormat;
+
+      /* Lazily initialize 4-slot Metal 4 command allocator ring */
+      if (!g_fg.event) {
+         g_fg.event = [dev newSharedEvent];
+         for (int i = 0; i < 4; i++)
+            g_fg.allocs[i] = [dev newCommandAllocator];
+      }
+
+      /* Recreate interpolator + prev_color if dimensions or formats changed */
+      if (!g_fg.fi || !g_fg.prev_color ||
+          g_fg.fi_out_w != out_w || g_fg.fi_out_h != out_h ||
+          g_fg.fi_in_w != in_w || g_fg.fi_in_h != in_h ||
+          g_fg.fi_color_fmt != color_fmt ||
+          g_fg.fi_depth_fmt != depth_fmt ||
+          g_fg.fi_motion_fmt != motion_fmt) {
+         MTLFXFrameInterpolatorDescriptor *desc = [MTLFXFrameInterpolatorDescriptor new];
+         desc.inputWidth = in_w;
+         desc.inputHeight = in_h;
+         desc.outputWidth = out_w;
+         desc.outputHeight = out_h;
+         desc.colorTextureFormat = color_fmt;
+         desc.outputTextureFormat = color_fmt;
+         desc.depthTextureFormat = depth_fmt;
+         desc.motionTextureFormat = motion_fmt;
+         desc.uiTextureFormat = MTLPixelFormatInvalid;
+
+         id<MTL4FXFrameInterpolator> fi = [desc newFrameInterpolatorWithDevice:dev compiler:compiler];
+         if (!fi) {
+            fprintf(stderr,
+                    "[GameBridge MetalFX4 FG] Failed to create MTL4FXFrameInterpolator (%ux%u depth/mv=%ux%u fmt=%lu/%lu/%lu)\n",
+                    out_w, out_h, in_w, in_h,
+                    (unsigned long)color_fmt, (unsigned long)depth_fmt, (unsigned long)motion_fmt);
+            g_fg.enabled = 0;
+            pthread_mutex_unlock(&g_mfx_lock);
+            return;
+         }
+
+         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:color_fmt
+                                                                                       width:out_w
+                                                                                      height:out_h
+                                                                                   mipmapped:NO];
+         td.storageMode = MTLStorageModePrivate;
+         td.usage = fi.colorTextureUsage | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+         id<MTLTexture> prev = [dev newTextureWithDescriptor:td];
+         if (!prev) {
+            pthread_mutex_unlock(&g_mfx_lock);
+            return;
+         }
+
+         g_fg.fi = fi;
+         g_fg.prev_color = prev;
+         g_fg.fi_in_w = in_w;
+         g_fg.fi_in_h = in_h;
+         g_fg.fi_out_w = out_w;
+         g_fg.fi_out_h = out_h;
+         g_fg.fi_color_fmt = color_fmt;
+         g_fg.fi_depth_fmt = depth_fmt;
+         g_fg.fi_motion_fmt = motion_fmt;
+         g_fg.prev_valid = false;
+         g_fg.pending_reset = true;
+
+         /* Make prev_color resident for Metal 4 command buffers */
+         MTLResidencySetDescriptor *rsd = [MTLResidencySetDescriptor new];
+         rsd.initialCapacity = 8;
+         if (g_fg.res_set && g_fg.res_queue) {
+            [g_fg.res_queue removeResidencySet:g_fg.res_set];
+         }
+         g_fg.res_set = [dev newResidencySetWithDescriptor:rsd error:nil];
+         if (g_fg.res_set) {
+            [g_fg.res_set addAllocation:prev];
+            [g_fg.res_set commit];
+            [queue addResidencySet:g_fg.res_set];
+            g_fg.res_queue = queue;
+         }
+      }
+
+      if (g_fg.res_set && g_fg.res_queue != queue) {
+         if (g_fg.res_queue)
+            [g_fg.res_queue removeResidencySet:g_fg.res_set];
+         [queue addResidencySet:g_fg.res_set];
+         g_fg.res_queue = queue;
+      }
+
+      /* Wait for allocator slot if still in flight (3 frames behind) */
+      uint64_t next_seq = g_fg.seq + 1;
+      if (next_seq > 3) {
+         uint64_t wait_val = next_seq - 3;
+         if (g_fg.event.signaledValue < wait_val)
+            [g_fg.event waitUntilSignaledValue:wait_val timeoutMS:50];
+      }
+      id<MTL4CommandAllocator> alloc = g_fg.allocs[next_seq & 3];
+      [alloc reset];
+      id<MTL4CommandBuffer> cb = [dev newCommandBuffer];
+      if (!cb) {
+         pthread_mutex_unlock(&g_mfx_lock);
+         return;
+      }
+
+      double t_now = now_seconds();
+      float dt = (g_fg.last_present_time > 0.0) ? (float)(t_now - g_fg.last_present_time) : (1.0f / 60.0f);
+      if (dt < 0.002f) dt = 0.002f;
+      if (dt > 0.1f) dt = 0.1f;
+      g_fg.last_present_time = t_now;
+
+      id<CAMetalDrawable> interp_drawable = nil;
+      if (g_fg.prev_valid) {
+         interp_drawable = [layer nextDrawable];
+      }
+
+      [cb beginCommandBufferWithAllocator:alloc];
+      if (g_fg.res_set)
+         [cb useResidencySet:g_fg.res_set];
+      if (interp_drawable && interp_drawable.texture) {
+         id<MTL4FXFrameInterpolator> fi = g_fg.fi;
+         fi.colorTexture = real_tex;
+         fi.prevColorTexture = g_fg.prev_color;
+         fi.depthTexture = g_fg.last_depth;
+         fi.motionTexture = g_fg.last_motion;
+         fi.outputTexture = interp_drawable.texture;
+         fi.contentWidth = g_fg.in_w;
+         fi.contentHeight = g_fg.in_h;
+         fi.jitterOffsetX = g_fg.jitter_x;
+         fi.jitterOffsetY = g_fg.jitter_y;
+         fi.motionVectorScaleX = g_fg.mv_scale_x;
+         fi.motionVectorScaleY = g_fg.mv_scale_y;
+         fi.deltaTime = dt;
+         fi.nearPlane = 0.1f;
+         fi.farPlane = 1000.0f;
+         fi.fieldOfView = 60.0f;
+         fi.aspectRatio = (float)out_w / (float)out_h;
+         fi.shouldResetHistory = g_fg.pending_reset ? YES : NO;
+         g_fg.pending_reset = false;
+
+         [fi encodeToCommandBuffer:cb];
+
+         if (!g_fg.logged_once) {
+            g_fg.logged_once = 1;
+            fprintf(stderr,
+                    "[GameBridge MetalFX4 FG] Active: MTL4FXFrameInterpolator %ux%u (depth/mv %ux%u -> 2x frame gen)\n",
+                    out_w, out_h, g_fg.in_w, g_fg.in_h);
+         }
+      }
+
+      /* Save current real frame into prev_color for next frame's interpolation */
+      id<MTL4ComputeCommandEncoder> enc = [cb computeCommandEncoder];
+      if (enc) {
+         [enc barrierAfterQueueStages:MTLStageAll
+                         beforeStages:MTLStageBlit
+                    visibilityOptions:MTL4VisibilityOptionDevice];
+         [enc copyFromTexture:real_tex toTexture:g_fg.prev_color];
+         [enc endEncoding];
+         g_fg.prev_valid = true;
+      }
+      [cb endCommandBuffer];
+
+      if (interp_drawable)
+         [queue waitForDrawable:interp_drawable];
+      if (next_seq <= 5) {
+         MTL4CommitOptions *opts = [MTL4CommitOptions new];
+         [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
+            if (fb.error) {
+               fprintf(stderr, "[GameBridge MetalFX4 FG] Commit %llu error: %s\n",
+                       (unsigned long long)next_seq,
+                       fb.error.localizedDescription.UTF8String);
+            }
+         }];
+         [queue commit:&cb count:1 options:opts];
+      } else {
+         [queue commit:&cb count:1];
+      }
+      g_fg.seq = next_seq;
+      [queue signalEvent:g_fg.event value:next_seq];
+      if (interp_drawable) {
+         [queue signalDrawable:interp_drawable];
+         [interp_drawable present];
+      }
+
+      pthread_mutex_unlock(&g_mfx_lock);
    }
 }

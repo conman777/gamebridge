@@ -169,6 +169,7 @@ public struct CommandPlan {
         "WINE_VULKAN_FORCE_FIFO",
         "WINE_VULKAN_FORCE_PRESENT_MODE",
         "MESA_VK_WSI_METAL_OPAQUE",
+        "GAMEBRIDGE_METALFX_FRAME_GEN",
         "VKD3D_FEATURE_LEVEL",
         "VKD3D_CONFIG",
         "VKD3D_DEBUG",
