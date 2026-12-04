@@ -11,6 +11,161 @@ index 03ba43b..030e60b 100644
    )
  endif
  
+diff --git a/src/kosmickrisp/bridge/mtl_compiler.m b/src/kosmickrisp/bridge/mtl_compiler.m
+index f0f6a61..bedcb9a 100644
+--- a/src/kosmickrisp/bridge/mtl_compiler.m
++++ b/src/kosmickrisp/bridge/mtl_compiler.m
+@@ -7,12 +7,55 @@
+ #include "mtl_compiler.h"
+ #include "mtl_format.h"
+ 
++#include <CommonCrypto/CommonDigest.h>
++#include <pthread.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++
+ #include <Metal/MTL4ComputePipeline.h>
+ #include <Metal/MTL4LibraryDescriptor.h>
+ #include <Metal/MTL4LibraryFunctionDescriptor.h>
+ #include <Metal/MTL4RenderPipeline.h>
+ #include <Metal/MTLDevice.h>
+ 
++#define KK_MTL_LIB_CACHE_SLOTS 4096
++
++struct kk_mtl_lib_cache_entry {
++   bool valid;
++   void *compiler;
++   uint32_t msl_version;
++   uint32_t math_mode;
++   uint32_t math_fp_fns;
++   size_t src_len;
++   uint8_t sha256[CC_SHA256_DIGEST_LENGTH];
++   id<MTLLibrary> lib;
++   uint64_t last_used;
++};
++
++static pthread_mutex_t kk_lib_cache_mutex = PTHREAD_MUTEX_INITIALIZER;
++static struct kk_mtl_lib_cache_entry kk_lib_cache[KK_MTL_LIB_CACHE_SLOTS];
++static uint64_t kk_lib_cache_clock = 0;
++static uint64_t kk_lib_cache_hits = 0;
++static uint64_t kk_lib_cache_misses = 0;
++
++static void
++kk_lib_cache_maybe_log(void)
++{
++   static int stats_enabled = -1;
++   if (stats_enabled < 0) {
++      const char *env = getenv("KK_MTL_LIB_CACHE_STATS");
++      stats_enabled = (env && env[0] == '1') ? 1 : 0;
++   }
++   uint64_t total = kk_lib_cache_hits + kk_lib_cache_misses;
++   if (stats_enabled && (total % 256) == 0) {
++      fprintf(stderr, "KosmicKrisp MTLLibrary cache: hits=%llu misses=%llu (%.1f%% hit rate)\n",
++              (unsigned long long)kk_lib_cache_hits,
++              (unsigned long long)kk_lib_cache_misses,
++              total ? (100.0 * kk_lib_cache_hits / (double)total) : 0.0);
++   }
++}
++
+ /* Compiler */
+ mtl_compiler *
+ mtl_new_compiler(mtl_device *device)
+@@ -40,6 +83,35 @@
+                 enum mtl_math_mode math_mode,
+                 enum mtl_math_floating_point_functions math_fp_fns)
+ {
++   size_t src_len = strlen(src);
++   uint8_t digest[CC_SHA256_DIGEST_LENGTH];
++   CC_SHA256(src, (CC_LONG)src_len, digest);
++
++   uint32_t bucket =
++      ((uint32_t)digest[0] | ((uint32_t)digest[1] << 8) | ((uint32_t)digest[2] << 16)) &
++      (KK_MTL_LIB_CACHE_SLOTS - 1);
++
++   pthread_mutex_lock(&kk_lib_cache_mutex);
++   /* 8-way set-associative lookup to minimize collisions while staying O(1). */
++   for (uint32_t probe = 0; probe < 8; ++probe) {
++      uint32_t idx = (bucket + probe) & (KK_MTL_LIB_CACHE_SLOTS - 1);
++      struct kk_mtl_lib_cache_entry *e = &kk_lib_cache[idx];
++      if (e->valid && e->compiler == compiler && e->msl_version == (uint32_t)msl_version &&
++          e->math_mode == (uint32_t)math_mode && e->math_fp_fns == (uint32_t)math_fp_fns &&
++          e->src_len == src_len && memcmp(e->sha256, digest, CC_SHA256_DIGEST_LENGTH) == 0) {
++         e->last_used = ++kk_lib_cache_clock;
++         kk_lib_cache_hits++;
++         kk_lib_cache_maybe_log();
++         id<MTLLibrary> cached = [e->lib retain];
++         pthread_mutex_unlock(&kk_lib_cache_mutex);
++         return cached;
++      }
++   }
++   kk_lib_cache_misses++;
++   kk_lib_cache_maybe_log();
++   pthread_mutex_unlock(&kk_lib_cache_mutex);
++
++   id<MTLLibrary> lib = nil;
+    @autoreleasepool {
+       id<MTL4Compiler> comp = (id<MTL4Compiler>)compiler;
+       NSString *ns_src = [NSString stringWithCString:src encoding:NSASCIIStringEncoding];
+@@ -53,15 +125,55 @@
+       desc.source = ns_src;
+       desc.options = opts;
+ 
+-      NSError *error;
+-      id<MTLLibrary> lib = [comp newLibraryWithDescriptor:desc error:&error];
++      NSError *error = nil;
++      lib = [comp newLibraryWithDescriptor:desc error:&error];
+ 
+       if (lib == nil) {
+          fprintf(stderr, "Failed to create MTLLibrary: %s\n", [error.localizedDescription UTF8String]);
+       }
++   }
+ 
+-      return lib;
++   if (lib != nil) {
++      id<MTLLibrary> evicted = nil;
++      pthread_mutex_lock(&kk_lib_cache_mutex);
++      uint32_t victim_idx = bucket;
++      uint64_t oldest = UINT64_MAX;
++      for (uint32_t probe = 0; probe < 8; ++probe) {
++         uint32_t idx = (bucket + probe) & (KK_MTL_LIB_CACHE_SLOTS - 1);
++         struct kk_mtl_lib_cache_entry *e = &kk_lib_cache[idx];
++         if (!e->valid) {
++            victim_idx = idx;
++            break;
++         }
++         if (e->compiler == compiler && e->msl_version == (uint32_t)msl_version &&
++             e->math_mode == (uint32_t)math_mode && e->math_fp_fns == (uint32_t)math_fp_fns &&
++             e->src_len == src_len && memcmp(e->sha256, digest, CC_SHA256_DIGEST_LENGTH) == 0) {
++            victim_idx = idx;
++            break;
++         }
++         if (e->last_used < oldest) {
++            oldest = e->last_used;
++            victim_idx = idx;
++         }
++      }
++      struct kk_mtl_lib_cache_entry *slot = &kk_lib_cache[victim_idx];
++      if (slot->valid)
++         evicted = slot->lib;
++      slot->valid = true;
++      slot->compiler = compiler;
++      slot->msl_version = (uint32_t)msl_version;
++      slot->math_mode = (uint32_t)math_mode;
++      slot->math_fp_fns = (uint32_t)math_fp_fns;
++      slot->src_len = src_len;
++      memcpy(slot->sha256, digest, CC_SHA256_DIGEST_LENGTH);
++      slot->lib = [lib retain];
++      slot->last_used = ++kk_lib_cache_clock;
++      pthread_mutex_unlock(&kk_lib_cache_mutex);
++      if (evicted != nil)
++         [evicted release];
+    }
++
++   return lib;
+ }
+ 
+ mtl_function_descriptor *
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
 index 356c748..9f3b76f 100644
 --- a/src/kosmickrisp/vulkan/kk_device.c
