@@ -821,6 +821,7 @@ def inspect_inputs(args):
         manifest["graphicsCapabilities"].append("vulkan-metal")
         manifest["relativeEnvironment"]["VK_DRIVER_FILES"] = [KOSMICKRISP_ICD]
         manifest["environment"]["WINE_VULKAN_MAX_TIMESTAMP_QUERIES"] = "4096"
+        manifest["environment"]["MESA_VK_WSI_METAL_OPAQUE"] = "1"
     manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")
     if len(manifest_bytes) > MAX_JSON_BYTES:
         raise ValueError("provider manifest exceeds its byte limit")

@@ -195,7 +195,7 @@ final class RuntimeTests: XCTestCase {
 
         let play = try CommandPlan.game(paths, profile: profile).environment
         XCTAssertEqual(play[geometry], processEnvironment[geometry] ?? "1")
-        XCTAssertEqual(play[fifo], processEnvironment[fifo] ?? (processEnvironment[mode] == nil ? "1" : nil))
+        XCTAssertEqual(play[fifo], processEnvironment[fifo])
         XCTAssertEqual(play[mode], processEnvironment[mode])
 
         let cs2 = try CommandPlan.game(paths, profile: .cs2).environment

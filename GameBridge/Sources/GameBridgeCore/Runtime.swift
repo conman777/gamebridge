@@ -168,6 +168,7 @@ public struct CommandPlan {
         "WINE_VULKAN_MASK_UNSUPPORTED_GEOMETRY_SHADER",
         "WINE_VULKAN_FORCE_FIFO",
         "WINE_VULKAN_FORCE_PRESENT_MODE",
+        "MESA_VK_WSI_METAL_OPAQUE",
     ]
 
     public static func wine(_ paths: BridgePaths, arguments: [String], metalFX: MetalFXUpscalingConfig? = nil) -> CommandPlan {
@@ -272,9 +273,6 @@ public struct CommandPlan {
             let overrides = ProcessInfo.processInfo.environment
             environment["WINE_VULKAN_MASK_UNSUPPORTED_GEOMETRY_SHADER"] =
                 overrides["WINE_VULKAN_MASK_UNSUPPORTED_GEOMETRY_SHADER"] ?? "1"
-            if overrides["WINE_VULKAN_FORCE_PRESENT_MODE"] == nil {
-                environment["WINE_VULKAN_FORCE_FIFO"] = overrides["WINE_VULKAN_FORCE_FIFO"] ?? "1"
-            }
         }
         return CommandPlan(executable: plan.executable, arguments: plan.arguments, environment: environment,
                            activity: install ? .steam : .game)

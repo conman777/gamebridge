@@ -329,7 +329,7 @@
 +
 +    if (mode) return !strcmp(mode, "fifo");
 +    if (force) return !strcmp(force, "1");
-+    return vulkan_is_path_of_exile();
++    return FALSE;
 +}
 +
 +VkResult wine_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR *info,
@@ -362,17 +362,6 @@
  static UINT64 call_vulkan_debug_report_callback;
  static UINT64 call_vulkan_debug_utils_callback;
  
---- a/dlls/winevulkan/vulkan_private.h
-+++ b/dlls/winevulkan/vulkan_private.h
-@@ -25,6 +25,8 @@
- #include "vulkan_loader.h"
- #include "vulkan_thunks.h"
- 
-+VkQueryPool wine_vk_resolve_query_pool(VkQueryPool handle, uint32_t *index);
-+
- #include "wine/rbtree.h"
- 
- extern const struct vulkan_funcs *vk_funcs;
 --- a/dlls/winevulkan/make_vulkan
 +++ b/dlls/winevulkan/make_vulkan
 @@ -250,11 +250,16 @@
@@ -1213,68 +1202,14 @@
      return STATUS_SUCCESS;
  }
  
---- a/dlls/winevulkan/vulkan_thunks.h
-+++ b/dlls/winevulkan/vulkan_thunks.h
-@@ -25,11 +25,16 @@
- VkResult wine_vkCreateDebugReportCallbackEXT(VkInstance instance, const VkDebugReportCallbackCreateInfoEXT *pCreateInfo, const VkAllocationCallbacks *pAllocator, VkDebugReportCallbackEXT *pCallback);
- VkResult wine_vkCreateDebugUtilsMessengerEXT(VkInstance instance, const VkDebugUtilsMessengerCreateInfoEXT *pCreateInfo, const VkAllocationCallbacks *pAllocator, VkDebugUtilsMessengerEXT *pMessenger);
- VkResult wine_vkCreateDeferredOperationKHR(VkDevice device, const VkAllocationCallbacks *pAllocator, VkDeferredOperationKHR *pDeferredOperation);
-+VkResult wine_vkCreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreateInfo *pCreateInfo, const VkAllocationCallbacks *pAllocator, VkDevice *pDevice);
- VkResult wine_vkCreateInstance(const VkInstanceCreateInfo *pCreateInfo, const VkAllocationCallbacks *pAllocator, VkInstance *pInstance);
-+VkResult wine_vkCreateQueryPool(VkDevice device, const VkQueryPoolCreateInfo *pCreateInfo, const VkAllocationCallbacks *pAllocator, VkQueryPool *pQueryPool);
-+VkResult wine_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR *pCreateInfo, const VkAllocationCallbacks *pAllocator, VkSwapchainKHR *pSwapchain);
- void wine_vkDestroyCommandPool(VkDevice device, VkCommandPool commandPool, const VkAllocationCallbacks *pAllocator);
- void wine_vkDestroyDebugReportCallbackEXT(VkInstance instance, VkDebugReportCallbackEXT callback, const VkAllocationCallbacks *pAllocator);
- void wine_vkDestroyDebugUtilsMessengerEXT(VkInstance instance, VkDebugUtilsMessengerEXT messenger, const VkAllocationCallbacks *pAllocator);
- void wine_vkDestroyDeferredOperationKHR(VkDevice device, VkDeferredOperationKHR operation, const VkAllocationCallbacks *pAllocator);
-+void wine_vkDestroyDevice(VkDevice device, const VkAllocationCallbacks *pAllocator);
-+void wine_vkDestroyQueryPool(VkDevice device, VkQueryPool queryPool, const VkAllocationCallbacks *pAllocator);
- VkResult wine_vkEnumerateDeviceLayerProperties(VkPhysicalDevice physicalDevice, uint32_t *pPropertyCount, VkLayerProperties *pProperties);
- VkResult wine_vkEnumerateInstanceExtensionProperties(const char *pLayerName, uint32_t *pPropertyCount, VkExtensionProperties *pProperties);
- VkResult wine_vkEnumerateInstanceVersion(uint32_t *pApiVersion);
-@@ -44,5 +49,7 @@
- void wine_vkGetPhysicalDeviceExternalFenceProperties(VkPhysicalDevice physicalDevice, const VkPhysicalDeviceExternalFenceInfo *pExternalFenceInfo, VkExternalFenceProperties *pExternalFenceProperties);
- void wine_vkGetPhysicalDeviceExternalFencePropertiesKHR(VkPhysicalDevice physicalDevice, const VkPhysicalDeviceExternalFenceInfo *pExternalFenceInfo, VkExternalFenceProperties *pExternalFenceProperties);
- VkResult wine_vkGetSwapchainTimeDomainPropertiesEXT(VkDevice device, VkSwapchainKHR swapchain, VkSwapchainTimeDomainPropertiesEXT *pSwapchainTimeDomainProperties, uint64_t *pTimeDomainsCounter);
-+void wine_vkResetQueryPool(VkDevice device, VkQueryPool queryPool, uint32_t firstQuery, uint32_t queryCount);
-+void wine_vkResetQueryPoolEXT(VkDevice device, VkQueryPool queryPool, uint32_t firstQuery, uint32_t queryCount);
+--- a/dlls/winevulkan/vulkan_private.h
++++ b/dlls/winevulkan/vulkan_private.h
+@@ -25,6 +25,8 @@
+ #include "vulkan_loader.h"
+ #include "vulkan_thunks.h"
  
- #endif /* __WINE_VULKAN_THUNKS_H */
---- a/include/wine/vulkan_driver.h
-+++ b/include/wine/vulkan_driver.h
-@@ -88,6 +88,35 @@
++VkQueryPool wine_vk_resolve_query_pool(VkQueryPool handle, uint32_t *index);
++
  #include "wine/rbtree.h"
- #include "wine/list.h"
  
-+#include "winternl.h"
-+#include "wine/unixlib.h"
-+
-+static inline BOOL vulkan_is_path_of_exile(void)
-+{
-+    const PEB *peb = NtCurrentTeb()->Peb;
-+    const UNICODE_STRING *image;
-+    const WCHAR *name, *end;
-+    unsigned int len;
-+    static const WCHAR * const names[] =
-+    {
-+        u"PathOfExileSteam.exe", u"PathOfExile.exe",
-+        u"PathOfExile_x64Steam.exe", u"PathOfExile_x64.exe",
-+    };
-+
-+    /* The native process parameters are initialized before any guest Vulkan call. */
-+    if (!peb || !peb->ProcessParameters) return FALSE;
-+    image = &peb->ProcessParameters->ImagePathName;
-+    if (!image->Buffer) return FALSE;
-+
-+    end = image->Buffer + image->Length / sizeof(WCHAR);
-+    name = end;
-+    while (name > image->Buffer && name[-1] != '\\' && name[-1] != '/') --name;
-+    len = end - name;
-+    for (unsigned int i = 0; i < ARRAY_SIZE(names); ++i)
-+        if (len == wcslen(names[i]) && !wcsnicmp(name, names[i], len)) return TRUE;
-+    return FALSE;
-+}
-+
- /* Wine internal vulkan driver version, needs to be bumped upon vulkan_funcs changes. */
- #define WINE_VULKAN_DRIVER_VERSION 48
- 
+ extern const struct vulkan_funcs *vk_funcs;
