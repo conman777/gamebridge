@@ -1,0 +1,141 @@
+diff --git a/libs/vkd3d/command.c b/libs/vkd3d/command.c
+index c97af6a..366d4d6 100644
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -17783,6 +17783,9 @@ static void STDMETHODCALLTYPE d3d12_command_list_EndQuery(d3d12_command_list_ifa
+     }
+     else if (type == D3D12_QUERY_TYPE_TIMESTAMP)
+     {
++        if (query_heap->vk_query_count && index >= query_heap->vk_query_count)
++            index %= query_heap->vk_query_count;
++
+         d3d12_command_list_check_render_pass_validation(list, NULL, true);
+ 
+         /* We're using the query heap directly, so we must reset it on the GPU.
+@@ -17911,15 +17914,29 @@ static void STDMETHODCALLTYPE d3d12_command_list_ResolveQueryData(d3d12_command_
+     }
+     else
+     {
++        uint32_t max_q = query_heap->vk_query_count ? query_heap->vk_query_count : query_heap->desc.Count;
++        uint32_t rem = query_count;
++        uint32_t cur = start_index;
++        uint64_t dst_off = aligned_dst_buffer_offset;
++
+         d3d12_command_list_end_current_render_pass(list, true);
+ 
+-        d3d12_command_list_read_query_range(list, query_heap->vk_query_pool, start_index, query_count);
+-        d3d12_command_list_mark_copy_buffer_write(list, buffer->res.vk_buffer,
+-                buffer->mem.offset + aligned_dst_buffer_offset, sizeof(uint64_t),
+-                !!(buffer->flags & VKD3D_RESOURCE_RESERVED));
+-        VK_CALL(vkCmdCopyQueryPoolResults(list->cmd.vk_command_buffer, query_heap->vk_query_pool,
+-                start_index, query_count, buffer->res.vk_buffer, buffer->mem.offset + aligned_dst_buffer_offset,
+-                stride, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
++        while (rem > 0)
++        {
++            uint32_t mapped = max_q ? (cur % max_q) : cur;
++            uint32_t chunk = (max_q && mapped + rem > max_q) ? (max_q - mapped) : rem;
++
++            d3d12_command_list_read_query_range(list, query_heap->vk_query_pool, mapped, chunk);
++            d3d12_command_list_mark_copy_buffer_write(list, buffer->res.vk_buffer,
++                    buffer->mem.offset + dst_off, sizeof(uint64_t),
++                    !!(buffer->flags & VKD3D_RESOURCE_RESERVED));
++            VK_CALL(vkCmdCopyQueryPoolResults(list->cmd.vk_command_buffer, query_heap->vk_query_pool,
++                    mapped, chunk, buffer->res.vk_buffer, buffer->mem.offset + dst_off,
++                    stride, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
++            cur += chunk;
++            rem -= chunk;
++            dst_off += (uint64_t)chunk * stride;
++        }
+     }
+ 
+     VKD3D_BREADCRUMB_TAG("QueryResolve [Type, StartIndex, QueryCount, DstOffset, QueryHeapCookie, DstBuffer]");
+@@ -25400,9 +25417,10 @@ static void d3d12_command_queue_init_query_heap(struct d3d12_device *device, VkC
+     const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
+     unsigned int i;
+ 
+-    VK_CALL(vkCmdResetQueryPool(vk_cmd_buffer, heap->vk_query_pool, 0, heap->desc.Count));
++    uint32_t reset_count = heap->vk_query_count ? heap->vk_query_count : heap->desc.Count;
++    VK_CALL(vkCmdResetQueryPool(vk_cmd_buffer, heap->vk_query_pool, 0, reset_count));
+ 
+-    for (i = 0; i < heap->desc.Count; i++)
++    for (i = 0; i < reset_count; i++)
+     {
+         switch (heap->desc.Type)
+         {
+diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
+index 53da50d..6fd0fcc 100644
+--- a/libs/vkd3d/device.c
++++ b/libs/vkd3d/device.c
+@@ -2594,8 +2594,8 @@ static HRESULT vkd3d_init_device_caps(struct d3d12_device *device,
+ 
+     if (!physical_device_info->xfb_properties.transformFeedbackQueries)
+     {
+-        ERR("Lacking support for transform feedback.\n");
+-        return E_INVALIDARG;
++        WARN("Lacking support for transform feedback; Stream Output disabled.\n");
++        vulkan_info->EXT_transform_feedback = false;
+     }
+ 
+     single_storage_texel =
+@@ -2609,8 +2609,9 @@ static HRESULT vkd3d_init_device_caps(struct d3d12_device *device,
+ 
+     if (!single_storage_texel || !single_uniform_texel)
+     {
+-        ERR("Lacking support for single texel alignment.\n");
+-        return E_INVALIDARG;
++        WARN("Lacking support for single texel alignment (storage=%u uniform=%u); continuing.\n",
++                (unsigned)physical_device_info->vulkan_1_3_properties.storageTexelBufferOffsetAlignmentBytes,
++                (unsigned)physical_device_info->vulkan_1_3_properties.uniformTexelBufferOffsetAlignmentBytes);
+     }
+ 
+     /* Disable unused Vulkan features. The following features need to remain enabled
+diff --git a/libs/vkd3d/resource.c b/libs/vkd3d/resource.c
+index b95ca81..eab94a5 100644
+--- a/libs/vkd3d/resource.c
++++ b/libs/vkd3d/resource.c
+@@ -10754,11 +10754,22 @@ HRESULT d3d12_query_heap_create(struct d3d12_device *device, const D3D12_QUERY_H
+                 return E_INVALIDARG;
+         }
+ 
++        object->vk_query_count = pool_info.queryCount;
+         if ((vr = VK_CALL(vkCreateQueryPool(device->vk_device, &pool_info, NULL, &object->vk_query_pool))) < 0)
+         {
+-            WARN("Failed to create Vulkan query pool, vr %d.\n", vr);
+-            vkd3d_free(object);
+-            return hresult_from_vk_result(vr);
++            if (pool_info.queryType == VK_QUERY_TYPE_TIMESTAMP && pool_info.queryCount > 4096)
++            {
++                WARN("Timestamp query pool size %u failed (vr %d); clamping to 4096.\n", pool_info.queryCount, vr);
++                pool_info.queryCount = 4096;
++                object->vk_query_count = 4096;
++                vr = VK_CALL(vkCreateQueryPool(device->vk_device, &pool_info, NULL, &object->vk_query_pool));
++            }
++            if (vr < 0)
++            {
++                WARN("Failed to create Vulkan query pool, vr %d.\n", vr);
++                vkd3d_free(object);
++                return hresult_from_vk_result(vr);
++            }
+         }
+     }
+     else
+diff --git a/libs/vkd3d/vkd3d_private.h b/libs/vkd3d/vkd3d_private.h
+index 058cad1..1642e2a 100644
+--- a/libs/vkd3d/vkd3d_private.h
++++ b/libs/vkd3d/vkd3d_private.h
+@@ -1893,6 +1893,7 @@ struct d3d12_query_heap
+ 
+     D3D12_QUERY_HEAP_DESC desc;
+     VkQueryPool vk_query_pool;
++    uint32_t vk_query_count;
+     struct vkd3d_device_memory_allocation device_allocation;
+     VkBuffer vk_buffer;
+     VkDeviceAddress va;
+@@ -2730,6 +2731,7 @@ struct vkd3d_scratch_buffer
+ struct vkd3d_query_pool
+ {
+     VkQueryPool vk_query_pool;
++    uint32_t vk_query_count;
+     uint32_t type_index;
+     uint32_t query_count;
+     uint32_t next_index;

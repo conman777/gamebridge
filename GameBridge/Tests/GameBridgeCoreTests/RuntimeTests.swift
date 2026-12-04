@@ -228,9 +228,10 @@ final class RuntimeTests: XCTestCase {
         XCTAssertEqual(defaultPlan.executable, original.runtime.appendingPathComponent("\(RuntimeSpec.bundleName)/Contents/Resources/wine/bin/wine"))
         XCTAssertNil(defaultPlan.environment["DXMT_SHADER_CACHE_PATH"])
         XCTAssertNil(defaultPlan.environment["MESA_SHADER_CACHE_DIR"])
+        XCTAssertNil(defaultPlan.environment["VKD3D_SHADER_CACHE_PATH"])
         XCTAssertEqual(defaultPlan.environment["DXMT_LOG_LEVEL"], "error")
         let changedKeys = Set(plan.environment.keys).filter { plan.environment[$0] != defaultPlan.environment[$0] }
-        XCTAssertEqual(Set(changedKeys), ["PATH", "DXMT_SHADER_CACHE_PATH", "MESA_SHADER_CACHE_DIR"])
+        XCTAssertEqual(Set(changedKeys), ["PATH", "DXMT_SHADER_CACHE_PATH", "MESA_SHADER_CACHE_DIR", "VKD3D_SHADER_CACHE_PATH"])
     }
     func testSteamLaunchKeepsPathsAsSingleArgumentsAndPreservesAuthentication() throws {
         let paths = try temporaryPaths()

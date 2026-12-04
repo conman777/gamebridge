@@ -169,6 +169,9 @@ public struct CommandPlan {
         "WINE_VULKAN_FORCE_FIFO",
         "WINE_VULKAN_FORCE_PRESENT_MODE",
         "MESA_VK_WSI_METAL_OPAQUE",
+        "VKD3D_FEATURE_LEVEL",
+        "VKD3D_CONFIG",
+        "VKD3D_DEBUG",
     ]
 
     public static func wine(_ paths: BridgePaths, arguments: [String], metalFX: MetalFXUpscalingConfig? = nil) -> CommandPlan {
@@ -196,9 +199,12 @@ public struct CommandPlan {
         env["DXMT_LOG_LEVEL"] = "error"
         if let cache = paths.shaderCache {
             let mesaCache = cache.appendingPathComponent("mesa", isDirectory: true)
+            let vkd3dCache = cache.appendingPathComponent("vkd3d", isDirectory: true)
             try? FileManager.default.createDirectory(at: mesaCache, withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: vkd3dCache, withIntermediateDirectories: true)
             env["DXMT_SHADER_CACHE_PATH"] = cache.path
             env["MESA_SHADER_CACHE_DIR"] = mesaCache.path
+            env["VKD3D_SHADER_CACHE_PATH"] = vkd3dCache.path
         }
         if let manifest = paths.providerManifest {
             for (key, value) in manifest.environment {

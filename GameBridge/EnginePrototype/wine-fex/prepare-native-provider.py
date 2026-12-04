@@ -45,6 +45,8 @@ MAX_PE_SECTIONS = 96
 MAX_CHPE_RANGES = 65536
 APP_MINIMUM_OS = (14, 0, 0)
 DXMT_DLLS = ("d3d11.dll", "dxgi.dll", "d3d10core.dll", "winemetal.dll")
+VKD3D_DLLS = ("d3d12.dll", "d3d12core.dll")
+VKD3D_STAGE_DLLS = ("d3d12.dll", "d3d12core.dll", "dxgi.dll")
 HOST_DYLIBS = ("libgnutls.30.dylib", "libfreetype.6.dylib", "libgmp.10.dylib", "libhogweed.7.dylib")
 VULKAN_LOADERS = ("libvulkan.1.dylib", "libvulkan.dylib")
 VULKAN_UNIXLIB = "wine/lib/wine/aarch64-unix/winevulkan.so"
@@ -686,6 +688,8 @@ def inspect_inputs(args):
     wine_root = stage_inventory(args.wine_stage.expanduser(), "wine", files, budget,
                                 omitted_wine_shortcuts=omitted_shortcuts)
     dxmt_root = stage_inventory(args.dxmt_stage.expanduser(), "dxmt", files, budget)
+    vkd3d_input = getattr(args, "vkd3d_stage", None)
+    vkd3d_root = stage_inventory(vkd3d_input.expanduser(), "vkd3d", files, budget) if vkd3d_input else None
     host_root = stage_inventory(args.host_stage.expanduser(), "host", files, budget)
     loader = args.portable_loader.expanduser().resolve(strict=True)
     fex = args.fex_dll.expanduser().resolve(strict=True)
@@ -704,13 +708,18 @@ def inspect_inputs(args):
                 raise ValueError("WoW64 translator requires the installed i386 Wine stage: " + name)
         files["fex/libwow64fex.dll"] = wow64
     output = validate_output(args, (wine_root, dxmt_root, host_root, loader, fex)
-                             + ((wow64,) if wow64 else ()))
+                             + ((wow64,) if wow64 else ())
+                             + ((vkd3d_root,) if vkd3d_root else ()))
     for relative in REQUIRED_WINE_FILES:
         if "wine/" + relative not in files:
             raise ValueError("complete installed Wine stage is missing " + relative)
     for relative in ("aarch64-unix/winemetal.so", *("aarch64-windows/" + name for name in DXMT_DLLS)):
         if "dxmt/" + relative not in files:
             raise ValueError("complete DXMT stage is missing " + relative)
+    if vkd3d_root:
+        for name in VKD3D_STAGE_DLLS:
+            if "vkd3d/aarch64-windows/" + name not in files:
+                raise ValueError("complete vkd3d stage is missing aarch64-windows/" + name)
     # Wine searches its installed DLL directory before WINEDLLPATH. Leave
     # these names to the verified DXMT stage so builtin lookup reaches DXMT.
     omitted_graphics = []
@@ -745,7 +754,7 @@ def inspect_inputs(args):
             if metadata_bytes > MAX_JSON_BYTES:
                 raise ValueError("Mach-O metadata exceeds its byte limit")
             images[relative] = image
-        windows_directory = relative.startswith(("wine/lib/wine/aarch64-windows/", "dxmt/aarch64-windows/", i386_directory))
+        windows_directory = relative.startswith(("wine/lib/wine/aarch64-windows/", "dxmt/aarch64-windows/", "vkd3d/aarch64-windows/", i386_directory))
         suffix = PurePosixPath(relative).suffix.lower()
         pe_required = relative.startswith("fex/") or windows_directory and suffix in WINDOWS_MODULE_SUFFIXES
         signature = b""
@@ -765,7 +774,7 @@ def inspect_inputs(args):
                 accepted = {0x14C}
             elif relative == "fex/libwow64fex.dll":
                 accepted = {0xAA64}
-            elif relative == "fex/libarm64ecfex.dll" or relative.startswith("dxmt/aarch64-windows/"):
+            elif relative == "fex/libarm64ecfex.dll" or relative.startswith(("dxmt/aarch64-windows/", "vkd3d/aarch64-windows/")):
                 accepted = FEX_PE_MACHINES
             else:
                 accepted = NATIVE_PE_MACHINES
@@ -822,6 +831,16 @@ def inspect_inputs(args):
         manifest["relativeEnvironment"]["VK_DRIVER_FILES"] = [KOSMICKRISP_ICD]
         manifest["environment"]["WINE_VULKAN_MAX_TIMESTAMP_QUERIES"] = "4096"
         manifest["environment"]["MESA_VK_WSI_METAL_OPAQUE"] = "1"
+    if vkd3d_root:
+        for name in VKD3D_DLLS:
+            manifest["prefixComponents"].append({
+                "sourcePath": "vkd3d/aarch64-windows/" + name,
+                "targetPath": "drive_c/windows/system32/" + name,
+            })
+        manifest["environment"]["WINEDLLOVERRIDES"] += ";d3d12,d3d12core=n"
+        manifest["environment"]["VKD3D_FEATURE_LEVEL"] = "12_0"
+        if has_kosmickrisp(files, components):
+            manifest["graphicsCapabilities"].extend(["vkd3d-d3d12-metal", "dxmt-d3d12-metal"])
     manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")
     if len(manifest_bytes) > MAX_JSON_BYTES:
         raise ValueError("provider manifest exceeds its byte limit")
@@ -997,6 +1016,7 @@ def main(argv=None):
     for name in INPUT_FLAGS:
         parser.add_argument("--" + name.replace("_", "-"), type=Path)
     parser.add_argument("--wow64-fex-dll", type=Path)
+    parser.add_argument("--vkd3d-stage", type=Path)
     parser.add_argument("--version", default="experimental-source")
     args = parser.parse_args(argv)
     if args.shipping or args.export:

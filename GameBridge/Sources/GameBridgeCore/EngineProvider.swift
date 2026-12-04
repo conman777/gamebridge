@@ -153,7 +153,7 @@ public struct EngineProviderManifest: Codable, Equatable, Sendable, Identifiable
             try Self.validateRelativePath(license)
             guard paths.contains(license) else { throw BridgeError("The engine license is missing from its file inventory.") }
         }
-        let constants = Set(["WINELOADERNOEXEC", "WINE_GAMEBRIDGE_PORTABLE", "WINEDLLOVERRIDES", "FEX_TSOENABLED", "FEX_ENABLEAVX", "FEX_MAXINST", "DXMT_LOG_LEVEL", "DXMT_GAMEBRIDGE_CROSS_PROCESS_TOPLEVEL", "WINE_VULKAN_MAX_TIMESTAMP_QUERIES", "MESA_VK_WSI_METAL_OPAQUE"])
+        let constants = Set(["WINELOADERNOEXEC", "WINE_GAMEBRIDGE_PORTABLE", "WINEDLLOVERRIDES", "FEX_TSOENABLED", "FEX_ENABLEAVX", "FEX_MAXINST", "DXMT_LOG_LEVEL", "DXMT_GAMEBRIDGE_CROSS_PROCESS_TOPLEVEL", "WINE_VULKAN_MAX_TIMESTAMP_QUERIES", "MESA_VK_WSI_METAL_OPAQUE", "VKD3D_FEATURE_LEVEL"])
         let relatives = Set(["WINELOADER", "WINESERVER", "WINEDLLPATH", "DYLD_FALLBACK_LIBRARY_PATH", "FEX_ROOTFS", "FEX_LD_LIBRARY_PATH", "FEX_APP_CONFIG", "FEX_INSTALL_PREFIX", "VK_DRIVER_FILES"])
         for (key, value) in environment {
             guard constants.contains(key), value.utf8.count <= 4096,
