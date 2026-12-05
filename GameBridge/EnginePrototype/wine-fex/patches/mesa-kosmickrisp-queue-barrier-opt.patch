@@ -1,0 +1,394 @@
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index ed10963..08fd7fa 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -60,6 +60,18 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
+    util_dynarray_clear(&cmd->ts_stage_map);
+ }
+ 
++static inline enum mtl_visibility_options
++kk_cmd_barrier_visibility(void)
++{
++   static int use_device = -1;
++   if (__builtin_expect(use_device < 0, 0)) {
++      const char *v = getenv("KK_LIGHT_BARRIERS");
++      use_device = (v && v[0] == '1') ? 1 : 0;
++   }
++   return use_device ? MTL_VISIBILITY_OPTION_DEVICE
++                     : MTL_VISIBILITY_OPTION_RESOURCE_ALIAS;
++}
++
+ /* Ends Metal command buffer recording and returns allocator to pool for reuse */
+ static void
+ end_recording(struct kk_cmd_buffer *cmd)
+@@ -83,12 +95,10 @@ end_recording(struct kk_cmd_buffer *cmd)
+    if ((chained_stages_after & enabled_stages) != 0u) {
+       if (cmd->metal.compute != NULL) {
+          mtl_barrier_after_stages(cmd->metal.compute, chained_stages_after,
+-                                  enabled_stages,
+-                                  MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
++                                  enabled_stages, kk_cmd_barrier_visibility());
+       } else if (cmd->metal.render != NULL) {
+          mtl_barrier_after_stages(cmd->metal.render, chained_stages_after,
+-                                  enabled_stages,
+-                                  MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
++                                  enabled_stages, kk_cmd_barrier_visibility());
+       } else {
+          /* Start a new compute encoder which will flush the pending barrier. */
+          cmd->barrier.pending.after = chained_stages_after;
+@@ -308,7 +318,7 @@ kk_cmd_flush_pending_barriers(struct kk_cmd_buffer *cmd,
+    if (cmd->barrier.pending.before != 0u && cmd->barrier.pending.after != 0u) {
+       mtl_barrier_after_queue_stages(encoder, cmd->barrier.pending.after,
+                                      cmd->barrier.pending.before,
+-                                     MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
++                                     kk_cmd_barrier_visibility());
+ 
+       u_foreach_bit(i, (uint32_t)cmd->barrier.pending.before) {
+          /* We won't need consumer barriers for these stages in the future. */
+@@ -404,6 +414,8 @@ cs_get_compute(struct kk_cmd_buffer *cmd)
+          cmd->barrier.needs_consumer_barrier[i] = MTL_STAGE_ALL;
+       }
+ 
++      cmd->barrier.deferred_producer.after = 0u;
++      cmd->barrier.deferred_producer.before = 0u;
+       kk_cmd_flush_pending_barriers(cmd, cmd->metal.compute);
+    }
+ 
+@@ -418,6 +430,16 @@ end_encoder(struct kk_cmd_buffer *cmd, mtl_command_encoder *encoder)
+ {
+    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+ 
++   if (encoder == cmd->metal.compute &&
++       cmd->barrier.deferred_producer.after != 0u &&
++       cmd->barrier.deferred_producer.before != 0u) {
++      mtl_barrier_after_stages(encoder, cmd->barrier.deferred_producer.after,
++                               cmd->barrier.deferred_producer.before,
++                               kk_cmd_barrier_visibility());
++      cmd->barrier.deferred_producer.after = 0u;
++      cmd->barrier.deferred_producer.before = 0u;
++   }
++
+    /* Resolving the counter heap is part of MTL_STAGE_BLIT. */
+    if (util_dynarray_num_elements(&cmd->ts_resolves, struct kk_ts_resolve) > 0u)
+       mtl_barrier_after_stages(encoder, kk_enabled_stages(dev), MTL_STAGE_BLIT,
+@@ -478,15 +500,15 @@ kk_cmd_barrier(struct kk_cmd_buffer *cmd, enum mtl_stages after_stages,
+           * and subsequent encoders. */
+          mtl_barrier_after_queue_stages(
+             cmd->metal.compute, consumer_after_stages, consumer_before_stages,
+-            MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
++            kk_cmd_barrier_visibility());
+       }
+ 
+       if (producer_after_stages) {
+-         /* Make work from this and previous encoders available for subsequent
+-          * encoders. */
+-         mtl_barrier_after_stages(cmd->metal.compute, producer_after_stages,
+-                                  before_stages,
+-                                  MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
++         /* Coalesce inter-encoder producer barriers on this compute encoder
++          * and emit once at end_encoder(). Intra-encoder ordering is handled
++          * immediately below by mtl_barrier_after_encoder_stages(). */
++         cmd->barrier.deferred_producer.after |= producer_after_stages;
++         cmd->barrier.deferred_producer.before |= before_stages;
+ 
+          if (before_stages & MTL_STAGES_ALL_COMPUTE_ENCODER) {
+             /* Make work from this encoder available for future commands in this
+@@ -692,7 +714,7 @@ kk_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
+          mtl_barrier_after_stages(cmd->metal.render,
+                                   after_stages | MTL_STAGE_FRAGMENT,
+                                   before_stages | MTL_STAGE_FRAGMENT,
+-                                  MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
++                                  kk_cmd_barrier_visibility());
+          cs_end(cmd);
+          cs_start_render(cmd);
+       } else {
+@@ -707,7 +729,7 @@ kk_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
+              */
+             mtl_barrier_after_encoder_stages(
+                cmd->metal.render, after_stages, before_stages,
+-               MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
++               kk_cmd_barrier_visibility());
+          }
+       }
+    } else {
+@@ -1358,6 +1380,33 @@ kk_CmdInsertDebugUtilsLabelEXT(VkCommandBuffer _commandBuffer,
+    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+    struct kk_physical_device *pdev = kk_device_physical(dev);
+ 
++   if (pLabelInfo && pLabelInfo->pLabelName &&
++       strncmp(pLabelInfo->pLabelName, "__GAMEBRIDGE_METALFX4__:", 24) == 0) {
++      unsigned long long c_h = 0, d_h = 0, m_h = 0, o_h = 0;
++      unsigned int in_w = 0, in_h = 0, out_w = 0, out_h = 0, reset = 0, rev = 1;
++      float jx = 0.0f, jy = 0.0f, mvx = 1.0f, mvy = 1.0f;
++      if (sscanf(pLabelInfo->pLabelName + 24,
++                 "c=%llx,d=%llx,m=%llx,o=%llx,iw=%u,ih=%u,ow=%u,oh=%u,jx=%f,jy=%f,mvx=%f,mvy=%f,r=%u,rev=%u",
++                 &c_h, &d_h, &m_h, &o_h, &in_w, &in_h, &out_w, &out_h,
++                 &jx, &jy, &mvx, &mvy, &reset, &rev) == 14) {
++         VK_FROM_HANDLE(kk_image, c_img, (VkImage)c_h);
++         VK_FROM_HANDLE(kk_image, d_img, (VkImage)d_h);
++         VK_FROM_HANDLE(kk_image, m_img, (VkImage)m_h);
++         VK_FROM_HANDLE(kk_image, o_img, (VkImage)o_h);
++         if (c_img && d_img && m_img && o_img && cmd->metal.cmd_buf) {
++            cs_end(cmd);
++            mtl_encode_metalfx_temporal(
++               dev->mtl_handle, dev->mtl_compiler_handle, cmd->metal.cmd_buf,
++               c_img->planes[0].mtl_handle, d_img->planes[0].mtl_handle,
++               m_img->planes[0].mtl_handle, o_img->planes[0].mtl_handle,
++               in_w, in_h, out_w, out_h, jx, jy, mvx, mvy,
++               reset != 0, rev != 0);
++            kk_cmd_barrier(cmd, kk_enabled_stages(dev), kk_enabled_stages(dev));
++         }
++      }
++      return;
++   }
++
+    if (pdev->settings.gpu_capture_enabled &&
+        !pdev->settings.gpu_capture_immediately) {
+       if (!dev->gpu_capture_active &&
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+index 514ed85..aea7dc5 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+@@ -285,6 +285,10 @@ struct kk_cmd_buffer {
+          enum mtl_stages before;
+          enum mtl_stages after;
+       } pending;
++      struct {
++         enum mtl_stages before;
++         enum mtl_stages after;
++      } deferred_producer;
+       enum mtl_stages needs_consumer_barrier[10];
+       enum mtl_stages chained_stages[10];
+    } barrier;
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+index 356c748..746708c 100644
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -314,6 +314,17 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+       dev->has_queue = true;
+    }
+ 
++   /* Use the physical device's disk cache even for VK_NULL_HANDLE. */
++   const struct vk_pipeline_cache_create_info cache_info = {
++      .weak_ref = true,
++      .skip_disk_cache = dev->vk.disable_internal_cache,
++   };
++   dev->vk.mem_cache = vk_pipeline_cache_create(&dev->vk, &cache_info, NULL);
++   if (!dev->vk.mem_cache) {
++      result = VK_ERROR_OUT_OF_HOST_MEMORY;
++      goto fail_queue;
++   }
++
+    result = kk_device_init_meta(dev);
+    if (result != VK_SUCCESS)
+       goto fail_mem_cache;
+@@ -347,6 +358,8 @@ fail_query_table:
+ fail_meta:
+    kk_device_finish_meta(dev);
+ fail_mem_cache:
++   vk_pipeline_cache_destroy(dev->vk.mem_cache, NULL);
++fail_queue:
+    if (dev->has_queue) {
+       kk_queue_finish(dev, &dev->queue);
+       dev->has_queue = false;
+@@ -380,6 +393,7 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+    /* Meta first since it may destroy Vulkan objects */
+    kk_device_finish_meta(dev);
+    kk_device_finish_lib(dev);
++   vk_pipeline_cache_destroy(dev->vk.mem_cache, NULL);
+    kk_query_table_finish(dev, &dev->occlusion_queries);
+    kk_destroy_sampler_heap(dev, &dev->samplers);
+ 
+@@ -429,6 +443,7 @@ kk_device_add_heap_to_residency_set(struct kk_device *dev, mtl_heap *heap)
+ {
+    simple_mtx_lock(&dev->residency_set.mutex);
+    mtl_residency_set_add_allocation(dev->residency_set.handle, heap);
++   dev->residency_set.dirty = true;
+    simple_mtx_unlock(&dev->residency_set.mutex);
+ }
+ 
+@@ -437,6 +452,7 @@ kk_device_remove_heap_from_residency_set(struct kk_device *dev, mtl_heap *heap)
+ {
+    simple_mtx_lock(&dev->residency_set.mutex);
+    mtl_residency_set_remove_allocation(dev->residency_set.handle, heap);
++   dev->residency_set.dirty = true;
+    simple_mtx_unlock(&dev->residency_set.mutex);
+ }
+ 
+@@ -445,6 +461,7 @@ kk_device_add_buffer_to_residency_set(struct kk_device *dev, mtl_buffer *buffer)
+ {
+    simple_mtx_lock(&dev->residency_set.mutex);
+    mtl_residency_set_add_allocation(dev->residency_set.handle, buffer);
++   dev->residency_set.dirty = true;
+    simple_mtx_unlock(&dev->residency_set.mutex);
+ }
+ 
+@@ -454,15 +471,21 @@ kk_device_remove_buffer_from_residency_set(struct kk_device *dev,
+ {
+    simple_mtx_lock(&dev->residency_set.mutex);
+    mtl_residency_set_remove_allocation(dev->residency_set.handle, buffer);
++   dev->residency_set.dirty = true;
+    simple_mtx_unlock(&dev->residency_set.mutex);
+ }
+ 
+ void
+ kk_device_make_resources_resident(struct kk_device *dev)
+ {
++   if (__builtin_expect(!dev->residency_set.dirty, 1))
++      return;
+    simple_mtx_lock(&dev->residency_set.mutex);
+-   mtl_residency_set_commit(dev->residency_set.handle);
+-   mtl_residency_set_request_residency(dev->residency_set.handle);
++   if (dev->residency_set.dirty) {
++      mtl_residency_set_commit(dev->residency_set.handle);
++      mtl_residency_set_request_residency(dev->residency_set.handle);
++      dev->residency_set.dirty = false;
++   }
+    simple_mtx_unlock(&dev->residency_set.mutex);
+ }
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
+index 926e690..aec9e40 100644
+--- a/src/kosmickrisp/vulkan/kk_device.h
++++ b/src/kosmickrisp/vulkan/kk_device.h
+@@ -31,6 +31,7 @@ struct vk_pipeline_cache;
+ struct kk_residency_set {
+    simple_mtx_t mutex;
+    mtl_residency_set *handle;
++   volatile bool dirty;
+ };
+ 
+ struct mtl_sampler_packed {
+diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
+index 5509318..2712e2e 100644
+--- a/src/kosmickrisp/vulkan/kk_queue.c
++++ b/src/kosmickrisp/vulkan/kk_queue.c
+@@ -13,6 +13,7 @@
+ #include "kk_physical_device.h"
+ #include "kk_sync.h"
+ 
++#include "kosmickrisp/bridge/gb_perf_trace.h"
+ #include "kosmickrisp/bridge/mtl_bridge.h"
+ #include "kosmickrisp/bridge/vk_to_mtl_map.h"
+ 
+@@ -53,6 +54,7 @@ check_device_lost(struct kk_device *dev, struct mtl_feedback_data *data)
+ static void
+ commit_callback(struct mtl_feedback_data *data)
+ {
++   gb_perf_record_gpu_time(data->gpu_start, data->gpu_end);
+    check_device_lost((struct kk_device *)data->user_data, data);
+ }
+ 
+@@ -63,6 +65,7 @@ rerecord_commit_callback(struct mtl_feedback_data *data)
+    struct kk_queue *queue = commit->queue;
+    struct kk_device *dev = kk_queue_device(queue);
+ 
++   gb_perf_record_gpu_time(data->gpu_start, data->gpu_end);
+    check_device_lost(dev, data);
+ 
+    /* Completion callbacks are called from multiple threads, so we need to
+@@ -90,19 +93,28 @@ kk_cmd_buffer_has_work(struct kk_cmd_buffer *cmd)
+ }
+ 
+ static void
+-kk_queue_commit(struct kk_queue *queue, struct kk_cmd_buffer *cmd,
+-                mtl_feedback_handler_callback callback, void *user_data)
++kk_queue_commit_batch(struct kk_queue *queue, mtl_command_buffer **cmds,
++                      uint32_t count, mtl_feedback_handler_callback callback,
++                      void *user_data)
+ {
+-   assert(kk_cmd_buffer_has_work(cmd));
++   if (count == 0u)
++      return;
+ 
+    mtl_commit_options *options = mtl_new_commit_options();
+    mtl_commit_options_add_feedback_handler(options, callback, user_data);
+ 
+-   mtl_command_queue_commit(queue->mtl_handle, &cmd->metal.cmd_buf, 1u,
+-                            options);
++   mtl_command_queue_commit(queue->mtl_handle, cmds, count, options);
+    mtl_release(options);
+ }
+ 
++static void
++kk_queue_commit(struct kk_queue *queue, struct kk_cmd_buffer *cmd,
++                mtl_feedback_handler_callback callback, void *user_data)
++{
++   assert(kk_cmd_buffer_has_work(cmd));
++   kk_queue_commit_batch(queue, &cmd->metal.cmd_buf, 1u, callback, user_data);
++}
++
+ static VkResult
+ rerecord_and_commit_cmd_buffer(struct kk_queue *queue,
+                                struct kk_cmd_buffer *cmd)
+@@ -181,6 +193,9 @@ kk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
+    if (vk_queue_is_lost(&queue->vk))
+       return VK_ERROR_DEVICE_LOST;
+ 
++   gb_perf_init_once();
++   gb_perf_maybe_inc_submit();
++
+    for (struct vk_sync_wait *wait = submit->waits,
+                             *end = submit->waits + submit->wait_count;
+         wait != end; ++wait) {
+@@ -194,11 +209,18 @@ kk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
+     * Otherwise, users are playing with fire. */
+    kk_device_make_resources_resident(dev);
+ 
++   mtl_command_buffer *batch[64];
++   uint32_t batch_count = 0u;
++
+    for (uint32_t i = 0; i < submit->command_buffer_count; ++i) {
+       struct kk_cmd_buffer *cmd_buffer =
+          container_of(submit->command_buffers[i], struct kk_cmd_buffer, vk);
+ 
+       if (cmd_buffer->drawable) {
++         if (batch_count > 0u) {
++            kk_queue_commit_batch(queue, batch, batch_count, commit_callback, dev);
++            batch_count = 0u;
++         }
+          mtl_command_queue_wait_for_drawable(queue->mtl_handle,
+                                              cmd_buffer->drawable);
+       }
+@@ -206,23 +228,40 @@ kk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
+       /* Metal's command buffers are one time use, re-record multiple
+        * submissions. */
+       if (cmd_buffer->submitted) {
++         if (batch_count > 0u) {
++            kk_queue_commit_batch(queue, batch, batch_count, commit_callback, dev);
++            batch_count = 0u;
++         }
+          VkResult result = rerecord_and_commit_cmd_buffer(queue, cmd_buffer);
+          if (result != VK_SUCCESS)
+             return result;
+       } else if (kk_cmd_buffer_has_work(cmd_buffer)) {
+-         kk_queue_commit(queue, cmd_buffer, commit_callback, dev);
++         batch[batch_count++] = cmd_buffer->metal.cmd_buf;
++         if (batch_count == ARRAY_SIZE(batch) || cmd_buffer->drawable) {
++            kk_queue_commit_batch(queue, batch, batch_count, commit_callback, dev);
++            batch_count = 0u;
++         }
+       }
+ 
+       cmd_buffer->submitted = true;
+ 
+       if (cmd_buffer->drawable) {
++         mtl_metalfx_framegen_before_present(dev->mtl_handle,
++                                             dev->mtl_compiler_handle,
++                                             queue->mtl_handle,
++                                             cmd_buffer->drawable);
+          mtl_command_queue_signal_drawable(queue->mtl_handle,
+                                            cmd_buffer->drawable);
++         gb_perf_on_present();
+          mtl_release(cmd_buffer->drawable);
+          cmd_buffer->drawable = NULL;
+       }
+    }
+ 
++   if (batch_count > 0u) {
++      kk_queue_commit_batch(queue, batch, batch_count, commit_callback, dev);
++   }
++
+    for (uint32_t i = 0u; i < submit->signal_count; ++i) {
+       struct vk_sync_signal *signal = &submit->signals[i];
+       struct kk_sync_timeline *sync =
