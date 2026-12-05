@@ -256,7 +256,7 @@ int main(int argc, char **argv) {
                 memset(&ip, 0, sizeof(ip));
                 ip.outputResolution = out_res;
                 ip.qualitySetting = quality;
-                ip.initFlags = 1; /* inverted depth */
+                ip.initFlags = (1u << 1); /* XESS_INIT_FLAG_INVERTED_DEPTH */
                 if (pInit(xess_ctx, &ip) != 0) { xess_ctx = NULL; in_w = out_w; in_h = out_h; }
             }
         }

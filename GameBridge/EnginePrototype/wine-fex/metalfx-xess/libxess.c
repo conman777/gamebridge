@@ -78,8 +78,9 @@ typedef struct { uint32_t x; uint32_t y; } xess_2d_t;
 typedef struct { uint16_t major; uint16_t minor; uint16_t patch; uint16_t reserved; } xess_version_t;
 typedef uint32_t xess_quality_settings_t;
 
-#define XESS_INIT_FLAG_INVERTED_DEPTH    (1u << 0)
-#define XESS_INIT_FLAG_USE_NDC_VELOCITY  (1u << 3)
+#define XESS_INIT_FLAG_HIGH_RES_MV       (1u << 0)
+#define XESS_INIT_FLAG_INVERTED_DEPTH    (1u << 1)
+#define XESS_INIT_FLAG_USE_NDC_VELOCITY  (1u << 4)
 
 typedef struct {
     xess_2d_t outputResolution;
@@ -141,16 +142,17 @@ typedef struct gb_xess_context {
 
 typedef gb_xess_context *xess_context_handle_t;
 
+/* Official Intel XeSS 1.3 scaling ratios */
 static float scale_for_quality(xess_quality_settings_t q) {
     switch (q) {
         case 100: return 3.0f;  /* Ultra Performance */
-        case 101: return 2.0f;  /* Performance */
-        case 102: return 1.7f;  /* Balanced */
-        case 103: return 1.5f;  /* Quality */
-        case 104: return 1.3f;  /* Ultra Quality */
-        case 105: return 1.2f;  /* Ultra Quality Plus */
+        case 101: return 2.3f;  /* Performance */
+        case 102: return 2.0f;  /* Balanced */
+        case 103: return 1.7f;  /* Quality */
+        case 104: return 1.5f;  /* Ultra Quality */
+        case 105: return 1.3f;  /* Ultra Quality Plus */
         case 106: return 1.0f;  /* Native AA */
-        default:  return 1.7f;
+        default:  return 2.0f;
     }
 }
 
