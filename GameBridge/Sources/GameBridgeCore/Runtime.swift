@@ -172,6 +172,7 @@ public struct CommandPlan {
         "GAMEBRIDGE_METALFX_FRAME_GEN",
         "GAMEBRIDGE_PERF_TRACE",
         "GAMEBRIDGE_PERF_TRACE_QUIET",
+        "KK_LIGHT_BARRIERS",
         "VKD3D_FEATURE_LEVEL",
         "VKD3D_CONFIG",
         "VKD3D_DEBUG",

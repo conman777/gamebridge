@@ -1,5 +1,5 @@
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index ed10963..08fd7fa 100644
+index ed10963..00bc7de 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -60,6 +60,18 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
@@ -54,10 +54,14 @@ index ed10963..08fd7fa 100644
        kk_cmd_flush_pending_barriers(cmd, cmd->metal.compute);
     }
  
-@@ -418,6 +430,16 @@ end_encoder(struct kk_cmd_buffer *cmd, mtl_command_encoder *encoder)
+@@ -418,10 +430,26 @@ end_encoder(struct kk_cmd_buffer *cmd, mtl_command_encoder *encoder)
  {
     struct kk_device *dev = kk_cmd_buffer_device(cmd);
  
+-   /* Resolving the counter heap is part of MTL_STAGE_BLIT. */
+-   if (util_dynarray_num_elements(&cmd->ts_resolves, struct kk_ts_resolve) > 0u)
+-      mtl_barrier_after_stages(encoder, kk_enabled_stages(dev), MTL_STAGE_BLIT,
+-                               MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
 +   if (encoder == cmd->metal.compute &&
 +       cmd->barrier.deferred_producer.after != 0u &&
 +       cmd->barrier.deferred_producer.before != 0u) {
@@ -68,10 +72,20 @@ index ed10963..08fd7fa 100644
 +      cmd->barrier.deferred_producer.before = 0u;
 +   }
 +
-    /* Resolving the counter heap is part of MTL_STAGE_BLIT. */
-    if (util_dynarray_num_elements(&cmd->ts_resolves, struct kk_ts_resolve) > 0u)
-       mtl_barrier_after_stages(encoder, kk_enabled_stages(dev), MTL_STAGE_BLIT,
-@@ -478,15 +500,15 @@ kk_cmd_barrier(struct kk_cmd_buffer *cmd, enum mtl_stages after_stages,
++   /* Resolving the counter heap is part of MTL_STAGE_BLIT; only wait on
++    * stages actually active in this encoder. */
++   if (util_dynarray_num_elements(&cmd->ts_resolves, struct kk_ts_resolve) > 0u) {
++      enum mtl_stages ts_after =
++         (encoder == cmd->metal.compute)
++            ? (MTL_STAGE_DISPATCH | MTL_STAGE_BLIT)
++            : (MTL_STAGE_VERTEX | MTL_STAGE_FRAGMENT);
++      mtl_barrier_after_stages(encoder, ts_after & kk_enabled_stages(dev),
++                               MTL_STAGE_BLIT, MTL_VISIBILITY_OPTION_DEVICE);
++   }
+ 
+    mtl_end_encoding(encoder);
+    mtl_release(encoder);
+@@ -478,15 +506,15 @@ kk_cmd_barrier(struct kk_cmd_buffer *cmd, enum mtl_stages after_stages,
            * and subsequent encoders. */
           mtl_barrier_after_queue_stages(
              cmd->metal.compute, consumer_after_stages, consumer_before_stages,
@@ -93,7 +107,7 @@ index ed10963..08fd7fa 100644
  
           if (before_stages & MTL_STAGES_ALL_COMPUTE_ENCODER) {
              /* Make work from this encoder available for future commands in this
-@@ -692,7 +714,7 @@ kk_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
+@@ -692,7 +720,7 @@ kk_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
           mtl_barrier_after_stages(cmd->metal.render,
                                    after_stages | MTL_STAGE_FRAGMENT,
                                    before_stages | MTL_STAGE_FRAGMENT,
@@ -102,7 +116,7 @@ index ed10963..08fd7fa 100644
           cs_end(cmd);
           cs_start_render(cmd);
        } else {
-@@ -707,7 +729,7 @@ kk_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
+@@ -707,7 +735,7 @@ kk_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
               */
              mtl_barrier_after_encoder_stages(
                 cmd->metal.render, after_stages, before_stages,
@@ -111,7 +125,7 @@ index ed10963..08fd7fa 100644
           }
        }
     } else {
-@@ -1358,6 +1380,33 @@ kk_CmdInsertDebugUtilsLabelEXT(VkCommandBuffer _commandBuffer,
+@@ -1358,6 +1386,33 @@ kk_CmdInsertDebugUtilsLabelEXT(VkCommandBuffer _commandBuffer,
     struct kk_device *dev = kk_cmd_buffer_device(cmd);
     struct kk_physical_device *pdev = kk_device_physical(dev);
  

@@ -14,7 +14,7 @@ index 5253055..fc72130 100644
 +   [t setAddress:address atIndex:binding];
  }
 diff --git a/src/kosmickrisp/bridge/mtl_encoder.m b/src/kosmickrisp/bridge/mtl_encoder.m
-index 82a5108..a446a17 100644
+index 82a5108..111d9cb 100644
 --- a/src/kosmickrisp/bridge/mtl_encoder.m
 +++ b/src/kosmickrisp/bridge/mtl_encoder.m
 @@ -5,6 +5,7 @@
@@ -25,20 +25,7 @@ index 82a5108..a446a17 100644
  
  #include <Metal/MTL4CommandBuffer.h>
  #include <Metal/MTL4ComputeCommandEncoder.h>
-@@ -16,10 +17,8 @@
- void
- mtl_end_encoding(void *encoder)
- {
--   @autoreleasepool {
--      id<MTL4CommandEncoder> enc = (id<MTL4CommandEncoder>)encoder;
--      [enc endEncoding];
--   }
-+   id<MTL4CommandEncoder> enc = (id<MTL4CommandEncoder>)encoder;
-+   [enc endEncoding];
- }
- 
- void
-@@ -27,13 +26,12 @@
+@@ -27,13 +28,12 @@
                           enum mtl_stages before_queue_stages,
                           enum mtl_visibility_options visibility)
  {
@@ -58,7 +45,7 @@ index 82a5108..a446a17 100644
  }
  
  void
-@@ -41,11 +39,10 @@
+@@ -41,11 +41,10 @@
                                   enum mtl_stages before_stages,
                                   enum mtl_visibility_options visibility)
  {
@@ -74,7 +61,7 @@ index 82a5108..a446a17 100644
  }
  
  void
-@@ -54,33 +51,28 @@
+@@ -54,33 +53,28 @@
                                 enum mtl_stages before_stages,
                                 enum mtl_visibility_options visibility)
  {
@@ -119,7 +106,7 @@ index 82a5108..a446a17 100644
  }
  
  void
-@@ -113,10 +105,8 @@
+@@ -113,10 +107,8 @@
  void
  mtl_encoder_pop_debug_group(void *encoder)
  {
@@ -132,7 +119,7 @@ index 82a5108..a446a17 100644
  }
  
  /* MTLComputeEncoder */
-@@ -135,58 +125,52 @@
+@@ -135,58 +127,52 @@
                                 mtl_buffer *dst_buf, size_t dst_offset,
                                 size_t size)
  {
@@ -223,7 +210,7 @@ index 82a5108..a446a17 100644
  }
  
  void
-@@ -197,69 +181,60 @@
+@@ -197,69 +183,60 @@
                                   mtl_texture *dst_tex_handle, size_t dst_slice,
                                   size_t dst_level, struct mtl_origin dst_origin)
  {
@@ -322,7 +309,7 @@ index 82a5108..a446a17 100644
  }
  
  void
-@@ -267,33 +242,29 @@
+@@ -267,33 +244,29 @@
                                                 uint64_t addr,
                                                 struct mtl_size local_size)
  {
@@ -367,7 +354,7 @@ index 82a5108..a446a17 100644
  }
  
  /* MTLRenderEncoder */
-@@ -303,6 +274,7 @@
+@@ -303,6 +276,7 @@
  mtl_new_render_command_encoder_with_descriptor(
     mtl_command_buffer *command_buffer, mtl_render_pass_descriptor *descriptor)
  {
@@ -375,7 +362,7 @@ index 82a5108..a446a17 100644
     @autoreleasepool {
        id<MTL4CommandBuffer> cmd = (id<MTL4CommandBuffer>)command_buffer;
        MTL4RenderPassDescriptor *desc = (MTL4RenderPassDescriptor *)descriptor;
-@@ -314,73 +286,59 @@
+@@ -314,73 +288,59 @@
  mtl_set_viewports(mtl_render_encoder *encoder, struct mtl_viewport *viewports,
                    uint32_t count)
  {
@@ -467,7 +454,7 @@ index 82a5108..a446a17 100644
  }
  
  void
-@@ -388,54 +346,44 @@
+@@ -388,54 +348,44 @@
                                 enum mtl_visibility_result_mode mode,
                                 size_t offset)
  {
@@ -536,7 +523,7 @@ index 82a5108..a446a17 100644
  }
  
  void
-@@ -443,11 +391,9 @@
+@@ -443,11 +393,9 @@
                                mtl_argument_table *table,
                                enum mtl_render_stages stages)
  {
@@ -551,7 +538,7 @@ index 82a5108..a446a17 100644
  }
  
  void
-@@ -456,11 +402,10 @@
+@@ -456,11 +404,10 @@
                      uint32_t vertexCount, uint32_t instanceCount,
                      uint32_t baseInstance)
  {
@@ -567,7 +554,7 @@ index 82a5108..a446a17 100644
  }
  
  void
-@@ -472,19 +417,18 @@
+@@ -472,19 +419,18 @@
                              uint32_t instance_count, int32_t base_vertex,
                              uint32_t base_instance)
  {
@@ -599,7 +586,7 @@ index 82a5108..a446a17 100644
  }
  
  void
-@@ -492,10 +436,9 @@
+@@ -492,10 +438,9 @@
                               enum mtl_primitive_type primitve_type,
                               uint64_t addr)
  {
@@ -613,7 +600,7 @@ index 82a5108..a446a17 100644
  }
  
  void
-@@ -506,30 +449,27 @@
+@@ -506,30 +451,27 @@
                                       uint64_t index_buffer_length,
                                       uint64_t addr)
  {
@@ -659,7 +646,7 @@ index 82a5108..a446a17 100644
  }
  
  void
-@@ -537,14 +477,12 @@
+@@ -537,14 +479,12 @@
                             enum mtl_render_stages stage, mtl_counter_heap *heap,
                             uint32_t index)
  {
@@ -680,7 +667,7 @@ index 82a5108..a446a17 100644
  }
  
  
-@@ -553,27 +491,21 @@
+@@ -553,27 +493,21 @@
                                    enum mtl_store_action action,
                                    uint32_t index)
  {
