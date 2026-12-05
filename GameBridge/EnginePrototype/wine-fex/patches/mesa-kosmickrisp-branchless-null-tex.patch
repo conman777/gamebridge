@@ -1,0 +1,398 @@
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+index 356c748..6e4a844 100644
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -19,6 +19,9 @@
+ 
+ #include "kosmickrisp/bridge/mtl_bridge.h"
+ #include "kosmickrisp/bridge/mtl_device.h"
++#include "kosmickrisp/bridge/mtl_format.h"
++#include "kosmickrisp/bridge/mtl_heap.h"
++#include "kosmickrisp/bridge/mtl_texture.h"
+ #include "kosmickrisp/bridge/ns_process_info.h"
+ #include "kosmickrisp/compiler/nir_to_msl.h"
+ 
+@@ -253,6 +256,103 @@ kk_get_timestamp(struct vk_device *device, uint64_t *timestamp)
+    return VK_SUCCESS;
+ }
+ 
++static void
++kk_device_finish_null_textures(struct kk_device *dev)
++{
++   for (unsigned i = 0; i < KK_NULL_TEX_COUNT; i++) {
++      if (dev->null_textures[i]) {
++         mtl_release(dev->null_textures[i]);
++         dev->null_textures[i] = NULL;
++      }
++   }
++   if (dev->null_tex_bo) {
++      kk_destroy_bo(dev, dev->null_tex_bo);
++      dev->null_tex_bo = NULL;
++   }
++   if (dev->null_tex_heap_bo) {
++      kk_destroy_bo(dev, dev->null_tex_heap_bo);
++      dev->null_tex_heap_bo = NULL;
++   }
++}
++
++static VkResult
++kk_device_init_null_textures(struct kk_device *dev)
++{
++   static const enum mtl_texture_type color_types[KK_NULL_TEX_COLOR_DIMS] = {
++      MTL_TEXTURE_TYPE_1D,         MTL_TEXTURE_TYPE_1D_ARRAY,
++      MTL_TEXTURE_TYPE_2D,         MTL_TEXTURE_TYPE_2D_ARRAY,
++      MTL_TEXTURE_TYPE_3D,         MTL_TEXTURE_TYPE_CUBE,
++      MTL_TEXTURE_TYPE_CUBE_ARRAY,
++   };
++   static const enum mtl_pixel_format color_fmts[3] = {
++      MTL_PIXEL_FORMAT_R8G8B8A8_UNORM,
++      MTL_PIXEL_FORMAT_R8G8B8A8_UINT,
++      MTL_PIXEL_FORMAT_R8G8B8A8_SINT,
++   };
++   static const enum mtl_texture_type depth_types[4] = {
++      MTL_TEXTURE_TYPE_2D,
++      MTL_TEXTURE_TYPE_2D_ARRAY,
++      MTL_TEXTURE_TYPE_CUBE,
++      MTL_TEXTURE_TYPE_CUBE_ARRAY,
++   };
++
++   VkResult result = kk_alloc_bo(dev, &dev->vk.base, 256, 16, &dev->null_tex_bo);
++   if (result != VK_SUCCESS)
++      return result;
++   memset(dev->null_tex_bo->cpu, 0, dev->null_tex_bo->size_B);
++
++   result = kk_alloc_bo(dev, &dev->vk.base, 256 * 1024, 4096,
++                        &dev->null_tex_heap_bo);
++   if (result != VK_SUCCESS) {
++      kk_device_finish_null_textures(dev);
++      return result;
++   }
++   memset(dev->null_tex_heap_bo->cpu, 0, dev->null_tex_heap_bo->size_B);
++
++   uint64_t *ids = (uint64_t *)dev->null_tex_bo->cpu;
++   uint64_t heap_off = 0u;
++
++   for (unsigned slot = 0; slot < KK_NULL_TEX_COUNT; slot++) {
++      struct kk_image_layout layout = {0};
++      if (slot < KK_NULL_TEX_DEPTH_BASE) {
++         unsigned fmt_cls = slot / KK_NULL_TEX_COLOR_DIMS;
++         unsigned dim_idx = slot % KK_NULL_TEX_COLOR_DIMS;
++         layout.type = color_types[dim_idx];
++         layout.format.mtl = color_fmts[fmt_cls];
++      } else {
++         layout.type = depth_types[slot - KK_NULL_TEX_DEPTH_BASE];
++         layout.format.mtl = MTL_PIXEL_FORMAT_Z32_FLOAT;
++      }
++      layout.width_px = 1u;
++      layout.height_px = 1u;
++      layout.depth_px = 1u;
++      layout.levels = 1u;
++      layout.layers = 1u;
++      layout.sample_count_sa = 1u;
++      layout.usage = MTL_TEXTURE_USAGE_SHADER_READ;
++      layout.optimized_layout = 0u;
++
++      uint64_t sz = 0u, al = 1u;
++      mtl_heap_texture_size_and_align_with_descriptor(dev->mtl_handle, &layout,
++                                                      &sz, &al);
++      heap_off = align64(heap_off, MAX2(al, 1u));
++      if (heap_off + sz > dev->null_tex_heap_bo->size_B) {
++         kk_device_finish_null_textures(dev);
++         return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++      }
++      dev->null_textures[slot] = mtl_new_texture_with_descriptor(
++         dev->null_tex_heap_bo->mtl_handle, &layout, heap_off);
++      if (!dev->null_textures[slot]) {
++         kk_device_finish_null_textures(dev);
++         return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++      }
++      ids[slot] = mtl_texture_get_gpu_resource_id(dev->null_textures[slot]);
++      heap_off += sz;
++   }
++
++   return VK_SUCCESS;
++}
++
+ VKAPI_ATTR VkResult VKAPI_CALL
+ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+                 const VkDeviceCreateInfo *pCreateInfo,
+@@ -302,6 +402,7 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+ 
+    /* We need to initialize the device residency set before any bo is created. */
+    simple_mtx_init(&dev->residency_set.mutex, mtx_plain);
++   simple_mtx_init(&dev->mem_bindings_lock, mtx_plain);
+    dev->residency_set.handle = mtl_new_residency_set(dev->mtl_handle);
+    if (dev->residency_set.handle == NULL)
+       goto fail_compiler;
+@@ -314,6 +415,17 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+       dev->has_queue = true;
+    }
+ 
++   /* Use the physical device's disk cache even for VK_NULL_HANDLE. */
++   const struct vk_pipeline_cache_create_info cache_info = {
++      .weak_ref = true,
++      .skip_disk_cache = dev->vk.disable_internal_cache,
++   };
++   dev->vk.mem_cache = vk_pipeline_cache_create(&dev->vk, &cache_info, NULL);
++   if (!dev->vk.mem_cache) {
++      result = VK_ERROR_OUT_OF_HOST_MEMORY;
++      goto fail_queue;
++   }
++
+    result = kk_device_init_meta(dev);
+    if (result != VK_SUCCESS)
+       goto fail_mem_cache;
+@@ -331,6 +443,12 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+    if (result != VK_SUCCESS)
+       goto fail_sampler_heap;
+ 
++   result = kk_device_init_null_textures(dev);
++   if (result != VK_SUCCESS) {
++      kk_device_finish_lib(dev);
++      goto fail_sampler_heap;
++   }
++
+    if (pdev->settings.gpu_capture_immediately) {
+       mtl_start_gpu_capture(dev->mtl_handle, pdev->settings.gpu_capture_dir);
+       dev->gpu_capture_active = true;
+@@ -347,12 +465,15 @@ fail_query_table:
+ fail_meta:
+    kk_device_finish_meta(dev);
+ fail_mem_cache:
++   vk_pipeline_cache_destroy(dev->vk.mem_cache, NULL);
++fail_queue:
+    if (dev->has_queue) {
+       kk_queue_finish(dev, &dev->queue);
+       dev->has_queue = false;
+    }
+ fail_vab_memory:
+    mtl_release(dev->residency_set.handle);
++   simple_mtx_destroy(&dev->mem_bindings_lock);
+    simple_mtx_destroy(&dev->residency_set.mutex);
+ fail_compiler:
+    kk_release_compiler(dev);
+@@ -379,7 +500,9 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+ 
+    /* Meta first since it may destroy Vulkan objects */
+    kk_device_finish_meta(dev);
++   kk_device_finish_null_textures(dev);
+    kk_device_finish_lib(dev);
++   vk_pipeline_cache_destroy(dev->vk.mem_cache, NULL);
+    kk_query_table_finish(dev, &dev->occlusion_queries);
+    kk_destroy_sampler_heap(dev, &dev->samplers);
+ 
+@@ -394,6 +517,7 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+ 
+    /* Release the residency set last once all BOs are released. */
+    mtl_release(dev->residency_set.handle);
++   simple_mtx_destroy(&dev->mem_bindings_lock);
+    simple_mtx_destroy(&dev->residency_set.mutex);
+ 
+    kk_release_compiler(dev);
+@@ -429,6 +553,7 @@ kk_device_add_heap_to_residency_set(struct kk_device *dev, mtl_heap *heap)
+ {
+    simple_mtx_lock(&dev->residency_set.mutex);
+    mtl_residency_set_add_allocation(dev->residency_set.handle, heap);
++   dev->residency_set.dirty = true;
+    simple_mtx_unlock(&dev->residency_set.mutex);
+ }
+ 
+@@ -437,6 +562,7 @@ kk_device_remove_heap_from_residency_set(struct kk_device *dev, mtl_heap *heap)
+ {
+    simple_mtx_lock(&dev->residency_set.mutex);
+    mtl_residency_set_remove_allocation(dev->residency_set.handle, heap);
++   dev->residency_set.dirty = true;
+    simple_mtx_unlock(&dev->residency_set.mutex);
+ }
+ 
+@@ -445,6 +571,7 @@ kk_device_add_buffer_to_residency_set(struct kk_device *dev, mtl_buffer *buffer)
+ {
+    simple_mtx_lock(&dev->residency_set.mutex);
+    mtl_residency_set_add_allocation(dev->residency_set.handle, buffer);
++   dev->residency_set.dirty = true;
+    simple_mtx_unlock(&dev->residency_set.mutex);
+ }
+ 
+@@ -454,15 +581,21 @@ kk_device_remove_buffer_from_residency_set(struct kk_device *dev,
+ {
+    simple_mtx_lock(&dev->residency_set.mutex);
+    mtl_residency_set_remove_allocation(dev->residency_set.handle, buffer);
++   dev->residency_set.dirty = true;
+    simple_mtx_unlock(&dev->residency_set.mutex);
+ }
+ 
+ void
+ kk_device_make_resources_resident(struct kk_device *dev)
+ {
++   if (__builtin_expect(!dev->residency_set.dirty, 1))
++      return;
+    simple_mtx_lock(&dev->residency_set.mutex);
+-   mtl_residency_set_commit(dev->residency_set.handle);
+-   mtl_residency_set_request_residency(dev->residency_set.handle);
++   if (dev->residency_set.dirty) {
++      mtl_residency_set_commit(dev->residency_set.handle);
++      mtl_residency_set_request_residency(dev->residency_set.handle);
++      dev->residency_set.dirty = false;
++   }
+    simple_mtx_unlock(&dev->residency_set.mutex);
+ }
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
+index 926e690..78a2d14 100644
+--- a/src/kosmickrisp/vulkan/kk_device.h
++++ b/src/kosmickrisp/vulkan/kk_device.h
+@@ -31,6 +31,7 @@ struct vk_pipeline_cache;
+ struct kk_residency_set {
+    simple_mtx_t mutex;
+    mtl_residency_set *handle;
++   volatile bool dirty;
+ };
+ 
+ struct mtl_sampler_packed {
+@@ -77,6 +78,11 @@ struct kk_precompiled_cache {
+    struct kk_precompiled_shader shaders[LIBKK_NUM_PROGRAMS];
+ };
+ 
++/* 3 format classes (float, uint, int) x 7 color texture types + 4 depth types */
++#define KK_NULL_TEX_COLOR_DIMS 7
++#define KK_NULL_TEX_DEPTH_BASE (3 * KK_NULL_TEX_COLOR_DIMS)
++#define KK_NULL_TEX_COUNT (KK_NULL_TEX_DEPTH_BASE + 4)
++
+ struct kk_device {
+    struct vk_device vk;
+ 
+@@ -94,6 +100,9 @@ struct kk_device {
+     * recording as required by Metal. */
+    struct kk_residency_set residency_set;
+ 
++   /* Protects per-VkDeviceMemory resource binding lists for exact aliasing detection. */
++   simple_mtx_t mem_bindings_lock;
++
+    struct kk_precompiled_cache precompiled_cache;
+ 
+    bool has_queue;
+@@ -105,6 +114,11 @@ struct kk_device {
+    struct kk_bo *heap;
+    util_once_flag heap_init_once;
+ 
++   /* Branchless null-descriptor 1x1 dummy textures + GPU resource-ID table */
++   struct kk_bo *null_tex_bo;
++   struct kk_bo *null_tex_heap_bo;
++   mtl_texture *null_textures[KK_NULL_TEX_COUNT];
++
+    bool gpu_capture_active;
+ };
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_nir_lower_null_images.c b/src/kosmickrisp/vulkan/kk_nir_lower_null_images.c
+index 81071ec..9042f3a 100644
+--- a/src/kosmickrisp/vulkan/kk_nir_lower_null_images.c
++++ b/src/kosmickrisp/vulkan/kk_nir_lower_null_images.c
+@@ -6,11 +6,97 @@
+  * Copyright 2026 Google LLC
+  * SPDX-License-Identifier: MIT
+  */
++#include "kk_cmd_buffer.h"
++#include "kk_device.h"
+ #include "kk_shader.h"
+ 
+ #include "compiler/nir/nir.h"
+ #include "compiler/nir/nir_builder.h"
+ 
++static int
++kk_null_tex_slot(const nir_tex_instr *tex)
++{
++   /* Size/level/sample queries on null descriptors must return 0, not 1. */
++   if (tex->op == nir_texop_txs || tex->op == nir_texop_query_levels ||
++       tex->op == nir_texop_texture_samples)
++      return -1;
++
++   if (tex->is_shadow) {
++      switch (tex->sampler_dim) {
++      case GLSL_SAMPLER_DIM_2D:
++         return KK_NULL_TEX_DEPTH_BASE + (tex->is_array ? 1 : 0);
++      case GLSL_SAMPLER_DIM_CUBE:
++         return KK_NULL_TEX_DEPTH_BASE + (tex->is_array ? 3 : 2);
++      default:
++         return -1;
++      }
++   }
++
++   int dim_idx = -1;
++   switch (tex->sampler_dim) {
++   case GLSL_SAMPLER_DIM_1D:
++      dim_idx = tex->is_array ? 1 : 0;
++      break;
++   case GLSL_SAMPLER_DIM_2D:
++      dim_idx = tex->is_array ? 3 : 2;
++      break;
++   case GLSL_SAMPLER_DIM_3D:
++      dim_idx = 4;
++      break;
++   case GLSL_SAMPLER_DIM_CUBE:
++      dim_idx = tex->is_array ? 6 : 5;
++      break;
++   default:
++      return -1;
++   }
++
++   int fmt_cls = 0;
++   nir_alu_type base_type = nir_alu_type_get_base_type(tex->dest_type);
++   if (base_type == nir_type_uint)
++      fmt_cls = 1;
++   else if (base_type == nir_type_int)
++      fmt_cls = 2;
++
++   return fmt_cls * KK_NULL_TEX_COLOR_DIMS + dim_idx;
++}
++
++static bool
++try_lower_tex_branchless(nir_builder *b, nir_tex_instr *tex)
++{
++   int slot = kk_null_tex_slot(tex);
++   if (slot < 0)
++      return false;
++
++   nir_def *handle = nir_get_tex_src(tex, nir_tex_src_texture_handle);
++   if (!handle)
++      return false;
++
++   nir_instr *handle_parent = nir_def_instr(handle);
++   if (handle_parent->type != nir_instr_type_intrinsic)
++      return false;
++   nir_intrinsic_instr *handle_intr = nir_instr_as_intrinsic(handle_parent);
++   if (handle_intr->intrinsic != nir_intrinsic_load_texture_handle_kk &&
++       handle_intr->intrinsic != nir_intrinsic_load_depth_texture_kk)
++      return false;
++
++   /* Insert branchless pointer swap right before load_texture_handle_kk:
++    * if *(constant uint64_t*)raw_addr == 0, point to the matching 1x1 zeroed
++    * dummy texture in the device null_tex_table. Zero control flow branches! */
++   b->cursor = nir_before_instr(&handle_intr->instr);
++   nir_def *raw_addr = handle_intr->src[0].ssa;
++   nir_def *resource_id = nir_load_global_constant(b, 1, 64, raw_addr);
++   nir_def *argbuf = nir_load_buffer_ptr_kk(b, 1, 64, .binding = 0);
++   nir_def *table = nir_load_global_constant(
++      b, 1, 64,
++      nir_iadd_imm(b, argbuf,
++                   offsetof(struct kk_root_descriptor_table, null_tex_table)));
++   nir_def *dummy_addr = nir_iadd_imm(b, table, (uint64_t)slot * sizeof(uint64_t));
++   nir_def *safe_addr =
++      nir_bcsel(b, nir_ine_imm(b, resource_id, 0), raw_addr, dummy_addr);
++   nir_src_rewrite(&handle_intr->src[0], safe_addr);
++   return true;
++}
++
+ static nir_def *
+ tex_handle_to_resource_id(nir_builder *b, nir_def *handle)
+ {
+@@ -64,6 +150,10 @@ get_is_null(nir_builder *b, nir_instr *instr, nir_def **def)
+ static bool
+ lower(nir_builder *b, nir_instr *instr, UNUSED void *data)
+ {
++   if (instr->type == nir_instr_type_tex &&
++       try_lower_tex_branchless(b, nir_instr_as_tex(instr)))
++      return true;
++
+    b->cursor = nir_before_instr(instr);
+ 
+    nir_def *def;

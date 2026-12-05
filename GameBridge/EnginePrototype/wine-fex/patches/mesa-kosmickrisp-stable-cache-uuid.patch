@@ -1,5 +1,5 @@
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index a6e4a1c..c57c8c4 100644
+index a6e4a1c..1591b0e 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
 @@ -974,12 +974,24 @@ kk_physical_device_init_pipeline_cache(struct kk_physical_device *pdev)
@@ -11,7 +11,7 @@ index a6e4a1c..c57c8c4 100644
 +   /* Key the shader/pipeline cache by compiler ABI version rather than the
 +    * Mach-O build UUID so WSI/MetalFX/runtime rebuilds do not invalidate
 +    * the persistent Mesa and vkd3d-proton shader caches. */
-+   static const char shader_abi_tag[] = "gamebridge-kk-shader-abi-v1";
++   static const char shader_abi_tag[] = "gamebridge-kk-shader-abi-v2";
 +   _mesa_blake3_update(&blake3_ctx, shader_abi_tag, sizeof(shader_abi_tag));
  
     _mesa_blake3_update(&blake3_ctx,
