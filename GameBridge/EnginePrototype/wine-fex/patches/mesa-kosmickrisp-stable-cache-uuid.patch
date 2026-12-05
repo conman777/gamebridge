@@ -1,0 +1,52 @@
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
+index a6e4a1c..c57c8c4 100644
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c
+@@ -974,12 +974,24 @@ kk_physical_device_init_pipeline_cache(struct kk_physical_device *pdev)
+    blake3_hasher blake3_ctx;
+    _mesa_blake3_init(&blake3_ctx);
+ 
+-   _mesa_blake3_update(&blake3_ctx, instance->driver_build_sha,
+-                       sizeof(instance->driver_build_sha));
++   /* Key the shader/pipeline cache by compiler ABI version rather than the
++    * Mach-O build UUID so WSI/MetalFX/runtime rebuilds do not invalidate
++    * the persistent Mesa and vkd3d-proton shader caches. */
++   static const char shader_abi_tag[] = "gamebridge-kk-shader-abi-v1";
++   _mesa_blake3_update(&blake3_ctx, shader_abi_tag, sizeof(shader_abi_tag));
+ 
+    _mesa_blake3_update(&blake3_ctx,
+                        &instance->drirc.misc.position_always_invariant,
+                        sizeof(instance->drirc.misc.position_always_invariant));
++   _mesa_blake3_update(&blake3_ctx, &pdev->info.gpu_apple_family,
++                       sizeof(pdev->info.gpu_apple_family));
++   _mesa_blake3_update(&blake3_ctx, &pdev->info.msl_version,
++                       sizeof(pdev->info.msl_version));
++   _mesa_blake3_update(&blake3_ctx, &pdev->settings.disabled_workarounds,
++                       sizeof(pdev->settings.disabled_workarounds));
++   const bool force_robustness = KK_DEBUG(FORCE_ROBUSTNESS);
++   _mesa_blake3_update(&blake3_ctx, &force_robustness,
++                       sizeof(force_robustness));
+ 
+    unsigned char blake3[BLAKE3_KEY_LEN];
+    _mesa_blake3_final(&blake3_ctx, blake3);
+@@ -987,6 +999,12 @@ kk_physical_device_init_pipeline_cache(struct kk_physical_device *pdev)
+    STATIC_ASSERT(BLAKE3_KEY_LEN >= VK_UUID_SIZE);
+    memcpy(pdev->vk.properties.pipelineCacheUUID, blake3, VK_UUID_SIZE);
+    memcpy(pdev->vk.properties.shaderBinaryUUID, blake3, VK_UUID_SIZE);
++
++#ifdef ENABLE_SHADER_CACHE
++   char driver_id[BLAKE3_HEX_LEN];
++   _mesa_blake3_format(driver_id, blake3);
++   pdev->vk.disk_cache = disk_cache_create("kosmickrisp", driver_id, 0);
++#endif
+ }
+ 
+ static void
+@@ -1251,6 +1269,7 @@ kk_enumerate_physical_devices(struct vk_instance *_instance)
+    return VK_SUCCESS;
+ 
+ fail_disk_cache:
++   kk_physical_device_free_disk_cache(pdev);
+    vk_physical_device_finish(&pdev->vk);
+ fail_mtl_dev:
+    mtl_release(pdev->mtl_dev_handle);
