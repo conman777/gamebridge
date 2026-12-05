@@ -841,7 +841,6 @@ def inspect_inputs(args):
         manifest["environment"]["WINEDLLOVERRIDES"] += ";d3d12,d3d12core=n"
         manifest["environment"]["VKD3D_FEATURE_LEVEL"] = "12_0"
         if "vkd3d/aarch64-windows/libxess.dll" in files:
-            manifest["environment"]["VKD3D_CONFIG"] = "debug_utils"
             manifest["environment"]["WINEDLLOVERRIDES"] += ";libxess=n"
         if has_kosmickrisp(files, components):
             manifest["graphicsCapabilities"].extend(["vkd3d-d3d12-metal", "dxmt-d3d12-metal"])

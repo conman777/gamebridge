@@ -1,5 +1,5 @@
 diff --git a/libs/vkd3d/command.c b/libs/vkd3d/command.c
-index c97af6a..366d4d6 100644
+index c97af6a..28a6163 100644
 --- a/libs/vkd3d/command.c
 +++ b/libs/vkd3d/command.c
 @@ -17783,6 +17783,9 @@ static void STDMETHODCALLTYPE d3d12_command_list_EndQuery(d3d12_command_list_ifa
@@ -49,6 +49,33 @@ index c97af6a..366d4d6 100644
      }
  
      VKD3D_BREADCRUMB_TAG("QueryResolve [Type, StartIndex, QueryCount, DstOffset, QueryHeapCookie, DstBuffer]");
+@@ -18141,7 +18158,7 @@ static void STDMETHODCALLTYPE d3d12_command_list_SetMarker(d3d12_command_list_if
+     struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
+     char *label_str;
+ 
+-    if (!list->device->vk_info.EXT_debug_utils)
++    if (!VKD3D_CONFIG_FLAG_IS_SET(DEBUG_UTILS) || !list->device->vk_info.EXT_debug_utils)
+         return;
+ 
+     label_str = decode_pix_string(metadata, data, size);
+@@ -18167,7 +18184,7 @@ static void STDMETHODCALLTYPE d3d12_command_list_BeginEvent(d3d12_command_list_i
+     TRACE("iface %p, metadata %u, data %p, size %u.\n",
+           iface, metadata, data, size);
+ 
+-    if (!list->device->vk_info.EXT_debug_utils)
++    if (!VKD3D_CONFIG_FLAG_IS_SET(DEBUG_UTILS) || !list->device->vk_info.EXT_debug_utils)
+         return;
+ 
+     label_str = decode_pix_string(metadata, data, size);
+@@ -18194,7 +18211,7 @@ static void STDMETHODCALLTYPE d3d12_command_list_EndEvent(d3d12_command_list_ifa
+ 
+     TRACE("iface %p.\n", iface);
+ 
+-    if (!list->device->vk_info.EXT_debug_utils)
++    if (!VKD3D_CONFIG_FLAG_IS_SET(DEBUG_UTILS) || !list->device->vk_info.EXT_debug_utils)
+         return;
+ 
+     VK_CALL(vkCmdEndDebugUtilsLabelEXT(list->cmd.vk_command_buffer));
 @@ -25400,9 +25417,10 @@ static void d3d12_command_queue_init_query_heap(struct d3d12_device *device, VkC
      const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
      unsigned int i;
@@ -63,10 +90,22 @@ index c97af6a..366d4d6 100644
          switch (heap->desc.Type)
          {
 diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
-index 53da50d..6fd0fcc 100644
+index 53da50d..df5f5ca 100644
 --- a/libs/vkd3d/device.c
 +++ b/libs/vkd3d/device.c
-@@ -2594,8 +2594,8 @@ static HRESULT vkd3d_init_device_caps(struct d3d12_device *device,
+@@ -59,8 +59,9 @@ struct vkd3d_optional_extension_info
+ 
+ static const struct vkd3d_optional_extension_info optional_instance_extensions[] =
+ {
+-    /* EXT extensions */
+-    VK_EXTENSION_COND(EXT_DEBUG_UTILS, EXT_debug_utils, VKD3D_CONFIG_FLAG_INIT_STATIC(.DEBUG_UTILS = 1, .FAULT = 1)),
++    /* EXT extensions — enable VK_EXT_debug_utils unconditionally so GameBridge's
++     * libxess.dll can invoke MetalFX 4 without enabling PIX/object-name debug spam. */
++    VK_EXTENSION(EXT_DEBUG_UTILS, EXT_debug_utils),
+ };
+ 
+ static const struct vkd3d_optional_extension_info optional_device_extensions[] =
+@@ -2594,8 +2595,8 @@ static HRESULT vkd3d_init_device_caps(struct d3d12_device *device,
  
      if (!physical_device_info->xfb_properties.transformFeedbackQueries)
      {
@@ -77,7 +116,7 @@ index 53da50d..6fd0fcc 100644
      }
  
      single_storage_texel =
-@@ -2609,8 +2609,9 @@ static HRESULT vkd3d_init_device_caps(struct d3d12_device *device,
+@@ -2609,8 +2610,9 @@ static HRESULT vkd3d_init_device_caps(struct d3d12_device *device,
  
      if (!single_storage_texel || !single_uniform_texel)
      {
@@ -119,6 +158,19 @@ index b95ca81..eab94a5 100644
          }
      }
      else
+diff --git a/libs/vkd3d/utils.c b/libs/vkd3d/utils.c
+index c62fb31..3d90d7e 100644
+--- a/libs/vkd3d/utils.c
++++ b/libs/vkd3d/utils.c
+@@ -1693,7 +1693,7 @@ HRESULT vkd3d_set_vk_object_name(struct d3d12_device *device, uint64_t vk_object
+     VkDebugUtilsObjectNameInfoEXT info;
+     VkResult vr;
+ 
+-    if (!device->vk_info.EXT_debug_utils)
++    if (!VKD3D_CONFIG_FLAG_IS_SET(DEBUG_UTILS) || !device->vk_info.EXT_debug_utils)
+         return VK_SUCCESS;
+ 
+     info.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT;
 diff --git a/libs/vkd3d/vkd3d_private.h b/libs/vkd3d/vkd3d_private.h
 index 058cad1..1642e2a 100644
 --- a/libs/vkd3d/vkd3d_private.h
