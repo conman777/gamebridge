@@ -1,0 +1,38 @@
+--- a/dlls/winemac.drv/cocoa_app.h
++++ b/dlls/winemac.drv/cocoa_app.h
+@@ -118,6 +118,7 @@
+     - (double) ticksForEventTime:(NSTimeInterval)eventTime;
+ 
+     - (void) windowGotFocus:(WineWindow*)window;
++    - (void) releaseMouseCapture;
+ 
+     - (BOOL) waitUntilQueryDone:(bool*)done timeout:(NSDate*)timeout processEvents:(BOOL)processEvents;
+ 
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -2875,9 +2875,15 @@
+         if (!self.disabled && !self.noForeground)
+         {
++            NSEvent* flags_event = [controller lastFlagsChanged];
++            if (![NSApp isActive])
++                [NSApp activateIgnoringOtherApps:YES];
++            [controller releaseMouseCapture];
+             causing_becomeKeyWindow = self;
+-            [self makeKeyWindow];
++            [self makeKeyAndOrderFront:nil];
+             causing_becomeKeyWindow = nil;
++            if (flags_event)
++                [self flagsChanged:flags_event];
+             [controller windowGotFocus:self];
+         }
+ 
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -2035,6 +2035,7 @@
+         release_win_data(data);
+         NtUserSetActiveWindow(hwnd);
+         send_message(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0);
++        NtUserSetForegroundWindow(hwnd);
+         return;
+     }
+ 

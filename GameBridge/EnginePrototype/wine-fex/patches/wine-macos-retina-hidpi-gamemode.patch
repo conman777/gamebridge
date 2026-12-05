@@ -61,11 +61,17 @@
              devmode->dmPelsHeight *= 2;
 --- a/dlls/winemac.drv/macdrv_main.c
 +++ b/dlls/winemac.drv/macdrv_main.c
-@@ -377,7 +377,14 @@
+@@ -377,7 +377,20 @@
      if (!get_config_key(hkey, NULL, "RetinaMode", buffer, sizeof(buffer)))
          retina_enabled = IS_OPTION_TRUE(buffer[0]);
  
 -    retina_on = retina_enabled;
++    {
++        const char *env_retina = getenv("WINE_MAC_RETINA_MODE");
++        if (env_retina && env_retina[0])
++            retina_enabled = IS_OPTION_TRUE(env_retina[0]);
++    }
++
 +    if (retina_enabled)
 +    {
 +        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(kCGDirectMainDisplay);
