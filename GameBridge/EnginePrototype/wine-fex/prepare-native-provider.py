@@ -803,10 +803,14 @@ def inspect_inputs(args):
         "environment": {
             "WINELOADERNOEXEC": "1", "WINE_GAMEBRIDGE_PORTABLE": "1",
             "DXMT_GAMEBRIDGE_CROSS_PROCESS_TOPLEVEL": "1",
-            # Default to logical display resolution (e.g. 2048x1152 instead of 4096x2304
-            # on 2x Retina displays) so borderless games aren't trapped above 4K; users can
-            # opt into full Retina backing pixels with WINE_MAC_RETINA_MODE=1.
-            "WINE_MAC_RETINA_MODE": "0",
+            # Default to native macOS Retina backing pixels (WINE_MAC_RETINA_MODE=1)
+            # so games render with 1:1 native display sharpness and users control
+            # resolution purely in-game. Set WINE_MAC_RETINA_MODE=0 to opt into
+            # 1x logical point coordinates.
+            "WINE_MAC_RETINA_MODE": "1",
+            # Work around Wine 11.18 winevulkan thunk stack/heap corruption on
+            # VkPhysicalDeviceLayeredApiPropertiesListKHR (VK_KHR_maintenance7).
+            "VKD3D_DISABLE_EXTENSIONS": "VK_KHR_maintenance7",
             # Prefer local DXVK dxgi.dll (n) for DX12 games while falling back to DXMT's
             # builtin dxgi.dll (b) for Steam CEF and D3D11 games.
             "WINEDLLOVERRIDES": "mscoree,mshtml=;d3d11=b,n;d3d10core=b;dxgi=n,b",

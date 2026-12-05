@@ -23,6 +23,10 @@ struct gb_mfx_slot {
    MTLPixelFormat depth_fmt;
    MTLPixelFormat motion_fmt;
    MTLPixelFormat output_fmt;
+   MTLPixelFormat reactive_fmt;
+   bool auto_exposure;
+   bool high_res_mv;
+   bool jittered_mv;
    void *dev_ptr;
    id<MTL4FXTemporalScaler> scaler;
 };
@@ -100,10 +104,13 @@ mtl_encode_metalfx_temporal(mtl_device *dev_handle,
                             mtl_texture *depth_handle,
                             mtl_texture *motion_handle,
                             mtl_texture *output_handle,
+                            mtl_texture *exposure_handle,
+                            mtl_texture *reactive_handle,
                             uint32_t in_w, uint32_t in_h,
                             uint32_t out_w, uint32_t out_h,
                             float jitter_x, float jitter_y,
                             float mv_scale_x, float mv_scale_y,
+                            float pre_exposure, uint32_t init_flags,
                             bool reset, bool depth_reversed)
 {
    if (!dev_handle || !compiler_handle || !cmd_buf_handle ||
@@ -118,6 +125,8 @@ mtl_encode_metalfx_temporal(mtl_device *dev_handle,
       id<MTLTexture> depth = (__bridge id<MTLTexture>)depth_handle;
       id<MTLTexture> motion = (__bridge id<MTLTexture>)motion_handle;
       id<MTLTexture> output = (__bridge id<MTLTexture>)output_handle;
+      id<MTLTexture> exposure = exposure_handle ? (__bridge id<MTLTexture>)exposure_handle : nil;
+      id<MTLTexture> reactive = reactive_handle ? (__bridge id<MTLTexture>)reactive_handle : nil;
 
       uint32_t max_in_w = (uint32_t)color.width;
       uint32_t max_in_h = (uint32_t)color.height;
@@ -130,6 +139,10 @@ mtl_encode_metalfx_temporal(mtl_device *dev_handle,
       MTLPixelFormat depth_fmt = depth.pixelFormat;
       MTLPixelFormat motion_fmt = motion.pixelFormat;
       MTLPixelFormat output_fmt = output.pixelFormat;
+      MTLPixelFormat reactive_fmt = reactive ? reactive.pixelFormat : MTLPixelFormatInvalid;
+      bool auto_exposure = (exposure == nil);
+      bool high_res_mv = (init_flags & (1u << 0)) != 0;
+      bool jittered_mv = (init_flags & (1u << 7)) != 0;
 
       pthread_mutex_lock(&g_mfx_lock);
       id<MTL4FXTemporalScaler> scaler = nil;
@@ -140,7 +153,11 @@ mtl_encode_metalfx_temporal(mtl_device *dev_handle,
              s->max_in_w == max_in_w && s->max_in_h == max_in_h &&
              s->out_w == out_w && s->out_h == out_h &&
              s->color_fmt == color_fmt && s->depth_fmt == depth_fmt &&
-             s->motion_fmt == motion_fmt && s->output_fmt == output_fmt) {
+             s->motion_fmt == motion_fmt && s->output_fmt == output_fmt &&
+             s->reactive_fmt == reactive_fmt &&
+             s->auto_exposure == auto_exposure &&
+             s->high_res_mv == high_res_mv &&
+             s->jittered_mv == jittered_mv) {
             scaler = s->scaler;
             break;
          }
@@ -156,7 +173,17 @@ mtl_encode_metalfx_temporal(mtl_device *dev_handle,
          desc.depthTextureFormat = depth_fmt;
          desc.motionTextureFormat = motion_fmt;
          desc.outputTextureFormat = output_fmt;
-         desc.autoExposureEnabled = YES;
+         desc.autoExposureEnabled = auto_exposure ? YES : NO;
+         if (reactive != nil) {
+            desc.reactiveMaskTextureEnabled = YES;
+            desc.reactiveMaskTextureFormat = reactive_fmt;
+         }
+#if defined(MAC_OS_VERSION_27_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_VERSION_27_0
+         if (@available(macOS 27.0, *)) {
+            desc.outputResolutionMotionVectorsEnabled = high_res_mv ? YES : NO;
+            desc.jitteredMotionVectorsEnabled = jittered_mv ? YES : NO;
+         }
+#endif
          desc.inputContentPropertiesEnabled = YES;
          desc.inputContentMinScale = 1.0f;
          desc.inputContentMaxScale = 3.0f;
@@ -187,6 +214,10 @@ mtl_encode_metalfx_temporal(mtl_device *dev_handle,
          s->depth_fmt = depth_fmt;
          s->motion_fmt = motion_fmt;
          s->output_fmt = output_fmt;
+         s->reactive_fmt = reactive_fmt;
+         s->auto_exposure = auto_exposure;
+         s->high_res_mv = high_res_mv;
+         s->jittered_mv = jittered_mv;
          s->dev_ptr = dev_handle;
          s->scaler = scaler;
          reset = true;
@@ -196,6 +227,13 @@ mtl_encode_metalfx_temporal(mtl_device *dev_handle,
       scaler.depthTexture = depth;
       scaler.motionTexture = motion;
       scaler.outputTexture = output;
+      if (exposure != nil) {
+         scaler.exposureTexture = exposure;
+      }
+      if (reactive != nil) {
+         scaler.reactiveMaskTexture = reactive;
+      }
+      scaler.preExposure = (pre_exposure > 0.0f) ? pre_exposure : 1.0f;
       scaler.inputContentWidth = in_w;
       scaler.inputContentHeight = in_h;
       scaler.jitterOffsetX = jitter_x;
@@ -226,10 +264,13 @@ mtl_encode_metalfx_temporal(mtl_device *dev_handle,
       if (!g_mfx_logged_once) {
          g_mfx_logged_once = 1;
          fprintf(stderr,
-                 "[GameBridge MetalFX4] Active: MTL4FXTemporalScaler %ux%u -> %ux%u (fmt=%lu/%lu/%lu/%lu)\n",
+                 "[GameBridge MetalFX4] Active: MTL4FXTemporalScaler %ux%u -> %ux%u (fmt=%lu/%lu/%lu/%lu autoExp=%d expTex=%d reactive=%d hiResMV=%d jitMV=%d preExp=%.3f)\n",
                  in_w, in_h, out_w, out_h,
                  (unsigned long)color_fmt, (unsigned long)depth_fmt,
-                 (unsigned long)motion_fmt, (unsigned long)output_fmt);
+                 (unsigned long)motion_fmt, (unsigned long)output_fmt,
+                 auto_exposure ? 1 : 0, exposure != nil ? 1 : 0,
+                 reactive != nil ? 1 : 0, high_res_mv ? 1 : 0,
+                 jittered_mv ? 1 : 0, (pre_exposure > 0.0f) ? pre_exposure : 1.0f);
       }
       pthread_mutex_unlock(&g_mfx_lock);
       return true;

@@ -78,9 +78,15 @@ typedef struct { uint32_t x; uint32_t y; } xess_2d_t;
 typedef struct { uint16_t major; uint16_t minor; uint16_t patch; uint16_t reserved; } xess_version_t;
 typedef uint32_t xess_quality_settings_t;
 
-#define XESS_INIT_FLAG_HIGH_RES_MV       (1u << 0)
-#define XESS_INIT_FLAG_INVERTED_DEPTH    (1u << 1)
-#define XESS_INIT_FLAG_USE_NDC_VELOCITY  (1u << 4)
+#define XESS_INIT_FLAG_HIGH_RES_MV              (1u << 0)
+#define XESS_INIT_FLAG_INVERTED_DEPTH           (1u << 1)
+#define XESS_INIT_FLAG_EXPOSURE_SCALE_TEXTURE   (1u << 2)
+#define XESS_INIT_FLAG_RESPONSIVE_PIXEL_MASK    (1u << 3)
+#define XESS_INIT_FLAG_USE_NDC_VELOCITY         (1u << 4)
+#define XESS_INIT_FLAG_EXTERNAL_DESCRIPTOR_HEAP (1u << 5)
+#define XESS_INIT_FLAG_LDR_INPUT_COLOR          (1u << 6)
+#define XESS_INIT_FLAG_JITTERED_MV              (1u << 7)
+#define XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE      (1u << 8)
 
 typedef struct {
     xess_2d_t outputResolution;
@@ -305,13 +311,21 @@ __declspec(dllexport) xess_result_t xessD3D12Execute(xess_context_handle_t hCont
         !pExecParams->pVelocityTexture || !pExecParams->pOutputTexture)
         return XESS_RESULT_ERROR_INVALID_ARGUMENT;
 
-    uint64_t c_h = 0, d_h = 0, m_h = 0, o_h = 0, off = 0;
+    uint64_t c_h = 0, d_h = 0, m_h = 0, o_h = 0, e_h = 0, rm_h = 0, off = 0;
     ID3D12DXVKInteropDevice1 *interop = hContext->interop;
     if (FAILED(interop->lpVtbl->GetVulkanResourceInfo(interop, pExecParams->pColorTexture, &c_h, &off)) ||
         FAILED(interop->lpVtbl->GetVulkanResourceInfo(interop, pExecParams->pDepthTexture, &d_h, &off)) ||
         FAILED(interop->lpVtbl->GetVulkanResourceInfo(interop, pExecParams->pVelocityTexture, &m_h, &off)) ||
         FAILED(interop->lpVtbl->GetVulkanResourceInfo(interop, pExecParams->pOutputTexture, &o_h, &off))) {
         return XESS_RESULT_ERROR_UNKNOWN;
+    }
+    if (pExecParams->pExposureScaleTexture) {
+        if (FAILED(interop->lpVtbl->GetVulkanResourceInfo(interop, pExecParams->pExposureScaleTexture, &e_h, &off)))
+            e_h = 0;
+    }
+    if (pExecParams->pResponsivePixelMaskTexture) {
+        if (FAILED(interop->lpVtbl->GetVulkanResourceInfo(interop, pExecParams->pResponsivePixelMaskTexture, &rm_h, &off)))
+            rm_h = 0;
     }
 
     VkCommandBuffer vk_cmd = NULL;
@@ -333,14 +347,19 @@ __declspec(dllexport) xess_result_t xessD3D12Execute(xess_context_handle_t hCont
         mvy = -(float)in_h * 0.5f * hContext->velocity_scale_y;
     }
     unsigned int rev = (hContext->init_params.initFlags & XESS_INIT_FLAG_INVERTED_DEPTH) ? 1u : 0u;
+    float pre_exp = (pExecParams->exposureScale > 0.0f ? pExecParams->exposureScale : 1.0f) *
+                    (hContext->exposure_multiplier > 0.0f ? hContext->exposure_multiplier : 1.0f);
+    unsigned int init_flags = hContext->init_params.initFlags;
 
-    char payload[256];
+    char payload[384];
     snprintf(payload, sizeof(payload),
-             "__GAMEBRIDGE_METALFX4__:c=%llx,d=%llx,m=%llx,o=%llx,iw=%u,ih=%u,ow=%u,oh=%u,jx=%.6f,jy=%.6f,mvx=%.6f,mvy=%.6f,r=%u,rev=%u",
+             "__GAMEBRIDGE_METALFX4__:c=%llx,d=%llx,m=%llx,o=%llx,iw=%u,ih=%u,ow=%u,oh=%u,jx=%.6f,jy=%.6f,mvx=%.6f,mvy=%.6f,r=%u,rev=%u,e=%llx,rm=%llx,exp=%.6f,fl=%u",
              (unsigned long long)c_h, (unsigned long long)d_h,
              (unsigned long long)m_h, (unsigned long long)o_h,
              in_w, in_h, out_w, out_h, jx, jy, mvx, mvy,
-             pExecParams->resetHistory ? 1u : 0u, rev);
+             pExecParams->resetHistory ? 1u : 0u, rev,
+             (unsigned long long)e_h, (unsigned long long)rm_h,
+             pre_exp, init_flags);
 
     VkDebugUtilsLabelEXT lbl;
     lbl.sType = 1000128002u;
@@ -353,8 +372,8 @@ __declspec(dllexport) xess_result_t xessD3D12Execute(xess_context_handle_t hCont
 
     if (!hContext->logged_exec) {
         hContext->logged_exec = 1;
-        fprintf(stderr, "[GameBridge libxess] First MetalFX4 execute dispatched: %ux%u -> %ux%u (jx=%.3f jy=%.3f mv=%.1f,%.1f rev=%u)\n",
-                in_w, in_h, out_w, out_h, jx, jy, mvx, mvy, rev);
+        fprintf(stderr, "[GameBridge libxess] First MetalFX4 execute dispatched: %ux%u -> %ux%u (jx=%.3f jy=%.3f mv=%.1f,%.1f rev=%u exp=%.3f e=%d rm=%d flags=0x%x)\n",
+                in_w, in_h, out_w, out_h, jx, jy, mvx, mvy, rev, pre_exp, e_h != 0, rm_h != 0, init_flags);
     }
     return XESS_RESULT_SUCCESS;
 }

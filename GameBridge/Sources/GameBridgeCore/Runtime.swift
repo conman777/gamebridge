@@ -176,6 +176,7 @@ public struct CommandPlan {
         "KK_LIGHT_BARRIERS",
         "VKD3D_FEATURE_LEVEL",
         "VKD3D_CONFIG",
+        "VKD3D_DISABLE_EXTENSIONS",
         "VKD3D_DEBUG",
     ]
 
