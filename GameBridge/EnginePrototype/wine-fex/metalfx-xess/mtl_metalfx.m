@@ -7,6 +7,7 @@
 #import <MetalFX/MetalFX.h>
 
 #include "mtl_bridge.h"
+#include "gb_perf_trace.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -205,6 +206,7 @@ mtl_encode_metalfx_temporal(mtl_device *dev_handle,
       scaler.depthReversed = depth_reversed ? YES : NO;
 
       [scaler encodeToCommandBuffer:cmd_buf];
+      gb_perf_record_metalfx(in_w, in_h, out_w, out_h);
 
       /* Snapshot depth + motion for MTL4FXFrameInterpolator if frame gen is enabled */
       if (fg_is_enabled()) {

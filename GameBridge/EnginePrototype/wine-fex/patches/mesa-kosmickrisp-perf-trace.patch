@@ -1,0 +1,249 @@
+diff --git a/src/kosmickrisp/bridge/meson.build b/src/kosmickrisp/bridge/meson.build
+index 03ba43b..228e574 100644
+--- a/src/kosmickrisp/bridge/meson.build
++++ b/src/kosmickrisp/bridge/meson.build
+@@ -10,6 +10,7 @@ mtl_bridge_files = files(
+ 
+ if host_machine.system() == 'darwin'
+   mtl_bridge_files += files(
++    'gb_perf_trace.c',
+     'mtl_argument_table.m',
+     'mtl_bridge.m',
+     'mtl_buffer.m',
+@@ -19,6 +20,7 @@ if host_machine.system() == 'darwin'
+     'mtl_device.m',
+     'mtl_encoder.m',
+     'mtl_heap.m',
++    'mtl_metalfx.m',
+     'mtl_render_state.m',
+     'mtl_residency_set.m',
+     'mtl_sampler.m',
+@@ -54,7 +56,7 @@ mtl_bridge_dependencies = [
+ if host_machine.system() == 'darwin'
+   mtl_bridge_dependencies += dependency(
+     'appleframeworks',
+-    modules : ['Foundation']
++    modules : ['Foundation', 'Metal', 'MetalFX']
+   )
+ endif
+ 
+diff --git a/src/kosmickrisp/bridge/mtl_compiler.m b/src/kosmickrisp/bridge/mtl_compiler.m
+index f0f6a61..b6c8625 100644
+--- a/src/kosmickrisp/bridge/mtl_compiler.m
++++ b/src/kosmickrisp/bridge/mtl_compiler.m
+@@ -5,7 +5,15 @@
+  */
+ 
+ #include "mtl_compiler.h"
++#include "gb_perf_trace.h"
+ #include "mtl_format.h"
++#include <time.h>
++
++#include <CommonCrypto/CommonDigest.h>
++#include <pthread.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
+ 
+ #include <Metal/MTL4ComputePipeline.h>
+ #include <Metal/MTL4LibraryDescriptor.h>
+@@ -13,6 +21,43 @@
+ #include <Metal/MTL4RenderPipeline.h>
+ #include <Metal/MTLDevice.h>
+ 
++#define KK_MTL_LIB_CACHE_SLOTS 4096
++
++struct kk_mtl_lib_cache_entry {
++   bool valid;
++   void *compiler;
++   uint32_t msl_version;
++   uint32_t math_mode;
++   uint32_t math_fp_fns;
++   size_t src_len;
++   uint8_t sha256[CC_SHA256_DIGEST_LENGTH];
++   id<MTLLibrary> lib;
++   uint64_t last_used;
++};
++
++static pthread_mutex_t kk_lib_cache_mutex = PTHREAD_MUTEX_INITIALIZER;
++static struct kk_mtl_lib_cache_entry kk_lib_cache[KK_MTL_LIB_CACHE_SLOTS];
++static uint64_t kk_lib_cache_clock = 0;
++static uint64_t kk_lib_cache_hits = 0;
++static uint64_t kk_lib_cache_misses = 0;
++
++static void
++kk_lib_cache_maybe_log(void)
++{
++   static int stats_enabled = -1;
++   if (stats_enabled < 0) {
++      const char *env = getenv("KK_MTL_LIB_CACHE_STATS");
++      stats_enabled = (env && env[0] == '1') ? 1 : 0;
++   }
++   uint64_t total = kk_lib_cache_hits + kk_lib_cache_misses;
++   if (stats_enabled && (total % 256) == 0) {
++      fprintf(stderr, "KosmicKrisp MTLLibrary cache: hits=%llu misses=%llu (%.1f%% hit rate)\n",
++              (unsigned long long)kk_lib_cache_hits,
++              (unsigned long long)kk_lib_cache_misses,
++              total ? (100.0 * kk_lib_cache_hits / (double)total) : 0.0);
++   }
++}
++
+ /* Compiler */
+ mtl_compiler *
+ mtl_new_compiler(mtl_device *device)
+@@ -40,6 +85,35 @@
+                 enum mtl_math_mode math_mode,
+                 enum mtl_math_floating_point_functions math_fp_fns)
+ {
++   size_t src_len = strlen(src);
++   uint8_t digest[CC_SHA256_DIGEST_LENGTH];
++   CC_SHA256(src, (CC_LONG)src_len, digest);
++
++   uint32_t bucket =
++      ((uint32_t)digest[0] | ((uint32_t)digest[1] << 8) | ((uint32_t)digest[2] << 16)) &
++      (KK_MTL_LIB_CACHE_SLOTS - 1);
++
++   pthread_mutex_lock(&kk_lib_cache_mutex);
++   /* 8-way set-associative lookup to minimize collisions while staying O(1). */
++   for (uint32_t probe = 0; probe < 8; ++probe) {
++      uint32_t idx = (bucket + probe) & (KK_MTL_LIB_CACHE_SLOTS - 1);
++      struct kk_mtl_lib_cache_entry *e = &kk_lib_cache[idx];
++      if (e->valid && e->compiler == compiler && e->msl_version == (uint32_t)msl_version &&
++          e->math_mode == (uint32_t)math_mode && e->math_fp_fns == (uint32_t)math_fp_fns &&
++          e->src_len == src_len && memcmp(e->sha256, digest, CC_SHA256_DIGEST_LENGTH) == 0) {
++         e->last_used = ++kk_lib_cache_clock;
++         kk_lib_cache_hits++;
++         kk_lib_cache_maybe_log();
++         id<MTLLibrary> cached = [e->lib retain];
++         pthread_mutex_unlock(&kk_lib_cache_mutex);
++         return cached;
++      }
++   }
++   kk_lib_cache_misses++;
++   kk_lib_cache_maybe_log();
++   pthread_mutex_unlock(&kk_lib_cache_mutex);
++
++   id<MTLLibrary> lib = nil;
+    @autoreleasepool {
+       id<MTL4Compiler> comp = (id<MTL4Compiler>)compiler;
+       NSString *ns_src = [NSString stringWithCString:src encoding:NSASCIIStringEncoding];
+@@ -53,15 +127,64 @@
+       desc.source = ns_src;
+       desc.options = opts;
+ 
+-      NSError *error;
+-      id<MTLLibrary> lib = [comp newLibraryWithDescriptor:desc error:&error];
++      NSError *error = nil;
++      struct timespec ts0, ts1;
++      int measure_sc = (g_gb_perf_enabled > 0);
++      if (measure_sc) clock_gettime(CLOCK_MONOTONIC, &ts0);
++      lib = [comp newLibraryWithDescriptor:desc error:&error];
++      if (measure_sc) {
++         clock_gettime(CLOCK_MONOTONIC, &ts1);
++         uint64_t dt_ns = (uint64_t)(ts1.tv_sec - ts0.tv_sec) * 1000000000ULL +
++                          (uint64_t)(ts1.tv_nsec - ts0.tv_nsec);
++         gb_perf_record_shader_compile(dt_ns);
++      }
+ 
+       if (lib == nil) {
+          fprintf(stderr, "Failed to create MTLLibrary: %s\n", [error.localizedDescription UTF8String]);
+       }
++   }
+ 
+-      return lib;
++   if (lib != nil) {
++      id<MTLLibrary> evicted = nil;
++      pthread_mutex_lock(&kk_lib_cache_mutex);
++      uint32_t victim_idx = bucket;
++      uint64_t oldest = UINT64_MAX;
++      for (uint32_t probe = 0; probe < 8; ++probe) {
++         uint32_t idx = (bucket + probe) & (KK_MTL_LIB_CACHE_SLOTS - 1);
++         struct kk_mtl_lib_cache_entry *e = &kk_lib_cache[idx];
++         if (!e->valid) {
++            victim_idx = idx;
++            break;
++         }
++         if (e->compiler == compiler && e->msl_version == (uint32_t)msl_version &&
++             e->math_mode == (uint32_t)math_mode && e->math_fp_fns == (uint32_t)math_fp_fns &&
++             e->src_len == src_len && memcmp(e->sha256, digest, CC_SHA256_DIGEST_LENGTH) == 0) {
++            victim_idx = idx;
++            break;
++         }
++         if (e->last_used < oldest) {
++            oldest = e->last_used;
++            victim_idx = idx;
++         }
++      }
++      struct kk_mtl_lib_cache_entry *slot = &kk_lib_cache[victim_idx];
++      if (slot->valid)
++         evicted = slot->lib;
++      slot->valid = true;
++      slot->compiler = compiler;
++      slot->msl_version = (uint32_t)msl_version;
++      slot->math_mode = (uint32_t)math_mode;
++      slot->math_fp_fns = (uint32_t)math_fp_fns;
++      slot->src_len = src_len;
++      memcpy(slot->sha256, digest, CC_SHA256_DIGEST_LENGTH);
++      slot->lib = [lib retain];
++      slot->last_used = ++kk_lib_cache_clock;
++      pthread_mutex_unlock(&kk_lib_cache_mutex);
++      if (evicted != nil)
++         [evicted release];
+    }
++
++   return lib;
+ }
+ 
+ mtl_function_descriptor *
+diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
+index 5509318..10e8dd0 100644
+--- a/src/kosmickrisp/vulkan/kk_queue.c
++++ b/src/kosmickrisp/vulkan/kk_queue.c
+@@ -13,6 +13,7 @@
+ #include "kk_physical_device.h"
+ #include "kk_sync.h"
+ 
++#include "kosmickrisp/bridge/gb_perf_trace.h"
+ #include "kosmickrisp/bridge/mtl_bridge.h"
+ #include "kosmickrisp/bridge/vk_to_mtl_map.h"
+ 
+@@ -53,6 +54,7 @@ check_device_lost(struct kk_device *dev, struct mtl_feedback_data *data)
+ static void
+ commit_callback(struct mtl_feedback_data *data)
+ {
++   gb_perf_record_gpu_time(data->gpu_start, data->gpu_end);
+    check_device_lost((struct kk_device *)data->user_data, data);
+ }
+ 
+@@ -63,6 +65,7 @@ rerecord_commit_callback(struct mtl_feedback_data *data)
+    struct kk_queue *queue = commit->queue;
+    struct kk_device *dev = kk_queue_device(queue);
+ 
++   gb_perf_record_gpu_time(data->gpu_start, data->gpu_end);
+    check_device_lost(dev, data);
+ 
+    /* Completion callbacks are called from multiple threads, so we need to
+@@ -181,6 +184,9 @@ kk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
+    if (vk_queue_is_lost(&queue->vk))
+       return VK_ERROR_DEVICE_LOST;
+ 
++   gb_perf_init_once();
++   gb_perf_maybe_inc_submit();
++
+    for (struct vk_sync_wait *wait = submit->waits,
+                             *end = submit->waits + submit->wait_count;
+         wait != end; ++wait) {
+@@ -216,8 +222,13 @@ kk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
+       cmd_buffer->submitted = true;
+ 
+       if (cmd_buffer->drawable) {
++         mtl_metalfx_framegen_before_present(dev->mtl_handle,
++                                             dev->mtl_compiler_handle,
++                                             queue->mtl_handle,
++                                             cmd_buffer->drawable);
+          mtl_command_queue_signal_drawable(queue->mtl_handle,
+                                            cmd_buffer->drawable);
++         gb_perf_on_present();
+          mtl_release(cmd_buffer->drawable);
+          cmd_buffer->drawable = NULL;
+       }
