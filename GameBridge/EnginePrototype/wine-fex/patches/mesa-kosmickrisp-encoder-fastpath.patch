@@ -14,7 +14,7 @@ index 5253055..fc72130 100644
 +   [t setAddress:address atIndex:binding];
  }
 diff --git a/src/kosmickrisp/bridge/mtl_encoder.m b/src/kosmickrisp/bridge/mtl_encoder.m
-index 82a5108..111d9cb 100644
+index 82a5108..2fbcb83 100644
 --- a/src/kosmickrisp/bridge/mtl_encoder.m
 +++ b/src/kosmickrisp/bridge/mtl_encoder.m
 @@ -5,6 +5,7 @@
@@ -667,7 +667,7 @@ index 82a5108..111d9cb 100644
  }
  
  
-@@ -553,27 +493,21 @@
+@@ -553,27 +493,29 @@
                                    enum mtl_store_action action,
                                    uint32_t index)
  {
@@ -701,4 +701,12 @@ index 82a5108..111d9cb 100644
 -    }
 +     id<MTL4RenderCommandEncoder> enc = (id<MTL4RenderCommandEncoder>)encoder;
 +     [enc setStencilStoreAction:(MTLStoreAction)action];
++}
++
++void
++mtl_set_blend_color(mtl_render_encoder *encoder, float r, float g, float b,
++                    float a)
++{
++   id<MTL4RenderCommandEncoder> enc = (id<MTL4RenderCommandEncoder>)encoder;
++   [enc setBlendColorRed:r green:g blue:b alpha:a];
  }

@@ -284,10 +284,10 @@ index 926e690..78a2d14 100644
  };
  
 diff --git a/src/kosmickrisp/vulkan/kk_nir_lower_null_images.c b/src/kosmickrisp/vulkan/kk_nir_lower_null_images.c
-index 81071ec..9042f3a 100644
+index 81071ec..9c1fb04 100644
 --- a/src/kosmickrisp/vulkan/kk_nir_lower_null_images.c
 +++ b/src/kosmickrisp/vulkan/kk_nir_lower_null_images.c
-@@ -6,11 +6,97 @@
+@@ -6,11 +6,95 @@
   * Copyright 2026 Google LLC
   * SPDX-License-Identifier: MIT
   */
@@ -320,8 +320,6 @@ index 81071ec..9042f3a 100644
 +   int dim_idx = -1;
 +   switch (tex->sampler_dim) {
 +   case GLSL_SAMPLER_DIM_1D:
-+      dim_idx = tex->is_array ? 1 : 0;
-+      break;
 +   case GLSL_SAMPLER_DIM_2D:
 +      dim_idx = tex->is_array ? 3 : 2;
 +      break;
@@ -385,7 +383,7 @@ index 81071ec..9042f3a 100644
  static nir_def *
  tex_handle_to_resource_id(nir_builder *b, nir_def *handle)
  {
-@@ -64,6 +150,10 @@ get_is_null(nir_builder *b, nir_instr *instr, nir_def **def)
+@@ -64,6 +148,10 @@ get_is_null(nir_builder *b, nir_instr *instr, nir_def **def)
  static bool
  lower(nir_builder *b, nir_instr *instr, UNUSED void *data)
  {

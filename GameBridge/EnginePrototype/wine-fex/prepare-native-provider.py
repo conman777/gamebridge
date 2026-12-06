@@ -808,9 +808,14 @@ def inspect_inputs(args):
             # instead of doubling it to 4096x2304 in borderless fullscreen. Users can
             # opt into 2x Retina backing pixels with WINE_MAC_RETINA_MODE=1.
             "WINE_MAC_RETINA_MODE": "0",
-            # Work around Wine 11.18 winevulkan thunk stack/heap corruption on
-            # VkPhysicalDeviceLayeredApiPropertiesListKHR (VK_KHR_maintenance7).
-            "VKD3D_DISABLE_EXTENSIONS": "VK_KHR_maintenance7",
+            # 1) VK_KHR_maintenance7: avoid Wine 11.18 winevulkan thunk corruption on
+            #    VkPhysicalDeviceLayeredApiPropertiesListKHR.
+            # 2) VK_EXT_custom_border_color & VK_EXT_image_view_min_lod: avoid
+            #    KosmicKrisp per-sample shader lowering (cloned texture-sample branch
+            #    + extra descriptor loads) that adds ~21% GPU overhead and register
+            #    spills on Apple M5; Metal handles D3D12 standard border colors and
+            #    baseMipLevel clamping natively in hardware.
+            "VKD3D_DISABLE_EXTENSIONS": "VK_KHR_maintenance7,VK_EXT_custom_border_color,VK_EXT_image_view_min_lod",
             # Prefer local DXVK dxgi.dll (n) for DX12 games while falling back to DXMT's
             # builtin dxgi.dll (b) for Steam CEF and D3D11 games.
             "WINEDLLOVERRIDES": "mscoree,mshtml=;d3d11=b,n;d3d10core=b;dxgi=n,b",

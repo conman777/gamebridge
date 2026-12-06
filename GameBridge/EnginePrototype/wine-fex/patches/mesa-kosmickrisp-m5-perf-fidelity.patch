@@ -1,0 +1,952 @@
+diff --git a/src/kosmickrisp/bridge/mtl_compiler.h b/src/kosmickrisp/bridge/mtl_compiler.h
+index d097653..6b6a13a 100644
+--- a/src/kosmickrisp/bridge/mtl_compiler.h
++++ b/src/kosmickrisp/bridge/mtl_compiler.h
+@@ -51,6 +51,10 @@ void mtl_render_pipeline_descriptor_set_color_attachment_format(
+    mtl_render_pipeline_descriptor *descriptor, uint8_t index,
+    enum mtl_pixel_format format);
+ 
++void mtl_render_pipeline_descriptor_set_color_attachment_blend(
++   mtl_render_pipeline_descriptor *descriptor, uint8_t index,
++   const struct mtl_color_attachment_blend *blend);
++
+ void mtl_render_pipeline_descriptor_set_raster_sample_count(
+    mtl_render_pipeline_descriptor *descriptor, uint32_t sample_count);
+ 
+diff --git a/src/kosmickrisp/bridge/mtl_compiler.m b/src/kosmickrisp/bridge/mtl_compiler.m
+index f0f6a61..12613b2 100644
+--- a/src/kosmickrisp/bridge/mtl_compiler.m
++++ b/src/kosmickrisp/bridge/mtl_compiler.m
+@@ -5,14 +5,166 @@
+  */
+ 
+ #include "mtl_compiler.h"
++#include "gb_perf_trace.h"
+ #include "mtl_format.h"
+-
++#include <time.h>
++
++#include <CommonCrypto/CommonDigest.h>
++#include <dispatch/dispatch.h>
++#include <pthread.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include <Metal/MTL4Archive.h>
+ #include <Metal/MTL4ComputePipeline.h>
+ #include <Metal/MTL4LibraryDescriptor.h>
+ #include <Metal/MTL4LibraryFunctionDescriptor.h>
++#include <Metal/MTL4PipelineDataSetSerializer.h>
+ #include <Metal/MTL4RenderPipeline.h>
+ #include <Metal/MTLDevice.h>
+ 
++#define KK_MTL_LIB_CACHE_SLOTS 4096
++
++struct kk_mtl_lib_cache_entry {
++   bool valid;
++   void *compiler;
++   uint32_t msl_version;
++   uint32_t math_mode;
++   uint32_t math_fp_fns;
++   size_t src_len;
++   uint8_t sha256[CC_SHA256_DIGEST_LENGTH];
++   id<MTLLibrary> lib;
++   uint64_t last_used;
++};
++
++static pthread_mutex_t kk_lib_cache_mutex = PTHREAD_MUTEX_INITIALIZER;
++static struct kk_mtl_lib_cache_entry kk_lib_cache[KK_MTL_LIB_CACHE_SLOTS];
++static uint64_t kk_lib_cache_clock = 0;
++static uint64_t kk_lib_cache_hits = 0;
++static uint64_t kk_lib_cache_misses = 0;
++
++/* Persistent Metal 4 binary archive state (caches compiled GPU pipeline
++ * binaries across launches via MTL4Archive + MTL4PipelineDataSetSerializer). */
++static pthread_mutex_t kk_archive_mutex = PTHREAD_MUTEX_INITIALIZER;
++static id<MTL4Archive> kk_lookup_archive = nil;
++static id<MTL4PipelineDataSetSerializer> kk_pipeline_serializer = nil;
++static char kk_archive_path[1024] = {0};
++static uint64_t kk_archive_dirty_count = 0;
++static uint64_t kk_archive_flushed_count = 0;
++static time_t kk_archive_last_flush = 0;
++static bool kk_archive_flush_in_flight = false;
++static bool kk_archive_atexit_registered = false;
++
++static void
++kk_archive_flush_sync(void)
++{
++   id<MTL4PipelineDataSetSerializer> serializer = nil;
++   char path_copy[1024] = {0};
++   uint64_t target_count = 0;
++
++   pthread_mutex_lock(&kk_archive_mutex);
++   if (kk_pipeline_serializer == nil || kk_archive_path[0] == '\0' ||
++       kk_archive_dirty_count <= kk_archive_flushed_count) {
++      kk_archive_flush_in_flight = false;
++      pthread_mutex_unlock(&kk_archive_mutex);
++      return;
++   }
++   serializer = [kk_pipeline_serializer retain];
++   strlcpy(path_copy, kk_archive_path, sizeof(path_copy));
++   target_count = kk_archive_dirty_count;
++   pthread_mutex_unlock(&kk_archive_mutex);
++
++   @autoreleasepool {
++      char tmp_path[1088];
++      snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%d", path_copy, (int)getpid());
++      NSURL *tmp_url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:tmp_path]];
++      NSError *err = nil;
++      if ([serializer serializeAsArchiveAndFlushToURL:tmp_url error:&err]) {
++         rename(tmp_path, path_copy);
++         pthread_mutex_lock(&kk_archive_mutex);
++         if (target_count > kk_archive_flushed_count)
++            kk_archive_flushed_count = target_count;
++         kk_archive_last_flush = time(NULL);
++         kk_archive_flush_in_flight = false;
++         pthread_mutex_unlock(&kk_archive_mutex);
++      } else {
++         unlink(tmp_path);
++         pthread_mutex_lock(&kk_archive_mutex);
++         kk_archive_flush_in_flight = false;
++         pthread_mutex_unlock(&kk_archive_mutex);
++      }
++      [serializer release];
++   }
++}
++
++static void
++kk_archive_maybe_schedule_flush(void)
++{
++   bool should_dispatch = false;
++   pthread_mutex_lock(&kk_archive_mutex);
++   if (kk_pipeline_serializer != nil && kk_archive_path[0] != '\0') {
++      kk_archive_dirty_count++;
++      time_t now = time(NULL);
++      if (!kk_archive_flush_in_flight &&
++          (kk_archive_dirty_count - kk_archive_flushed_count) >= 128 &&
++          (now - kk_archive_last_flush) >= 10) {
++         kk_archive_flush_in_flight = true;
++         should_dispatch = true;
++      }
++   }
++   pthread_mutex_unlock(&kk_archive_mutex);
++
++   if (should_dispatch) {
++      dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
++         kk_archive_flush_sync();
++      });
++   }
++}
++
++static void
++kk_archive_atexit(void)
++{
++   kk_archive_flush_sync();
++}
++
++static MTL4CompilerTaskOptions *
++kk_new_compiler_task_options(void)
++{
++   id<MTL4Archive> arch = nil;
++   pthread_mutex_lock(&kk_archive_mutex);
++   if (kk_lookup_archive != nil)
++      arch = [kk_lookup_archive retain];
++   pthread_mutex_unlock(&kk_archive_mutex);
++
++   if (arch == nil)
++      return nil;
++
++   MTL4CompilerTaskOptions *opts = [MTL4CompilerTaskOptions new];
++   opts.lookupArchives = @[ arch ];
++   [arch release];
++   return opts;
++}
++
++static void
++kk_lib_cache_maybe_log(void)
++{
++   static int stats_enabled = -1;
++   if (stats_enabled < 0) {
++      const char *env = getenv("KK_MTL_LIB_CACHE_STATS");
++      stats_enabled = (env && env[0] == '1') ? 1 : 0;
++   }
++   uint64_t total = kk_lib_cache_hits + kk_lib_cache_misses;
++   if (stats_enabled && (total % 256) == 0) {
++      fprintf(stderr, "KosmicKrisp MTLLibrary cache: hits=%llu misses=%llu (%.1f%% hit rate)\n",
++              (unsigned long long)kk_lib_cache_hits,
++              (unsigned long long)kk_lib_cache_misses,
++              total ? (100.0 * kk_lib_cache_hits / (double)total) : 0.0);
++   }
++}
++
+ /* Compiler */
+ mtl_compiler *
+ mtl_new_compiler(mtl_device *device)
+@@ -22,6 +174,50 @@
+ 
+       MTL4CompilerDescriptor *desc = [[MTL4CompilerDescriptor new] autorelease];
+ 
++      /* Off unless KK_METAL_PIPELINE_ARCHIVE=1.  Serializing the archive while
++       * pipelines are still compiling faults inside Metal
++       * (-[_MTLBinaryArchive materializeAirNTFromOnlineForSlice:entryList:])
++       * with the MTLBinaryArchive queue held, and every later pipeline compile
++       * then waits on that queue forever.  With it off the serializer and the
++       * lookup archive stay nil, so the helpers above do nothing. */
++      const char *archive_env = getenv("KK_METAL_PIPELINE_ARCHIVE");
++      const bool archive_enabled = archive_env && archive_env[0] == '1';
++
++      pthread_mutex_lock(&kk_archive_mutex);
++      if (archive_enabled && kk_archive_path[0] == '\0') {
++         const char *cache_dir = getenv("MESA_SHADER_CACHE_DIR");
++         if (!cache_dir || cache_dir[0] == '\0')
++            cache_dir = getenv("TMPDIR");
++         if (!cache_dir || cache_dir[0] == '\0')
++            cache_dir = "/tmp";
++         mkdir(cache_dir, 0755);
++         snprintf(kk_archive_path, sizeof(kk_archive_path),
++                  "%s/kk-metal4-pipelines-v7.mtlarchive", cache_dir);
++
++         if (kk_lookup_archive == nil && access(kk_archive_path, R_OK) == 0) {
++            NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:kk_archive_path]];
++            NSError *arch_err = nil;
++            id<MTL4Archive> loaded = [dev newArchiveWithURL:url error:&arch_err];
++            if (loaded != nil)
++               kk_lookup_archive = loaded;
++         }
++
++         if (kk_pipeline_serializer == nil) {
++            MTL4PipelineDataSetSerializerDescriptor *sdesc =
++               [[MTL4PipelineDataSetSerializerDescriptor new] autorelease];
++            sdesc.configuration = MTL4PipelineDataSetSerializerConfigurationCaptureBinaries;
++            kk_pipeline_serializer =
++               [dev newPipelineDataSetSerializerWithDescriptor:sdesc];
++         }
++         if (!kk_archive_atexit_registered) {
++            atexit(kk_archive_atexit);
++            kk_archive_atexit_registered = true;
++         }
++      }
++      if (kk_pipeline_serializer != nil)
++         desc.pipelineDataSetSerializer = kk_pipeline_serializer;
++      pthread_mutex_unlock(&kk_archive_mutex);
++
+       NSError *error;
+       id<MTL4Compiler> compiler = [dev newCompilerWithDescriptor:desc error:&error];
+ 
+@@ -40,6 +236,35 @@
+                 enum mtl_math_mode math_mode,
+                 enum mtl_math_floating_point_functions math_fp_fns)
+ {
++   size_t src_len = strlen(src);
++   uint8_t digest[CC_SHA256_DIGEST_LENGTH];
++   CC_SHA256(src, (CC_LONG)src_len, digest);
++
++   uint32_t bucket =
++      ((uint32_t)digest[0] | ((uint32_t)digest[1] << 8) | ((uint32_t)digest[2] << 16)) &
++      (KK_MTL_LIB_CACHE_SLOTS - 1);
++
++   pthread_mutex_lock(&kk_lib_cache_mutex);
++   /* 8-way set-associative lookup to minimize collisions while staying O(1). */
++   for (uint32_t probe = 0; probe < 8; ++probe) {
++      uint32_t idx = (bucket + probe) & (KK_MTL_LIB_CACHE_SLOTS - 1);
++      struct kk_mtl_lib_cache_entry *e = &kk_lib_cache[idx];
++      if (e->valid && e->compiler == compiler && e->msl_version == (uint32_t)msl_version &&
++          e->math_mode == (uint32_t)math_mode && e->math_fp_fns == (uint32_t)math_fp_fns &&
++          e->src_len == src_len && memcmp(e->sha256, digest, CC_SHA256_DIGEST_LENGTH) == 0) {
++         e->last_used = ++kk_lib_cache_clock;
++         kk_lib_cache_hits++;
++         kk_lib_cache_maybe_log();
++         id<MTLLibrary> cached = [e->lib retain];
++         pthread_mutex_unlock(&kk_lib_cache_mutex);
++         return cached;
++      }
++   }
++   kk_lib_cache_misses++;
++   kk_lib_cache_maybe_log();
++   pthread_mutex_unlock(&kk_lib_cache_mutex);
++
++   id<MTLLibrary> lib = nil;
+    @autoreleasepool {
+       id<MTL4Compiler> comp = (id<MTL4Compiler>)compiler;
+       NSString *ns_src = [NSString stringWithCString:src encoding:NSASCIIStringEncoding];
+@@ -53,15 +278,64 @@
+       desc.source = ns_src;
+       desc.options = opts;
+ 
+-      NSError *error;
+-      id<MTLLibrary> lib = [comp newLibraryWithDescriptor:desc error:&error];
++      NSError *error = nil;
++      struct timespec ts0, ts1;
++      int measure_sc = (g_gb_perf_enabled > 0);
++      if (measure_sc) clock_gettime(CLOCK_MONOTONIC, &ts0);
++      lib = [comp newLibraryWithDescriptor:desc error:&error];
++      if (measure_sc) {
++         clock_gettime(CLOCK_MONOTONIC, &ts1);
++         uint64_t dt_ns = (uint64_t)(ts1.tv_sec - ts0.tv_sec) * 1000000000ULL +
++                          (uint64_t)(ts1.tv_nsec - ts0.tv_nsec);
++         gb_perf_record_shader_compile(dt_ns);
++      }
+ 
+       if (lib == nil) {
+          fprintf(stderr, "Failed to create MTLLibrary: %s\n", [error.localizedDescription UTF8String]);
+       }
++   }
+ 
+-      return lib;
++   if (lib != nil) {
++      id<MTLLibrary> evicted = nil;
++      pthread_mutex_lock(&kk_lib_cache_mutex);
++      uint32_t victim_idx = bucket;
++      uint64_t oldest = UINT64_MAX;
++      for (uint32_t probe = 0; probe < 8; ++probe) {
++         uint32_t idx = (bucket + probe) & (KK_MTL_LIB_CACHE_SLOTS - 1);
++         struct kk_mtl_lib_cache_entry *e = &kk_lib_cache[idx];
++         if (!e->valid) {
++            victim_idx = idx;
++            break;
++         }
++         if (e->compiler == compiler && e->msl_version == (uint32_t)msl_version &&
++             e->math_mode == (uint32_t)math_mode && e->math_fp_fns == (uint32_t)math_fp_fns &&
++             e->src_len == src_len && memcmp(e->sha256, digest, CC_SHA256_DIGEST_LENGTH) == 0) {
++            victim_idx = idx;
++            break;
++         }
++         if (e->last_used < oldest) {
++            oldest = e->last_used;
++            victim_idx = idx;
++         }
++      }
++      struct kk_mtl_lib_cache_entry *slot = &kk_lib_cache[victim_idx];
++      if (slot->valid)
++         evicted = slot->lib;
++      slot->valid = true;
++      slot->compiler = compiler;
++      slot->msl_version = (uint32_t)msl_version;
++      slot->math_mode = (uint32_t)math_mode;
++      slot->math_fp_fns = (uint32_t)math_fp_fns;
++      slot->src_len = src_len;
++      memcpy(slot->sha256, digest, CC_SHA256_DIGEST_LENGTH);
++      slot->lib = [lib retain];
++      slot->last_used = ++kk_lib_cache_clock;
++      pthread_mutex_unlock(&kk_lib_cache_mutex);
++      if (evicted != nil)
++         [evicted release];
+    }
++
++   return lib;
+ }
+ 
+ mtl_function_descriptor *
+@@ -91,12 +365,15 @@
+       desc.computeFunctionDescriptor = (MTL4FunctionDescriptor *)function;
+       desc.maxTotalThreadsPerThreadgroup = max_total_threads_per_threadgroup;
+ 
++      MTL4CompilerTaskOptions *task_opts = [kk_new_compiler_task_options() autorelease];
+       NSError *error;
+-      id<MTLComputePipelineState> pipeline = [comp newComputePipelineStateWithDescriptor:desc compilerTaskOptions:nil
++      id<MTLComputePipelineState> pipeline = [comp newComputePipelineStateWithDescriptor:desc compilerTaskOptions:task_opts
+                                                                                    error:&error];
+ 
+       if (pipeline == nil) {
+          fprintf(stderr, "Failed to create MTLComputePipelineState: %s\n", [error.localizedDescription UTF8String]);
++      } else {
++         kk_archive_maybe_schedule_flush();
+       }
+ 
+       return pipeline;
+@@ -153,6 +430,29 @@
+    }
+ }
+ 
++void
++mtl_render_pipeline_descriptor_set_color_attachment_blend(
++   mtl_render_pipeline_descriptor *descriptor, uint8_t index,
++   const struct mtl_color_attachment_blend *blend)
++{
++   @autoreleasepool {
++      MTL4RenderPipelineDescriptor *desc = (MTL4RenderPipelineDescriptor *)descriptor;
++      MTL4RenderPipelineColorAttachmentDescriptor *att = desc.colorAttachments[index];
++      att.writeMask = (MTLColorWriteMask)blend->write_mask;
++      if (blend->blend_enable) {
++         att.blendingState = MTL4BlendStateEnabled;
++         att.sourceRGBBlendFactor = (MTLBlendFactor)blend->src_rgb_factor;
++         att.destinationRGBBlendFactor = (MTLBlendFactor)blend->dst_rgb_factor;
++         att.rgbBlendOperation = (MTLBlendOperation)blend->rgb_op;
++         att.sourceAlphaBlendFactor = (MTLBlendFactor)blend->src_alpha_factor;
++         att.destinationAlphaBlendFactor = (MTLBlendFactor)blend->dst_alpha_factor;
++         att.alphaBlendOperation = (MTLBlendOperation)blend->alpha_op;
++      } else {
++         att.blendingState = MTL4BlendStateDisabled;
++      }
++   }
++}
++
+ void
+ mtl_render_pipeline_descriptor_set_raster_sample_count(mtl_render_pipeline_descriptor *descriptor,
+                                                        uint32_t sample_count)
+@@ -191,12 +491,15 @@
+       id<MTL4Compiler> comp = (id<MTL4Compiler>)compiler;
+       MTL4RenderPipelineDescriptor *desc = (MTL4RenderPipelineDescriptor *)descriptor;
+ 
++      MTL4CompilerTaskOptions *task_opts = [kk_new_compiler_task_options() autorelease];
+       NSError *error = nil;
+-      id<MTLRenderPipelineState> pipeline = [comp newRenderPipelineStateWithDescriptor:desc compilerTaskOptions:nil
++      id<MTLRenderPipelineState> pipeline = [comp newRenderPipelineStateWithDescriptor:desc compilerTaskOptions:task_opts
+                                                                                  error:&error];
+ 
+       if (pipeline == nil) {
+          fprintf(stderr, "Failed to create MTLRenderPipelineState: %s\n", [error.localizedDescription UTF8String]);
++      } else {
++         kk_archive_maybe_schedule_flush();
+       }
+ 
+       return pipeline;
+diff --git a/src/kosmickrisp/bridge/mtl_device.m b/src/kosmickrisp/bridge/mtl_device.m
+index b02191c..af896db 100644
+--- a/src/kosmickrisp/bridge/mtl_device.m
++++ b/src/kosmickrisp/bridge/mtl_device.m
+@@ -301,12 +301,13 @@
+       id<MTLDevice> dev = (id<MTLDevice>)device;
+       MTLTextureDescriptor *descriptor = [mtl_new_texture_descriptor(layout) autorelease];
+       descriptor.resourceOptions = KK_MTL_RESOURCE_OPTIONS;
+-
+-      MTLSizeAndAlign size_align = [dev heapTextureSizeAndAlignWithDescriptor:descriptor];
++      MTLSizeAndAlign sa_shared = [dev heapTextureSizeAndAlignWithDescriptor:descriptor];
++      descriptor.resourceOptions = KK_MTL_RESOURCE_OPTIONS_PRIVATE;
++      MTLSizeAndAlign sa_priv = [dev heapTextureSizeAndAlignWithDescriptor:descriptor];
+       if (size_B)
+-         *size_B = size_align.size;
++         *size_B = sa_priv.size > sa_shared.size ? sa_priv.size : sa_shared.size;
+       if (align_B)
+-         *align_B = size_align.align;
++         *align_B = sa_priv.align > sa_shared.align ? sa_priv.align : sa_shared.align;
+    }
+ }
+ 
+diff --git a/src/kosmickrisp/bridge/mtl_encoder.h b/src/kosmickrisp/bridge/mtl_encoder.h
+index 9d215bc..bdbd592 100644
+--- a/src/kosmickrisp/bridge/mtl_encoder.h
++++ b/src/kosmickrisp/bridge/mtl_encoder.h
+@@ -166,4 +166,7 @@ void mtl_render_set_depth_store_action(mtl_render_encoder *encoder,
+ void mtl_render_set_stencil_store_action(mtl_render_encoder *encoder,
+                                          enum mtl_store_action action);
+ 
++void mtl_set_blend_color(mtl_render_encoder *encoder, float r, float g, float b,
++                         float a);
++
+ #endif /* MTL_ENCODER_H */
+diff --git a/src/kosmickrisp/bridge/mtl_heap.m b/src/kosmickrisp/bridge/mtl_heap.m
+index dc1e66c..72b458d 100644
+--- a/src/kosmickrisp/bridge/mtl_heap.m
++++ b/src/kosmickrisp/bridge/mtl_heap.m
+@@ -65,7 +65,7 @@
+ {
+    @autoreleasepool {
+       id<MTLHeap> hp = (id<MTLHeap>)heap;
+-      return (mtl_buffer *)[hp newBufferWithLength:size_B options:KK_MTL_RESOURCE_OPTIONS offset:offset_B];
++      return (mtl_buffer *)[hp newBufferWithLength:size_B options:hp.resourceOptions offset:offset_B];
+    }
+ }
+ 
+diff --git a/src/kosmickrisp/bridge/mtl_types.h b/src/kosmickrisp/bridge/mtl_types.h
+index 5501e3d..098326c 100644
+--- a/src/kosmickrisp/bridge/mtl_types.h
++++ b/src/kosmickrisp/bridge/mtl_types.h
+@@ -10,7 +10,9 @@
+ #ifndef KK_MTL_TYPES_H
+ #define KK_MTL_TYPES_H 1
+ 
++#include <stdbool.h>
+ #include <stddef.h> /* For size_t definition */
++#include <stdint.h>
+ 
+ /** HANDLES */
+ typedef void mtl_device;
+@@ -405,4 +407,50 @@ struct mtl_feedback_data {
+    enum mtl_command_queue_error error;
+ };
+ 
++enum mtl_blend_factor {
++   MTL_BLEND_FACTOR_ZERO = 0,
++   MTL_BLEND_FACTOR_ONE = 1,
++   MTL_BLEND_FACTOR_SOURCE_COLOR = 2,
++   MTL_BLEND_FACTOR_ONE_MINUS_SOURCE_COLOR = 3,
++   MTL_BLEND_FACTOR_SOURCE_ALPHA = 4,
++   MTL_BLEND_FACTOR_ONE_MINUS_SOURCE_ALPHA = 5,
++   MTL_BLEND_FACTOR_DESTINATION_COLOR = 6,
++   MTL_BLEND_FACTOR_ONE_MINUS_DESTINATION_COLOR = 7,
++   MTL_BLEND_FACTOR_DESTINATION_ALPHA = 8,
++   MTL_BLEND_FACTOR_ONE_MINUS_DESTINATION_ALPHA = 9,
++   MTL_BLEND_FACTOR_SOURCE_ALPHA_SATURATED = 10,
++   MTL_BLEND_FACTOR_BLEND_COLOR = 11,
++   MTL_BLEND_FACTOR_ONE_MINUS_BLEND_COLOR = 12,
++   MTL_BLEND_FACTOR_BLEND_ALPHA = 13,
++   MTL_BLEND_FACTOR_ONE_MINUS_BLEND_ALPHA = 14,
++};
++
++enum mtl_blend_operation {
++   MTL_BLEND_OPERATION_ADD = 0,
++   MTL_BLEND_OPERATION_SUBTRACT = 1,
++   MTL_BLEND_OPERATION_REVERSE_SUBTRACT = 2,
++   MTL_BLEND_OPERATION_MIN = 3,
++   MTL_BLEND_OPERATION_MAX = 4,
++};
++
++enum mtl_color_write_mask {
++   MTL_COLOR_WRITE_MASK_NONE = 0,
++   MTL_COLOR_WRITE_MASK_ALPHA = 1u << 0,
++   MTL_COLOR_WRITE_MASK_BLUE = 1u << 1,
++   MTL_COLOR_WRITE_MASK_GREEN = 1u << 2,
++   MTL_COLOR_WRITE_MASK_RED = 1u << 3,
++   MTL_COLOR_WRITE_MASK_ALL = 0xf,
++};
++
++struct mtl_color_attachment_blend {
++   bool blend_enable;
++   uint8_t src_rgb_factor;
++   uint8_t dst_rgb_factor;
++   uint8_t rgb_op;
++   uint8_t src_alpha_factor;
++   uint8_t dst_alpha_factor;
++   uint8_t alpha_op;
++   uint8_t write_mask;
++};
++
+ #endif /* KK_MTL_TYPES_H */
+diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
+index 84174eb..b232512 100644
+--- a/src/kosmickrisp/compiler/nir_to_msl.c
++++ b/src/kosmickrisp/compiler/nir_to_msl.c
+@@ -2063,12 +2063,15 @@ alu_fp_math_mode_pragma(struct nir_to_msl_ctx *ctx, const nir_alu_instr *alu)
+       }
+    }
+ 
+-   /* KK_WORKAROUND_14 Since comparison operations must always preserve NANs,
+-    * this is always applied */
++   /* KK_WORKAROUND_14 Floating-point comparisons must preserve NaN semantics
++    * (e.g. isnan via x != x) under MTL_MATH_MODE_FAST, whereas integer
++    * comparisons do not need #pragma METAL fp math_mode(safe). */
+    if (!(ctx->disabled_workarounds & BITFIELD64_BIT(14))) {
+       bool is_min_max_sz = (alu->op == nir_op_fmin || alu->op == nir_op_fmax) &&
+                            (fp_math_ctrl & nir_fp_preserve_signed_zero);
+-      if (is_min_max_sz || nir_alu_instr_is_comparison(alu))
++      bool is_fp_cmp = alu->op == nir_op_feq || alu->op == nir_op_fneu ||
++                       alu->op == nir_op_flt || alu->op == nir_op_fge;
++      if (is_min_max_sz || is_fp_cmp)
+          return "safe";
+    }
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_bo.c b/src/kosmickrisp/vulkan/kk_bo.c
+index e12ee6b..4945a32 100644
+--- a/src/kosmickrisp/vulkan/kk_bo.c
++++ b/src/kosmickrisp/vulkan/kk_bo.c
+@@ -19,8 +19,10 @@
+ #endif /* DETECT_OS_APPLE */
+ 
+ VkResult
+-kk_alloc_bo(struct kk_device *dev, struct vk_object_base *log_obj,
+-            uint64_t size_B, uint64_t align_B, struct kk_bo **bo_out)
++kk_alloc_bo_with_options(struct kk_device *dev, struct vk_object_base *log_obj,
++                         uint64_t size_B, uint64_t align_B,
++                         enum mtl_resource_options resource_options,
++                         struct kk_bo **bo_out)
+ {
+    VkResult result = VK_SUCCESS;
+    struct kk_physical_device *pdev = kk_device_physical(dev);
+@@ -53,8 +55,7 @@ kk_alloc_bo(struct kk_device *dev, struct vk_object_base *log_obj,
+             "Allocation could potentially trigger a known kernel panic");
+    }
+ 
+-   mtl_heap *handle =
+-      mtl_new_heap(dev->mtl_handle, size_B, KK_MTL_RESOURCE_OPTIONS);
++   mtl_heap *handle = mtl_new_heap(dev->mtl_handle, size_B, resource_options);
+    if (handle == NULL) {
+       result = vk_errorf(log_obj, VK_ERROR_OUT_OF_DEVICE_MEMORY, "%m");
+       goto fail_heap;
+@@ -77,7 +78,9 @@ kk_alloc_bo(struct kk_device *dev, struct vk_object_base *log_obj,
+    bo->size_B = size_B;
+    bo->map = map;
+    bo->gpu = mtl_buffer_get_gpu_address(map);
+-   bo->cpu = mtl_get_contents(map);
++   bo->cpu = (resource_options & MTL_RESOURCE_STORAGE_MODE_PRIVATE)
++                ? NULL
++                : mtl_get_contents(map);
+ 
+    kk_device_add_heap_to_residency_set(dev, handle);
+ 
+@@ -92,6 +95,14 @@ fail_heap:
+    return result;
+ }
+ 
++VkResult
++kk_alloc_bo(struct kk_device *dev, struct vk_object_base *log_obj,
++            uint64_t size_B, uint64_t align_B, struct kk_bo **bo_out)
++{
++   return kk_alloc_bo_with_options(dev, log_obj, size_B, align_B,
++                                   KK_MTL_RESOURCE_OPTIONS, bo_out);
++}
++
+ void
+ kk_destroy_bo(struct kk_device *dev, struct kk_bo *bo)
+ {
+diff --git a/src/kosmickrisp/vulkan/kk_bo.h b/src/kosmickrisp/vulkan/kk_bo.h
+index d1590b9..cfa37f0 100644
+--- a/src/kosmickrisp/vulkan/kk_bo.h
++++ b/src/kosmickrisp/vulkan/kk_bo.h
+@@ -34,6 +34,12 @@ struct kk_ptr {
+    uint32_t offset;
+ };
+ 
++VkResult kk_alloc_bo_with_options(struct kk_device *dev,
++                                  struct vk_object_base *log_obj,
++                                  uint64_t size_B, uint64_t align_B,
++                                  enum mtl_resource_options resource_options,
++                                  struct kk_bo **bo_out);
++
+ VkResult kk_alloc_bo(struct kk_device *dev, struct vk_object_base *log_obj,
+                      uint64_t size_B, uint64_t align_B, struct kk_bo **bo_out);
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_image_layout.c b/src/kosmickrisp/vulkan/kk_image_layout.c
+index e31bd92..1980d01 100644
+--- a/src/kosmickrisp/vulkan/kk_image_layout.c
++++ b/src/kosmickrisp/vulkan/kk_image_layout.c
+@@ -66,7 +66,7 @@ vk_image_usage_flags_to_mtl_texture_usage(VkImageUsageFlags usage_flags,
+    if (create_flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT)
+       usage |= MTL_TEXTURE_USAGE_PIXEL_FORMAT_VIEW;
+ 
+-   if (supports_atomics) {
++   if (supports_atomics && (usage_flags & VK_IMAGE_USAGE_STORAGE_BIT)) {
+       usage |= MTL_TEXTURE_USAGE_SHADER_READ;
+       usage |= MTL_TEXTURE_USAGE_SHADER_WRITE;
+       usage |= MTL_TEXTURE_USAGE_SHADER_ATOMIC;
+diff --git a/src/kosmickrisp/vulkan/kk_private.h b/src/kosmickrisp/vulkan/kk_private.h
+index b58bd21..2b3ca58 100644
+--- a/src/kosmickrisp/vulkan/kk_private.h
++++ b/src/kosmickrisp/vulkan/kk_private.h
+@@ -49,6 +49,11 @@
+       MTL_RESOURCE_CPU_CACHE_MODE_DEFAULT_CACHE |                              \
+       MTL_RESOURCE_TRACKING_MODE_UNTRACKED
+ 
++#define KK_MTL_RESOURCE_OPTIONS_PRIVATE                                        \
++   MTL_RESOURCE_STORAGE_MODE_PRIVATE |                                         \
++      MTL_RESOURCE_CPU_CACHE_MODE_DEFAULT_CACHE |                              \
++      MTL_RESOURCE_TRACKING_MODE_UNTRACKED
++
+ struct kk_addr_range {
+    uint64_t addr;
+    uint64_t range;
+diff --git a/src/kosmickrisp/vulkan/kk_sampler.c b/src/kosmickrisp/vulkan/kk_sampler.c
+index 15570b3..86d1da1 100644
+--- a/src/kosmickrisp/vulkan/kk_sampler.c
++++ b/src/kosmickrisp/vulkan/kk_sampler.c
+@@ -31,11 +31,7 @@ uses_border(const VkSamplerCreateInfo *info)
+ static bool
+ is_border_color_custom(VkBorderColor color)
+ {
+-   /* If border color features are enabled, we need to workaround RGBA4 UNORM
+-    * issues with opaque black. This only affects float opaque black, there are
+-    * no pure integer RGBA4 formats to worry about. */
+-   return color == VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK ||
+-          color == VK_BORDER_COLOR_INT_CUSTOM_EXT ||
++   return color == VK_BORDER_COLOR_INT_CUSTOM_EXT ||
+           color == VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
+ }
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index 5d47d73..e7a9e49 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -191,7 +191,7 @@ kk_make_feature_key(const struct vk_features *feats,
+       key |= KK_FEAT_CUSTOM_BORDER;
+    if (feats->nullDescriptor)
+       key |= KK_FEAT_NULL_DESCRIPTOR;
+-   /* Emulated in shader on M5 and below */
++   /* Emulated in shader on M5 (Apple10) and below */
+    if (feats->minLod && pdev->info.gpu_apple_family < 11)
+       key |= KK_FEAT_IMAGE_VIEW_MIN_LOD_EMULATED;
+    return key;
+@@ -427,6 +427,150 @@ kk_get_logical_color_att_index(const struct vk_graphics_pipeline_state *state,
+    return (state->cal) ? state->cal->color_map[i] : i;
+ }
+ 
++static bool
++kk_vk_blend_factor_to_mtl(VkBlendFactor factor, uint8_t *out)
++{
++   switch (factor) {
++   case VK_BLEND_FACTOR_ZERO:
++      *out = MTL_BLEND_FACTOR_ZERO;
++      return true;
++   case VK_BLEND_FACTOR_ONE:
++      *out = MTL_BLEND_FACTOR_ONE;
++      return true;
++   case VK_BLEND_FACTOR_SRC_COLOR:
++      *out = MTL_BLEND_FACTOR_SOURCE_COLOR;
++      return true;
++   case VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR:
++      *out = MTL_BLEND_FACTOR_ONE_MINUS_SOURCE_COLOR;
++      return true;
++   case VK_BLEND_FACTOR_DST_COLOR:
++      *out = MTL_BLEND_FACTOR_DESTINATION_COLOR;
++      return true;
++   case VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR:
++      *out = MTL_BLEND_FACTOR_ONE_MINUS_DESTINATION_COLOR;
++      return true;
++   case VK_BLEND_FACTOR_SRC_ALPHA:
++      *out = MTL_BLEND_FACTOR_SOURCE_ALPHA;
++      return true;
++   case VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA:
++      *out = MTL_BLEND_FACTOR_ONE_MINUS_SOURCE_ALPHA;
++      return true;
++   case VK_BLEND_FACTOR_DST_ALPHA:
++      *out = MTL_BLEND_FACTOR_DESTINATION_ALPHA;
++      return true;
++   case VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA:
++      *out = MTL_BLEND_FACTOR_ONE_MINUS_DESTINATION_ALPHA;
++      return true;
++   case VK_BLEND_FACTOR_CONSTANT_COLOR:
++      *out = MTL_BLEND_FACTOR_BLEND_COLOR;
++      return true;
++   case VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR:
++      *out = MTL_BLEND_FACTOR_ONE_MINUS_BLEND_COLOR;
++      return true;
++   case VK_BLEND_FACTOR_CONSTANT_ALPHA:
++      *out = MTL_BLEND_FACTOR_BLEND_ALPHA;
++      return true;
++   case VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA:
++      *out = MTL_BLEND_FACTOR_ONE_MINUS_BLEND_ALPHA;
++      return true;
++   case VK_BLEND_FACTOR_SRC_ALPHA_SATURATE:
++      *out = MTL_BLEND_FACTOR_SOURCE_ALPHA_SATURATED;
++      return true;
++   default:
++      /* Dual-source blend factors fall back to nir_lower_blend */
++      return false;
++   }
++}
++
++static bool
++kk_vk_blend_op_to_mtl(VkBlendOp op, uint8_t *out)
++{
++   switch (op) {
++   case VK_BLEND_OP_ADD:
++      *out = MTL_BLEND_OPERATION_ADD;
++      return true;
++   case VK_BLEND_OP_SUBTRACT:
++      *out = MTL_BLEND_OPERATION_SUBTRACT;
++      return true;
++   case VK_BLEND_OP_REVERSE_SUBTRACT:
++      *out = MTL_BLEND_OPERATION_REVERSE_SUBTRACT;
++      return true;
++   case VK_BLEND_OP_MIN:
++      *out = MTL_BLEND_OPERATION_MIN;
++      return true;
++   case VK_BLEND_OP_MAX:
++      *out = MTL_BLEND_OPERATION_MAX;
++      return true;
++   default:
++      return false;
++   }
++}
++
++static uint8_t
++kk_vk_write_mask_to_mtl(uint8_t vk_mask)
++{
++   uint8_t mtl_mask = MTL_COLOR_WRITE_MASK_NONE;
++   if (vk_mask & VK_COLOR_COMPONENT_R_BIT)
++      mtl_mask |= MTL_COLOR_WRITE_MASK_RED;
++   if (vk_mask & VK_COLOR_COMPONENT_G_BIT)
++      mtl_mask |= MTL_COLOR_WRITE_MASK_GREEN;
++   if (vk_mask & VK_COLOR_COMPONENT_B_BIT)
++      mtl_mask |= MTL_COLOR_WRITE_MASK_BLUE;
++   if (vk_mask & VK_COLOR_COMPONENT_A_BIT)
++      mtl_mask |= MTL_COLOR_WRITE_MASK_ALPHA;
++   return mtl_mask;
++}
++
++static bool
++kk_can_use_hw_blend(const struct vk_graphics_pipeline_state *state)
++{
++   if (!state || !state->cb || !state->rp)
++      return false;
++   if (state->cb->logic_op_enable)
++      return false;
++   if (BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_CB_COLOR_WRITE_ENABLES) ||
++       BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_CB_BLEND_ENABLES) ||
++       BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_CB_BLEND_EQUATIONS) ||
++       BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_CB_WRITE_MASKS))
++      return false;
++
++   for (unsigned i = 0; i < state->rp->color_attachment_count; ++i) {
++      uint8_t logical_index = kk_get_logical_color_att_index(state, i);
++      if (logical_index == MESA_VK_ATTACHMENT_UNUSED)
++         continue;
++
++      VkFormat vk_fmt = state->rp->color_attachment_formats[i];
++      if (vk_fmt == VK_FORMAT_UNDEFINED)
++         continue;
++
++      enum pipe_format p_fmt = vk_format_to_pipe_format(vk_fmt);
++      const struct kk_va_format *va_fmt = kk_get_va_format(p_fmt);
++      if (!va_fmt || !va_fmt->is_native || util_format_is_pure_integer(p_fmt))
++         return false;
++
++      if (i >= state->cb->attachment_count)
++         return false;
++
++      const struct vk_color_blend_attachment_state *att =
++         &state->cb->attachments[i];
++      if (att->blend_enable) {
++         if (!va_fmt->color || vk_format_is_snorm(vk_fmt))
++            return false;
++
++         uint8_t tmp;
++         if (!kk_vk_blend_op_to_mtl(att->color_blend_op, &tmp) ||
++             !kk_vk_blend_op_to_mtl(att->alpha_blend_op, &tmp) ||
++             !kk_vk_blend_factor_to_mtl(att->src_color_blend_factor, &tmp) ||
++             !kk_vk_blend_factor_to_mtl(att->dst_color_blend_factor, &tmp) ||
++             !kk_vk_blend_factor_to_mtl(att->src_alpha_blend_factor, &tmp) ||
++             !kk_vk_blend_factor_to_mtl(att->dst_alpha_blend_factor, &tmp))
++            return false;
++      }
++   }
++
++   return true;
++}
++
+ static void
+ kk_lower_fs_blend(nir_shader *nir,
+                   const struct vk_graphics_pipeline_state *state)
+@@ -524,7 +668,7 @@ kk_lower_fs(struct kk_device *dev, nir_shader *nir,
+    if (nir->info.fs.uses_sample_shading)
+       NIR_PASS(_, nir, msl_nir_lower_sample_shading);
+ 
+-   if (state->cb)
++   if (state->cb && !kk_can_use_hw_blend(state))
+       kk_lower_fs_blend(nir, state);
+ 
+    enum pipe_format rts[MAX_DRAW_BUFFERS] = {PIPE_FORMAT_NONE};
+@@ -1020,20 +1164,23 @@ kk_compile_msl(struct kk_physical_device *pdev, nir_shader *nir,
+ 
+    if (nir->info.stage == MESA_SHADER_FRAGMENT) {
+       for (uint32_t i = 0u; i < MAX_DRAW_BUFFERS; ++i) {
+-         /* If the attachment is unused, default to 4 to avoid issues with alpha
+-          * to coverage with unused attachments. */
++         /* If the attachment is unused (or uses hardware blending, which needs
++          * 4-component outputs so SourceAlpha works on 3-component targets
++          * like RG11B10Float), declare 4 components. */
+          translate_options.rts_component_count[i] = 4;
+       }
+-      for (uint32_t i = 0u; i < state->rp->color_attachment_count; ++i) {
+-         uint8_t logical_index = kk_get_logical_color_att_index(state, i);
+-         if (logical_index == MESA_VK_ATTACHMENT_UNUSED) {
+-            continue;
+-         }
+-         enum pipe_format format =
+-            vk_format_to_pipe_format(state->rp->color_attachment_formats[i]);
+-         if (format != PIPE_FORMAT_NONE) {
+-            translate_options.rts_component_count[logical_index] =
+-               util_format_get_nr_components(format);
++      if (!kk_can_use_hw_blend(state)) {
++         for (uint32_t i = 0u; i < state->rp->color_attachment_count; ++i) {
++            uint8_t logical_index = kk_get_logical_color_att_index(state, i);
++            if (logical_index == MESA_VK_ATTACHMENT_UNUSED) {
++               continue;
++            }
++            enum pipe_format format =
++               vk_format_to_pipe_format(state->rp->color_attachment_formats[i]);
++            if (format != PIPE_FORMAT_NONE) {
++               translate_options.rts_component_count[logical_index] =
++                  util_format_get_nr_components(format);
++            }
+          }
+       }
+    }
+@@ -1439,8 +1586,19 @@ gather_graphics_pipeline_create_info(
+    bool has_stencil = rp->stencil_attachment_format != VK_FORMAT_UNDEFINED;
+    {
+       info->vs.color_attachment_count = rp->color_attachment_count;
++      info->vs.uses_hw_blend = kk_can_use_hw_blend(state);
+       for (uint8_t i = 0u; i < MAX_DRAW_BUFFERS; ++i) {
+          info->vs.rt_formats[i] = MTL_PIXEL_FORMAT_INVALID;
++         info->vs.rt_blend[i] = (struct mtl_color_attachment_blend){
++            .blend_enable = false,
++            .src_rgb_factor = MTL_BLEND_FACTOR_ONE,
++            .dst_rgb_factor = MTL_BLEND_FACTOR_ZERO,
++            .rgb_op = MTL_BLEND_OPERATION_ADD,
++            .src_alpha_factor = MTL_BLEND_FACTOR_ONE,
++            .dst_alpha_factor = MTL_BLEND_FACTOR_ZERO,
++            .alpha_op = MTL_BLEND_OPERATION_ADD,
++            .write_mask = MTL_COLOR_WRITE_MASK_ALL,
++         };
+       }
+       for (uint8_t i = 0u; i < state->rp->color_attachment_count; ++i) {
+          uint8_t logical_index = kk_get_logical_color_att_index(state, i);
+@@ -1452,6 +1610,29 @@ gather_graphics_pipeline_create_info(
+             format == VK_FORMAT_UNDEFINED
+                ? MTL_PIXEL_FORMAT_INVALID
+                : vk_format_to_mtl_pixel_format(format);
++         if (info->vs.uses_hw_blend && state->cb) {
++            const struct vk_color_blend_attachment_state *att =
++               &state->cb->attachments[i];
++            struct mtl_color_attachment_blend *b =
++               &info->vs.rt_blend[logical_index];
++            uint8_t mask = (state->cb->color_write_enables & BITFIELD_BIT(i))
++                              ? att->write_mask
++                              : 0u;
++            b->write_mask = kk_vk_write_mask_to_mtl(mask);
++            b->blend_enable = att->blend_enable;
++            if (att->blend_enable) {
++               kk_vk_blend_factor_to_mtl(att->src_color_blend_factor,
++                                         &b->src_rgb_factor);
++               kk_vk_blend_factor_to_mtl(att->dst_color_blend_factor,
++                                         &b->dst_rgb_factor);
++               kk_vk_blend_op_to_mtl(att->color_blend_op, &b->rgb_op);
++               kk_vk_blend_factor_to_mtl(att->src_alpha_blend_factor,
++                                         &b->src_alpha_factor);
++               kk_vk_blend_factor_to_mtl(att->dst_alpha_blend_factor,
++                                         &b->dst_alpha_factor);
++               kk_vk_blend_op_to_mtl(att->alpha_blend_op, &b->alpha_op);
++            }
++         }
+       }
+       info->vs.d_format =
+          has_depth ? vk_format_to_mtl_pixel_format(rp->depth_attachment_format)
+@@ -1606,9 +1787,14 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
+     * color_attachment_count entries.
+     */
+    for (uint8_t i = 0; i < MAX_DRAW_BUFFERS; ++i) {
+-      if (vs->info.vs.rt_formats[i] != MTL_PIXEL_FORMAT_INVALID)
++      if (vs->info.vs.rt_formats[i] != MTL_PIXEL_FORMAT_INVALID) {
+          mtl_render_pipeline_descriptor_set_color_attachment_format(
+             pipeline_descriptor, i, vs->info.vs.rt_formats[i]);
++         if (vs->info.vs.uses_hw_blend) {
++            mtl_render_pipeline_descriptor_set_color_attachment_blend(
++               pipeline_descriptor, i, &vs->info.vs.rt_blend[i]);
++         }
++      }
+    }
+ 
+    if (vs->info.vs.has_ds) {
+diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
+index b603943..29958a3 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.h
++++ b/src/kosmickrisp/vulkan/kk_shader.h
+@@ -73,6 +73,7 @@ struct kk_shader_info {
+          /* Data needed for serialization. */
+          enum mtl_primitive_topology_class topology;
+          enum mtl_pixel_format rt_formats[MAX_DRAW_BUFFERS];
++         struct mtl_color_attachment_blend rt_blend[MAX_DRAW_BUFFERS];
+          enum mtl_pixel_format d_format;
+          enum mtl_pixel_format s_format;
+          uint32_t view_mask;
+@@ -90,6 +91,7 @@ struct kk_shader_info {
+          bool has_ds;
+          bool has_depth_write;
+          bool has_stencil_test;
++         bool uses_hw_blend;
+       } vs;
+ 
+       struct {

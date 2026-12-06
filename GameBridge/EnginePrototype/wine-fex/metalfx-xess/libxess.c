@@ -319,7 +319,10 @@ __declspec(dllexport) xess_result_t xessD3D12Execute(xess_context_handle_t hCont
         FAILED(interop->lpVtbl->GetVulkanResourceInfo(interop, pExecParams->pOutputTexture, &o_h, &off))) {
         return XESS_RESULT_ERROR_UNKNOWN;
     }
-    if (pExecParams->pExposureScaleTexture) {
+    uint32_t init_flags = hContext->init_params.initFlags;
+    int use_exp_tex = ((init_flags & XESS_INIT_FLAG_EXPOSURE_SCALE_TEXTURE) != 0) &&
+                      ((init_flags & XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE) == 0);
+    if (use_exp_tex && pExecParams->pExposureScaleTexture) {
         if (FAILED(interop->lpVtbl->GetVulkanResourceInfo(interop, pExecParams->pExposureScaleTexture, &e_h, &off)))
             e_h = 0;
     }
@@ -342,14 +345,15 @@ __declspec(dllexport) xess_result_t xessD3D12Execute(xess_context_handle_t hCont
     float jy = pExecParams->jitterOffsetY * hContext->jitter_scale_y;
     float mvx = hContext->velocity_scale_x;
     float mvy = hContext->velocity_scale_y;
-    if (hContext->init_params.initFlags & XESS_INIT_FLAG_USE_NDC_VELOCITY) {
-        mvx = (float)in_w * 0.5f * hContext->velocity_scale_x;
-        mvy = -(float)in_h * 0.5f * hContext->velocity_scale_y;
+    if (init_flags & XESS_INIT_FLAG_USE_NDC_VELOCITY) {
+        uint32_t mv_w = (init_flags & XESS_INIT_FLAG_HIGH_RES_MV) ? out_w : in_w;
+        uint32_t mv_h = (init_flags & XESS_INIT_FLAG_HIGH_RES_MV) ? out_h : in_h;
+        mvx = (float)mv_w * 0.5f * hContext->velocity_scale_x;
+        mvy = -(float)mv_h * 0.5f * hContext->velocity_scale_y;
     }
-    unsigned int rev = (hContext->init_params.initFlags & XESS_INIT_FLAG_INVERTED_DEPTH) ? 1u : 0u;
+    unsigned int rev = (init_flags & XESS_INIT_FLAG_INVERTED_DEPTH) ? 1u : 0u;
     float pre_exp = (pExecParams->exposureScale > 0.0f ? pExecParams->exposureScale : 1.0f) *
                     (hContext->exposure_multiplier > 0.0f ? hContext->exposure_multiplier : 1.0f);
-    unsigned int init_flags = hContext->init_params.initFlags;
 
     char payload[384];
     snprintf(payload, sizeof(payload),

@@ -1,0 +1,65 @@
+--- a/dlls/ntdll/unix/signal_arm64.c
++++ b/dlls/ntdll/unix/signal_arm64.c
+@@ -1506,6 +1506,25 @@ static void gamebridge_log_unhandled_fault( siginfo_t *siginfo, ucontext_t *sigc
+ #endif
+ 
+ 
++static BOOL gamebridge_handle_non_wine_thread_fault( int signal, siginfo_t *siginfo, ucontext_t *sigcontext )
++{
++    struct sigaction sa;
++    sigset_t set;
++
++    if (get_thread_data()) return FALSE;
++
++#ifdef __APPLE__
++    gamebridge_log_unhandled_fault( siginfo, sigcontext, get_fault_esr( sigcontext ) );
++#endif
++    memset( &sa, 0, sizeof(sa) );
++    sa.sa_handler = SIG_DFL;
++    sigaction( signal, &sa, NULL );
++    sigemptyset( &set );
++    sigaddset( &set, signal );
++    pthread_sigmask( SIG_UNBLOCK, &set, NULL );
++    return TRUE;
++}
++
++
+ /**********************************************************************
+  *		segv_handler
+  *
+@@ -1519,6 +1538,8 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
+     EXCEPTION_RECORD rec = { .ExceptionAddress = (void *)PC_sig(sigcontext) };
+     DWORD64 esr = get_fault_esr( sigcontext );
+ 
++    if (!data && gamebridge_handle_non_wine_thread_fault( signal, siginfo, sigcontext )) return;
++
+     switch (ESR_ELx_EC(esr))
+     {
+     case ESR_ELx_EC_IABT_LOW:
+@@ -1573,6 +1594,8 @@ static void ill_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
+     EXCEPTION_RECORD rec = { .ExceptionCode = EXCEPTION_ILLEGAL_INSTRUCTION,
+                              .ExceptionAddress = (void *)PC_sig(sigcontext) };
+ 
++    if (!data && gamebridge_handle_non_wine_thread_fault( signal, siginfo, sigcontext )) return;
++
+     if (!(PSTATE_sig( sigcontext ) & 0x10) && /* AArch64 (not WoW) */
+         !(PC_sig( sigcontext ) & 3))
+     {
+@@ -1606,6 +1629,8 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
+                              .ExceptionAddress = (void *)PC_sig(sigcontext) };
+     DWORD64 esr = 0;
+ 
++    if (!data && gamebridge_handle_non_wine_thread_fault( signal, siginfo, sigcontext )) return;
++
+     save_context( &context, sigcontext );
+ 
+ #ifdef linux
+@@ -1671,6 +1696,8 @@ static void fpe_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
+     CONTEXT context;
+     EXCEPTION_RECORD rec = { .ExceptionAddress = (void *)PC_sig(sigcontext) };
+ 
++    if (!data && gamebridge_handle_non_wine_thread_fault( signal, siginfo, sigcontext )) return;
++
+     switch (siginfo->si_code & 0xffff )
+     {
+ #ifdef FPE_FLTSUB

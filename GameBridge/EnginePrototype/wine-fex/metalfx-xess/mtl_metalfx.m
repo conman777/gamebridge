@@ -35,7 +35,41 @@ struct gb_mfx_slot {
 static struct gb_mfx_slot g_mfx_slots[GB_MFX_SLOTS];
 static uint32_t g_mfx_next_slot = 0;
 static pthread_mutex_t g_mfx_lock = PTHREAD_MUTEX_INITIALIZER;
-static int g_mfx_logged_once = 0;
+static int g_mfx_log_frames = 0;
+static int g_mfx_env_checked = 0;
+static float g_mfx_jitter_sign_x = 1.0f;
+static float g_mfx_jitter_sign_y = 1.0f;
+static float g_mfx_mv_sign_x = 1.0f;
+static float g_mfx_mv_sign_y = 1.0f;
+static int g_mfx_force_auto_exp = 0;
+static int g_mfx_bad_exp_warned = 0;
+
+static float
+mfx_parse_env_float(const char *name, float def_val)
+{
+   const char *v = getenv(name);
+   if (!v || v[0] == '\0')
+      return def_val;
+   char *end = NULL;
+   float parsed = strtof(v, &end);
+   if (end == v)
+      return def_val;
+   return parsed;
+}
+
+static void
+mfx_load_env_locked(void)
+{
+   if (g_mfx_env_checked)
+      return;
+   g_mfx_jitter_sign_x = mfx_parse_env_float("GAMEBRIDGE_MFX_JITTER_SIGN_X", 1.0f);
+   g_mfx_jitter_sign_y = mfx_parse_env_float("GAMEBRIDGE_MFX_JITTER_SIGN_Y", 1.0f);
+   g_mfx_mv_sign_x = mfx_parse_env_float("GAMEBRIDGE_MFX_MV_SIGN_X", 1.0f);
+   g_mfx_mv_sign_y = mfx_parse_env_float("GAMEBRIDGE_MFX_MV_SIGN_Y", 1.0f);
+   const char *fa = getenv("GAMEBRIDGE_MFX_FORCE_AUTO_EXPOSURE");
+   g_mfx_force_auto_exp = (fa && strcmp(fa, "1") == 0) ? 1 : 0;
+   g_mfx_env_checked = 1;
+}
 
 /* Latest temporal frame inputs snapshotted for MTL4FXFrameInterpolator */
 struct gb_fg_state {
@@ -64,6 +98,7 @@ struct gb_fg_state {
    MTLPixelFormat fi_color_fmt;
    MTLPixelFormat fi_depth_fmt;
    MTLPixelFormat fi_motion_fmt;
+   bool manages_prev_color;
    bool prev_valid;
    double last_present_time;
 
@@ -140,11 +175,32 @@ mtl_encode_metalfx_temporal(mtl_device *dev_handle,
       MTLPixelFormat motion_fmt = motion.pixelFormat;
       MTLPixelFormat output_fmt = output.pixelFormat;
       MTLPixelFormat reactive_fmt = reactive ? reactive.pixelFormat : MTLPixelFormatInvalid;
-      bool auto_exposure = (exposure == nil);
+      MTLPixelFormat raw_exposure_fmt = exposure ? exposure.pixelFormat : MTLPixelFormatInvalid;
       bool high_res_mv = (init_flags & (1u << 0)) != 0;
       bool jittered_mv = (init_flags & (1u << 7)) != 0;
 
       pthread_mutex_lock(&g_mfx_lock);
+      mfx_load_env_locked();
+
+      if (g_mfx_force_auto_exp) {
+         exposure = nil;
+      } else if (exposure != nil && exposure.pixelFormat != MTLPixelFormatR16Float) {
+         if (!g_mfx_bad_exp_warned) {
+            g_mfx_bad_exp_warned = 1;
+            fprintf(stderr,
+                    "[GameBridge MetalFX4] WARNING: exposureTexture pixelFormat=%lu != MTLPixelFormatR16Float (%lu); falling back to autoExposureEnabled=YES\n",
+                    (unsigned long)exposure.pixelFormat,
+                    (unsigned long)MTLPixelFormatR16Float);
+         }
+         exposure = nil;
+      }
+      bool auto_exposure = (exposure == nil);
+      float adj_jx = jitter_x * g_mfx_jitter_sign_x;
+      float adj_jy = jitter_y * g_mfx_jitter_sign_y;
+      float adj_mvx = mv_scale_x * g_mfx_mv_sign_x;
+      float adj_mvy = mv_scale_y * g_mfx_mv_sign_y;
+      bool created_scaler = false;
+
       id<MTL4FXTemporalScaler> scaler = nil;
       for (uint32_t i = 0; i < GB_MFX_SLOTS; i++) {
          struct gb_mfx_slot *s = &g_mfx_slots[i];
@@ -221,6 +277,7 @@ mtl_encode_metalfx_temporal(mtl_device *dev_handle,
          s->dev_ptr = dev_handle;
          s->scaler = scaler;
          reset = true;
+         created_scaler = true;
       }
 
       scaler.colorTexture = color;
@@ -236,10 +293,10 @@ mtl_encode_metalfx_temporal(mtl_device *dev_handle,
       scaler.preExposure = (pre_exposure > 0.0f) ? pre_exposure : 1.0f;
       scaler.inputContentWidth = in_w;
       scaler.inputContentHeight = in_h;
-      scaler.jitterOffsetX = jitter_x;
-      scaler.jitterOffsetY = jitter_y;
-      scaler.motionVectorScaleX = mv_scale_x;
-      scaler.motionVectorScaleY = mv_scale_y;
+      scaler.jitterOffsetX = adj_jx;
+      scaler.jitterOffsetY = adj_jy;
+      scaler.motionVectorScaleX = adj_mvx;
+      scaler.motionVectorScaleY = adj_mvy;
       scaler.reset = reset ? YES : NO;
       scaler.depthReversed = depth_reversed ? YES : NO;
 
@@ -253,24 +310,34 @@ mtl_encode_metalfx_temporal(mtl_device *dev_handle,
          g_fg.last_motion = motion;
          g_fg.in_w = in_w;
          g_fg.in_h = in_h;
-         g_fg.jitter_x = jitter_x;
-         g_fg.jitter_y = jitter_y;
-         g_fg.mv_scale_x = mv_scale_x;
-         g_fg.mv_scale_y = mv_scale_y;
+         g_fg.jitter_x = adj_jx;
+         g_fg.jitter_y = adj_jy;
+         g_fg.mv_scale_x = adj_mvx;
+         g_fg.mv_scale_y = adj_mvy;
          g_fg.depth_reversed = depth_reversed;
          if (reset) g_fg.pending_reset = true;
       }
 
-      if (!g_mfx_logged_once) {
-         g_mfx_logged_once = 1;
+      if (created_scaler || g_mfx_log_frames < 3) {
+         if (g_mfx_log_frames < 3)
+            g_mfx_log_frames++;
          fprintf(stderr,
-                 "[GameBridge MetalFX4] Active: MTL4FXTemporalScaler %ux%u -> %ux%u (fmt=%lu/%lu/%lu/%lu autoExp=%d expTex=%d reactive=%d hiResMV=%d jitMV=%d preExp=%.3f)\n",
+                 "[GameBridge MetalFX4] %s (f%d): MTL4FXTemporalScaler %ux%u -> %ux%u "
+                 "(fmt=%lu/%lu/%lu/%lu expFmt=%lu autoExp=%d expTex=%d reactive=%d hiResMV=%d jitMV=%d "
+                 "jx=%.4f jy=%.4f mvx=%.4f mvy=%.4f rev=%d preExp=%.3f flags=0x%x)\n",
+                 created_scaler ? "Created" : "Frame",
+                 g_mfx_log_frames,
                  in_w, in_h, out_w, out_h,
                  (unsigned long)color_fmt, (unsigned long)depth_fmt,
                  (unsigned long)motion_fmt, (unsigned long)output_fmt,
+                 (unsigned long)raw_exposure_fmt,
                  auto_exposure ? 1 : 0, exposure != nil ? 1 : 0,
                  reactive != nil ? 1 : 0, high_res_mv ? 1 : 0,
-                 jittered_mv ? 1 : 0, (pre_exposure > 0.0f) ? pre_exposure : 1.0f);
+                 jittered_mv ? 1 : 0,
+                 adj_jx, adj_jy, adj_mvx, adj_mvy,
+                 depth_reversed ? 1 : 0,
+                 (pre_exposure > 0.0f) ? pre_exposure : 1.0f,
+                 init_flags);
       }
       pthread_mutex_unlock(&g_mfx_lock);
       return true;
@@ -322,7 +389,7 @@ mtl_metalfx_framegen_before_present(mtl_device *dev_handle,
       }
 
       /* Recreate interpolator + prev_color if dimensions or formats changed */
-      if (!g_fg.fi || !g_fg.prev_color ||
+      if (!g_fg.fi || (!g_fg.manages_prev_color && !g_fg.prev_color) ||
           g_fg.fi_out_w != out_w || g_fg.fi_out_h != out_h ||
           g_fg.fi_in_w != in_w || g_fg.fi_in_h != in_h ||
           g_fg.fi_color_fmt != color_fmt ||
@@ -339,7 +406,24 @@ mtl_metalfx_framegen_before_present(mtl_device *dev_handle,
          desc.motionTextureFormat = motion_fmt;
          desc.uiTextureFormat = MTLPixelFormatInvalid;
 
+         bool internal_prev = false;
+#if defined(MAC_OS_VERSION_27_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_VERSION_27_0
+         if (@available(macOS 27.0, *)) {
+            desc.requiresPrevColorTexture = NO;
+            internal_prev = true;
+         }
+#endif
+
          id<MTL4FXFrameInterpolator> fi = [desc newFrameInterpolatorWithDevice:dev compiler:compiler];
+         if (!fi && internal_prev) {
+#if defined(MAC_OS_VERSION_27_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_VERSION_27_0
+            if (@available(macOS 27.0, *)) {
+               desc.requiresPrevColorTexture = YES;
+            }
+#endif
+            internal_prev = false;
+            fi = [desc newFrameInterpolatorWithDevice:dev compiler:compiler];
+         }
          if (!fi) {
             fprintf(stderr,
                     "[GameBridge MetalFX4 FG] Failed to create MTL4FXFrameInterpolator (%ux%u depth/mv=%ux%u fmt=%lu/%lu/%lu)\n",
@@ -350,20 +434,24 @@ mtl_metalfx_framegen_before_present(mtl_device *dev_handle,
             return;
          }
 
-         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:color_fmt
-                                                                                       width:out_w
-                                                                                      height:out_h
-                                                                                   mipmapped:NO];
-         td.storageMode = MTLStorageModePrivate;
-         td.usage = fi.colorTextureUsage | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-         id<MTLTexture> prev = [dev newTextureWithDescriptor:td];
-         if (!prev) {
-            pthread_mutex_unlock(&g_mfx_lock);
-            return;
+         id<MTLTexture> prev = nil;
+         if (!internal_prev) {
+            MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:color_fmt
+                                                                                          width:out_w
+                                                                                         height:out_h
+                                                                                      mipmapped:NO];
+            td.storageMode = MTLStorageModePrivate;
+            td.usage = fi.colorTextureUsage | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+            prev = [dev newTextureWithDescriptor:td];
+            if (!prev) {
+               pthread_mutex_unlock(&g_mfx_lock);
+               return;
+            }
          }
 
          g_fg.fi = fi;
          g_fg.prev_color = prev;
+         g_fg.manages_prev_color = internal_prev;
          g_fg.fi_in_w = in_w;
          g_fg.fi_in_h = in_h;
          g_fg.fi_out_w = out_w;
@@ -374,18 +462,27 @@ mtl_metalfx_framegen_before_present(mtl_device *dev_handle,
          g_fg.prev_valid = false;
          g_fg.pending_reset = true;
 
-         /* Make prev_color resident for Metal 4 command buffers */
-         MTLResidencySetDescriptor *rsd = [MTLResidencySetDescriptor new];
-         rsd.initialCapacity = 8;
+         /* Make prev_color resident for Metal 4 command buffers when client-managed */
          if (g_fg.res_set && g_fg.res_queue) {
             [g_fg.res_queue removeResidencySet:g_fg.res_set];
          }
-         g_fg.res_set = [dev newResidencySetWithDescriptor:rsd error:nil];
-         if (g_fg.res_set) {
-            [g_fg.res_set addAllocation:prev];
-            [g_fg.res_set commit];
-            [queue addResidencySet:g_fg.res_set];
-            g_fg.res_queue = queue;
+         g_fg.res_set = nil;
+         g_fg.res_queue = nil;
+         if (prev) {
+            MTLResidencySetDescriptor *rsd = [MTLResidencySetDescriptor new];
+            rsd.initialCapacity = 8;
+            NSError *rsd_err = nil;
+            g_fg.res_set = [dev newResidencySetWithDescriptor:rsd error:&rsd_err];
+            if (!g_fg.res_set && rsd_err) {
+               fprintf(stderr, "[GameBridge MetalFX4] newResidencySetWithDescriptor failed: %s\n",
+                       rsd_err.localizedDescription.UTF8String);
+            }
+            if (g_fg.res_set) {
+               [g_fg.res_set addAllocation:prev];
+               [g_fg.res_set commit];
+               [queue addResidencySet:g_fg.res_set];
+               g_fg.res_queue = queue;
+            }
          }
       }
 
@@ -418,7 +515,7 @@ mtl_metalfx_framegen_before_present(mtl_device *dev_handle,
       g_fg.last_present_time = t_now;
 
       id<CAMetalDrawable> interp_drawable = nil;
-      if (g_fg.prev_valid) {
+      if (g_fg.prev_valid || g_fg.manages_prev_color) {
          interp_drawable = [layer nextDrawable];
       }
 
@@ -428,7 +525,7 @@ mtl_metalfx_framegen_before_present(mtl_device *dev_handle,
       if (interp_drawable && interp_drawable.texture) {
          id<MTL4FXFrameInterpolator> fi = g_fg.fi;
          fi.colorTexture = real_tex;
-         fi.prevColorTexture = g_fg.prev_color;
+         fi.prevColorTexture = g_fg.manages_prev_color ? nil : g_fg.prev_color;
          fi.depthTexture = g_fg.last_depth;
          fi.motionTexture = g_fg.last_motion;
          fi.outputTexture = interp_drawable.texture;
@@ -443,28 +540,35 @@ mtl_metalfx_framegen_before_present(mtl_device *dev_handle,
          fi.farPlane = 1000.0f;
          fi.fieldOfView = 60.0f;
          fi.aspectRatio = (float)out_w / (float)out_h;
+         fi.depthReversed = g_fg.depth_reversed ? YES : NO;
          fi.shouldResetHistory = g_fg.pending_reset ? YES : NO;
          g_fg.pending_reset = false;
 
          [fi encodeToCommandBuffer:cb];
+         if (g_fg.manages_prev_color)
+            g_fg.prev_valid = true;
 
          if (!g_fg.logged_once) {
             g_fg.logged_once = 1;
             fprintf(stderr,
-                    "[GameBridge MetalFX4 FG] Active: MTL4FXFrameInterpolator %ux%u (depth/mv %ux%u -> 2x frame gen)\n",
-                    out_w, out_h, g_fg.in_w, g_fg.in_h);
+                    "[GameBridge MetalFX4 FG] Active: MTL4FXFrameInterpolator %ux%u (depth/mv %ux%u rev=%d internalPrev=%d -> 2x frame gen)\n",
+                    out_w, out_h, g_fg.in_w, g_fg.in_h,
+                    g_fg.depth_reversed ? 1 : 0,
+                    g_fg.manages_prev_color ? 1 : 0);
          }
       }
 
-      /* Save current real frame into prev_color for next frame's interpolation */
-      id<MTL4ComputeCommandEncoder> enc = [cb computeCommandEncoder];
-      if (enc) {
-         [enc barrierAfterQueueStages:MTLStageAll
-                         beforeStages:MTLStageBlit
-                    visibilityOptions:MTL4VisibilityOptionDevice];
-         [enc copyFromTexture:real_tex toTexture:g_fg.prev_color];
-         [enc endEncoding];
-         g_fg.prev_valid = true;
+      /* Save current real frame into prev_color only when MetalFX requires client-managed history */
+      if (!g_fg.manages_prev_color && g_fg.prev_color) {
+         id<MTL4ComputeCommandEncoder> enc = [cb computeCommandEncoder];
+         if (enc) {
+            [enc barrierAfterQueueStages:MTLStageAll
+                            beforeStages:MTLStageBlit
+                       visibilityOptions:MTL4VisibilityOptionDevice];
+            [enc copyFromTexture:real_tex toTexture:g_fg.prev_color];
+            [enc endEncoding];
+            g_fg.prev_valid = true;
+         }
       }
       [cb endCommandBuffer];
 
@@ -487,7 +591,10 @@ mtl_metalfx_framegen_before_present(mtl_device *dev_handle,
       [queue signalEvent:g_fg.event value:next_seq];
       if (interp_drawable) {
          [queue signalDrawable:interp_drawable];
-         [interp_drawable present];
+         CFTimeInterval pace_dt = (CFTimeInterval)(dt * 0.5f);
+         if (pace_dt < 0.002) pace_dt = 0.002;
+         if (pace_dt > 0.033) pace_dt = 0.033;
+         [interp_drawable presentAfterMinimumDuration:pace_dt];
       }
 
       pthread_mutex_unlock(&g_mfx_lock);
