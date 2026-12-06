@@ -523,6 +523,15 @@ mtl_metalfx_framegen_before_present(mtl_device *dev_handle,
       if (g_fg.res_set)
          [cb useResidencySet:g_fg.res_set];
       if (interp_drawable && interp_drawable.texture) {
+         /* Ensure the preceding real-frame render/blit writes to real_tex,
+          * depth, and motion are visible before MetalFX 4 reads them. */
+         id<MTL4ComputeCommandEncoder> pre_enc = [cb computeCommandEncoder];
+         if (pre_enc) {
+            [pre_enc barrierAfterQueueStages:MTLStageAll
+                                beforeStages:MTLStageDispatch | MTLStageBlit
+                           visibilityOptions:MTL4VisibilityOptionDevice];
+            [pre_enc endEncoding];
+         }
          id<MTL4FXFrameInterpolator> fi = g_fg.fi;
          fi.colorTexture = real_tex;
          fi.prevColorTexture = g_fg.manages_prev_color ? nil : g_fg.prev_color;
