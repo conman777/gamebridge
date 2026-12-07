@@ -41,20 +41,22 @@ struct PreferencesView: View {
                     Image(systemName: model.runtimeDetected ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
                         .font(.system(size: 22)).foregroundStyle(model.runtimeDetected ? Color.bridgeAccent : .orange)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(model.engineName).font(.system(size: 14, weight: .semibold))
-                        Text("\(model.runtimeState) · \(model.readinessSummary)").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
+                        Text(model.demoMode ? "Preview environment" : "GameBridge Engine").font(.system(size: 14, weight: .semibold))
+                        Text(model.readinessSummary).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
                     }
                     Spacer()
-                    Button(model.steamActionTitle) { model.runSteamAction() }.disabled(!model.canRunSteamAction).help(model.steamActionBlocker ?? "")
+                    if !model.steamInstalled {
+                        Button(model.steamActionTitle) { model.runSteamAction() }.disabled(!model.canRunSteamAction).help(model.steamActionBlocker ?? "")
+                    }
                     Button(model.runtimeDetected ? "Inspect files" : "Install runtime") {
                         if model.runtimeDetected { Task { await model.checkRuntime() } } else { model.installRuntime() }
                     }.disabled(model.busy || model.demoMode || model.runtimeInspecting)
-                }.buttonStyle(SecondaryButtonStyle())
+                }.buttonStyle(SecondaryButtonStyle(height: 32))
                 if let issue = model.prefixOwnershipIssue { issueText(issue) }
                 if let issue = model.selectedGame.flatMap(model.graphicsIssue) { issueText(issue) }
-                ForEach(Array(model.runtimeIssues.enumerated()), id: \.offset) { _, issue in issueText(issue) }
+                ForEach(Array(model.actionableRuntimeIssues.enumerated()), id: \.offset) { _, issue in issueText(issue) }
             }
-            panel("Steam Library Folders") {
+            panel("Steam library folders") {
                 Text("Extra folders where Steam keeps games, such as an external drive.").font(.system(size: 12)).foregroundStyle(.secondary)
                 ForEach(draft.libraryRoots, id: \.self) { root in
                     HStack {
@@ -66,22 +68,22 @@ struct PreferencesView: View {
                     }
                 }
                 HStack {
-                    TextField("Steam library path", text: $libraryInput).textFieldStyle(.roundedBorder).accessibilityLabel("New Steam library folder")
-                    Button("Choose…") { if let path = chooseFolder("Choose a Steam library folder.") { libraryInput = path } }.buttonStyle(SecondaryButtonStyle())
+                    TextField("Steam library path", text: $libraryInput).darkField().accessibilityLabel("New Steam library folder")
+                    Button("Choose…") { if let path = chooseFolder("Choose a Steam library folder.") { libraryInput = path } }.buttonStyle(SecondaryButtonStyle(height: 32))
                     Button("Add") {
                         let value = libraryInput.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !value.isEmpty && !draft.libraryRoots.contains(value) { draft.libraryRoots.append(value) }
                         libraryInput = ""
-                    }.buttonStyle(SecondaryButtonStyle()).disabled(libraryInput.isEmpty)
+                    }.buttonStyle(SecondaryButtonStyle(height: 32)).disabled(libraryInput.isEmpty)
                 }
             }
             panel("Troubleshooting") {
                 HStack(spacing: 10) {
-                    Button("Export Diagnostics Report…") { model.exportDiagnostics() }
-                    Button("Show Logs") { model.openLogs() }.disabled(model.demoMode)
-                    Button("Check Connection") { model.checkNetwork() }.disabled(model.busy || model.demoMode || model.libraryRefreshing)
+                    Button("Export diagnostics…") { model.exportDiagnostics() }
+                    Button("Show logs") { model.openLogs() }.disabled(model.demoMode)
+                    Button("Check connection") { model.checkNetwork() }.disabled(model.busy || model.demoMode || model.libraryRefreshing)
                     Spacer()
-                }.buttonStyle(SecondaryButtonStyle())
+                }.buttonStyle(SecondaryButtonStyle(height: 32))
                 if let network = model.network {
                     Text(network.summary).font(.system(size: 11)).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
@@ -89,12 +91,28 @@ struct PreferencesView: View {
                     Text("Exported \(export.lastPathComponent)").font(.system(size: 11)).foregroundStyle(.secondary)
                 }
             }
-            DisclosureGroup(isExpanded: $advancedExpanded) {
+            VStack(alignment: .leading, spacing: 0) {
+                Button { withAnimation(.easeInOut(duration: 0.18)) { advancedExpanded.toggle() } } label: {
+                    HStack {
+                        Text("Advanced").font(.system(size: 14, weight: .semibold))
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(advancedExpanded ? 90 : 0))
+                    }.padding(20).contentShape(Rectangle())
+                }.buttonStyle(FocusPlainButtonStyle())
+                    .accessibilityLabel("Advanced").accessibilityValue(advancedExpanded ? "Expanded" : "Collapsed")
+                if advancedExpanded {
                 VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Engine provider").font(.system(size: 11)).foregroundStyle(.secondary)
+                        Text(model.engineName).font(.system(size: 12, weight: .medium))
+                        Text(model.runtimeProviderID ?? model.settings.providerID).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
+                        if model.runtimeState != "Ready" { Text("State: \(model.runtimeState)").font(.system(size: 11)).foregroundStyle(.secondary) }
+                    }
                     pathField("Engine package folder (provider.json)", text: $providerInput)
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Provider ID").font(.system(size: 11)).foregroundStyle(.secondary)
-                        TextField("Provider ID", text: $draft.providerID).textFieldStyle(.roundedBorder).accessibilityLabel("Runtime provider identifier")
+                        TextField("Provider ID", text: $draft.providerID).darkField().accessibilityLabel("Runtime provider identifier")
                     }
                     pathField("Steam environment", text: $prefixInput)
                     pathField("Shader cache", text: $cacheInput)
@@ -103,22 +121,23 @@ struct PreferencesView: View {
                     HStack(spacing: 10) {
                         Button("Repair runtime") { model.installRuntime(repair: true) }.disabled(model.busy || model.demoMode || model.libraryRefreshing)
                         Button("Restore previous runtime") { model.rollbackRuntime() }.disabled(model.busy || model.demoMode || model.libraryRefreshing)
-                    }.buttonStyle(SecondaryButtonStyle())
+                    }.buttonStyle(SecondaryButtonStyle(height: 32))
                     if model.runtimeProviderID == "wine-staging-11.17" && !model.prefixReady && model.steamInstalled {
                         Button("Migrate legacy environment receipt") { model.migrateLegacyEnvironment() }
                             .buttonStyle(.link).disabled(model.busy || model.demoMode || model.libraryRefreshing)
                     }
                     Text("App data: \(model.dataRoot.path)").font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
-                }.padding(.top, 14)
-            } label: {
-                Text("Advanced").font(.system(size: 14, weight: .semibold))
-            }.padding(20).background(Color.bridgePanel, in: RoundedRectangle(cornerRadius: 12))
+                }.padding(.horizontal, 20).padding(.bottom, 20)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).background(Color.bridgePanel, in: RoundedRectangle(cornerRadius: 12))
             if let error { Label(error, systemImage: "exclamationmark.circle").font(.system(size: 12)).foregroundStyle(.orange) }
-            HStack {
-                Button("Revert") { loadDraft() }.buttonStyle(SecondaryButtonStyle()).disabled(!hasChanges)
-                Spacer()
-                Button("Save changes") { save() }.buttonStyle(PrimaryButtonStyle())
-                    .disabled(!hasChanges || model.busy || model.settingsLoadFailed).keyboardShortcut("s")
+            if hasChanges {
+                HStack {
+                    Button("Revert") { loadDraft() }.buttonStyle(SecondaryButtonStyle(height: 36))
+                    Spacer()
+                    Button("Save changes") { save() }.buttonStyle(PrimaryButtonStyle(height: 36))
+                        .disabled(model.busy || model.settingsLoadFailed).keyboardShortcut("s")
+                }
             }
         }.frame(maxWidth: 760, alignment: .leading).onAppear { loadDraft() }
     }
@@ -127,7 +146,7 @@ struct PreferencesView: View {
     }
     private var recovery: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("Saved preferences could not be loaded", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            Label("Saved settings could not be loaded", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             Text("The original file is preserved. Restore a backup or preserve it and return to defaults.").font(.system(size: 12)).foregroundStyle(.secondary)
             HStack {
                 Button("Restore backup") { model.recoverSettings(useBackup: true); loadDraft() }.disabled(model.busy || !model.settingsStore.backupAvailable)
@@ -145,8 +164,8 @@ struct PreferencesView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.system(size: 11)).foregroundStyle(.secondary)
             HStack {
-                TextField("Use default", text: text).textFieldStyle(.roundedBorder).accessibilityLabel(title)
-                Button("Choose…") { if let path = chooseFolder("Choose the \(title.lowercased()) folder.") { text.wrappedValue = path } }.buttonStyle(SecondaryButtonStyle())
+                TextField("Use default", text: text).darkField().accessibilityLabel(title)
+                Button("Choose…") { if let path = chooseFolder("Choose the \(title.lowercased()) folder.") { text.wrappedValue = path } }.buttonStyle(SecondaryButtonStyle(height: 32))
             }
         }
     }

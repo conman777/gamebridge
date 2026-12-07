@@ -104,7 +104,7 @@ import GameBridgeCore
         var loadedSettings = BridgeSettings()
         var initialProblems: [String] = []
         do { loadedSettings = try settingsStore.load() }
-        catch { initialProblems.append("Preferences: \(error.localizedDescription)"); settingsLoadFailed = true }
+        catch { initialProblems.append("Settings: \(error.localizedDescription)"); settingsLoadFailed = true }
         if !demoMode, loadedSettings.runtimeRootPath == nil,
            loadedSettings.providerID == "wine-staging-11.17",
            Self.bundledProviderRoot(id: "native-wine-fex-dxmt") != nil {
@@ -161,6 +161,13 @@ import GameBridgeCore
     var selectedGame: GameProfile? { games.first { $0.id == selectedID } }
     var visibleGames: [GameProfile] {
         games.filter { (!installedOnly || isInstalled($0)) && (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search)) }
+            .sorted { lhs, rhs in
+                let li = isInstalled(lhs), ri = isInstalled(rhs)
+                if li != ri { return li }
+                let lv = effectiveCompatibility(lhs).status == .verified, rv = effectiveCompatibility(rhs).status == .verified
+                if lv != rv { return lv }
+                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+            }
     }
     var catalogGames: [GameCatalogEntry] {
         GameCatalog.starterGames.filter { entry in
@@ -183,7 +190,7 @@ import GameBridgeCore
         if safeMode { return "Launches are disabled in safe preview mode." }
         if runtimeInspecting { return "Verifying engine files…" }
         if busy { return operationPhase ?? "Another operation is running." }
-        if !readiness { return "Runtime needs setup. Open Engine to check requirements." }
+        if !readiness { return "Runtime needs setup. Open Settings to check requirements." }
         if steamInstalled, let issue = prefixOwnershipIssue { return issue }
         return nil
     }
@@ -244,7 +251,35 @@ import GameBridgeCore
         }
         return nil
     }
-    func session(for game: GameProfile) -> GameSession? { sessions.first { $0.gameID == game.id } }
+    /// Most recent game session for this title (stale history entries never win over newer ones).
+    func session(for game: GameProfile) -> GameSession? {
+        // Prefer the newest active session so an older live one is never masked by a newer ended record.
+        let matching = sessions.filter { $0.gameID == game.id && $0.isGameSession }
+        return matching.filter(\.isActive).max { $0.createdAt < $1.createdAt } ?? matching.max { $0.createdAt < $1.createdAt }
+    }
+    enum SessionDisplay: Equatable { case none, launching, running, stopping, unconfirmed }
+    /// What the library should show for a game's session. Only a confirmed `.running` session on an
+    /// installed game is "Running"; a stale unverified session on an uninstalled game shows nothing.
+    func sessionDisplay(for game: GameProfile) -> SessionDisplay {
+        guard let session = session(for: game), session.isActive else { return .none }
+        switch session.state {
+        case .running: return isInstalled(game) ? .running : .unconfirmed
+        case .launchRequested, .launcherActive, .handoffPending: return .launching
+        case .stopping: return .stopping
+        case .unverified: return isInstalled(game) ? .unconfirmed : .none
+        case .ended, .failed: return .none
+        }
+    }
+    /// Runtime issues worth an orange warning: drops informational notes and the experimental
+    /// warning once experimental launches are already allowed.
+    var actionableRuntimeIssues: [String] {
+        runtimeIssues.filter { issue in
+            if issue.hasPrefix("File integrity was checked without starting Wine") { return false }
+            if issue.hasPrefix("Experimental provider.") && experimentalProvidersEnabled { return false }
+            return true
+        }.map { $0.replacingOccurrences(of: "launches in Preferences", with: "launches in Settings → Advanced") }
+    }
+    @Published var searchFocusRequest = 0
     func sessionText(_ session: GameSession) -> String {
         switch session.state {
         case .launchRequested: return "Launch requested"
@@ -690,7 +725,7 @@ import GameBridgeCore
         catch { problem = error.localizedDescription }
     }
     func saveSettings(_ proposed: BridgeSettings) throws {
-        guard !busy else { throw BridgeError("Wait for the current operation before changing preferences.") }
+        guard !busy else { throw BridgeError("Wait for the current operation before changing settings.") }
         var proposed = try proposed.validated(); proposed.safeMode = safeMode
         if let selectedPackage = proposed.runtimeRootPath {
             let manifestURL = URL(fileURLWithPath: selectedPackage).appendingPathComponent(EngineProviderManifest.filename)
@@ -710,7 +745,7 @@ import GameBridgeCore
         try settingsStore.save(proposed)
         settings = proposed; art.removeAll(); refresh()
         if providerChanged { requestRuntimeInspection() }
-        record("Preferences saved.", operation: "Preferences")
+        record("Settings saved.", operation: "Settings")
     }
     private func providerSettingsChanged(from previous: BridgeSettings, to proposed: BridgeSettings) -> Bool {
         previous.providerID != proposed.providerID || previous.runtimeRootPath != proposed.runtimeRootPath
@@ -727,14 +762,14 @@ import GameBridgeCore
     }
     func recoverSettings(useBackup: Bool) {
         guard !busy && !sessionManager.hasBlockingSession() else {
-            problem = "Resolve the current operation and active session tracking before recovering preferences."; return
+            problem = "Resolve the current operation and active session tracking before recovering settings."; return
         }
         do {
             let previous = settings
             if useBackup { settings = try settingsStore.recoverFromBackup() }
             else { _ = try settingsStore.reset(); settings = BridgeSettings() }
             settings.safeMode = safeMode; settingsLoadFailed = false; problem = nil
-            record("Preferences recovered. The previous file was preserved.", operation: "Preferences recovery")
+            record("Settings recovered. The previous file was preserved.", operation: "Settings recovery")
             refresh()
             if providerSettingsChanged(from: previous, to: settings) { requestRuntimeInspection() }
         } catch { problem = error.localizedDescription }

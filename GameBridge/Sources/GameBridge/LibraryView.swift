@@ -8,6 +8,10 @@ struct LibraryView: View {
         model.visibleGames.first(where: { $0.id == model.selectedID }) ?? model.visibleGames.first
     }
     @State private var pendingRemoval: GameProfile?
+    @State private var hoveredID: String?
+    private var isWelcome: Bool {
+        model.search.isEmpty && !model.installedOnly && !model.steamInstalled && model.games.isEmpty
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             if model.libraryLoadFailed {
@@ -38,8 +42,8 @@ struct LibraryView: View {
                 HStack(spacing: 8) {
                     filter("All games", installed: false, count: model.games.count)
                     filter("Installed", installed: true, count: model.installedCount)
+                    if model.libraryRefreshing { ProgressView().controlSize(.small).scaleEffect(0.7).accessibilityLabel("Refreshing library") }
                     Spacer()
-                    if model.libraryRefreshing { ProgressView().controlSize(.mini).accessibilityLabel("Refreshing library") }
                 }.padding(.top, 4)
             }
             if model.visibleGames.isEmpty {
@@ -60,22 +64,32 @@ struct LibraryView: View {
             Text("Game files on disk are kept. You can add it again at any time.")
         }
     }
-    private var emptyState: some View {
-        VStack(spacing: 14) {
-            Image(systemName: model.search.isEmpty ? (model.steamInstalled ? "gamecontroller" : "arrow.down.app") : "magnifyingglass")
-                .font(.system(size: 30)).foregroundStyle(Color.bridgeAccent)
-            Text(model.search.isEmpty
+    @ViewBuilder private var emptyState: some View {
+        if isWelcome {
+            emptyContent.frame(maxWidth: .infinity).padding(.horizontal, 24)
+        } else {
+            emptyContent.frame(maxWidth: .infinity).padding(.vertical, 56).padding(.horizontal, 24)
+                .background(Color.bridgePanel, in: RoundedRectangle(cornerRadius: 14))
+        }
+    }
+    private var emptyContent: some View {
+        VStack(spacing: isWelcome ? 16 : 14) {
+            Image(systemName: isWelcome ? "square.stack.3d.up.fill" : model.search.isEmpty ? (model.steamInstalled ? "gamecontroller" : "arrow.down.app") : "magnifyingglass")
+                .font(.system(size: isWelcome ? 44 : 30)).foregroundStyle(Color.bridgeAccent)
+            Text(isWelcome ? "Welcome to GameBridge"
+                 : model.search.isEmpty
                  ? (model.installedOnly ? "No installed games yet"
                     : !model.steamInstalled ? "Install Steam to get started"
                     : "Open Steam to download a game")
                  : "No games match “\(model.search)”")
-                .font(.system(size: 19, weight: .semibold))
-            Text(model.search.isEmpty
+                .font(.system(size: isWelcome ? 26 : 19, weight: .semibold)).tracking(isWelcome ? -0.6 : 0)
+            Text(isWelcome ? "Play your Windows Steam games natively on Apple Silicon. Start by installing Steam."
+                 : model.search.isEmpty
                  ? (!model.steamInstalled
                     ? "Install Steam and sign in. Games you download appear here automatically."
                     : "Download a Windows game in Steam and it will show up here automatically.")
                  : "Try another title or show all your games.")
-                .font(.system(size: 12)).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
+                .font(.system(size: isWelcome ? 13 : 12)).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
             if model.runtimeInspecting {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -99,8 +113,7 @@ struct LibraryView: View {
                 Button("Show all games") { model.search = ""; model.installedOnly = false }
                     .buttonStyle(SecondaryButtonStyle())
             }
-        }.frame(maxWidth: .infinity).padding(.vertical, 56).padding(.horizontal, 24)
-            .background(Color.bridgePanel, in: RoundedRectangle(cornerRadius: 14))
+        }
     }
     func filter(_ title: String, installed: Bool, count: Int) -> some View {
         let selected = model.installedOnly == installed
@@ -135,79 +148,112 @@ struct LibraryView: View {
                     .foregroundStyle(verified ? Color.black.opacity(0.85) : .white.opacity(0.8))
                     .background(verified ? Color.bridgeAccent : Color.white.opacity(0.16), in: Capsule())
                 Text(game.title).font(.system(size: 34, weight: .bold)).tracking(-1).lineLimit(2).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 520, alignment: .leading)
-                Text(heroSubtitle(game)).font(.system(size: 12)).foregroundStyle(.white.opacity(0.72)).lineLimit(1)
+                if let subtitle = heroSubtitle(game) {
+                    Text(subtitle).font(.system(size: 12)).foregroundStyle(.white.opacity(0.72)).lineLimit(1)
+                }
                 HStack(spacing: 10) {
                     primaryAction(game)
                     Menu {
                         Button("Manage in Steam") { model.launchGame(game, install: true) }.disabled(!model.canLaunchGame(game, install: true))
                         Button("Game settings…") { model.editingGame = game }
                         Button("Show game files") { model.revealGame(game) }.disabled(model.installations[game.id]?.directory == nil)
+                        if let session = model.session(for: game), session.isActive, model.sessionDisplay(for: game) == .none {
+                            Button("End tracking") { model.finishTracking(session) }.disabled(model.busy)
+                        }
                         Divider()
                         Button("Remove from library…", role: .destructive) { pendingRemoval = game }
                     } label: { Image(systemName: "ellipsis").frame(width: 20, height: 20) }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().padding(10)
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .frame(width: Self.heroControlHeight, height: Self.heroControlHeight)
                         .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 8)).accessibilityLabel("Game options")
                 }.padding(.top, 6)
             }.padding(28)
         }.frame(maxWidth: .infinity).frame(height: 300).clipShape(RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).stroke(.white.opacity(0.07), lineWidth: 1))
     }
-    private func heroSubtitle(_ game: GameProfile) -> String {
-        if let session = model.session(for: game), session.isActive { return model.sessionText(session) }
-        var parts = [model.installationText(game)]
-        if let genre = game.genre, !genre.isEmpty { parts.append(genre) }
-        return parts.joined(separator: " · ")
+    static let heroControlHeight: CGFloat = 40
+    private func heroSubtitle(_ game: GameProfile) -> String? {
+        if model.sessionDisplay(for: game) != .none, let session = model.session(for: game) { return model.sessionText(session) }
+        guard let genre = game.genre, !genre.isEmpty else { return model.isInstalled(game) ? nil : model.installationText(game) }
+        return "\(model.installationText(game)) · \(genre)"
     }
     @ViewBuilder func primaryAction(_ game: GameProfile) -> some View {
         let state = model.installations[game.id]?.state
-        if let session = model.session(for: game), session.isActive {
+        let display = model.sessionDisplay(for: game)
+        let h = Self.heroControlHeight
+        if display != .none, let session = model.session(for: game) {
             HStack(spacing: 10) {
-                Label("Running", systemImage: "circle.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.bridgeAccent)
-                    .padding(.horizontal, 14).padding(.vertical, 12).background(Color.bridgeAccent.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+                if display == .running {
+                    Label("Running", systemImage: "circle.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.bridgeAccent)
+                        .padding(.horizontal, 14).frame(height: h).background(Color.bridgeAccent.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+                } else {
+                    HStack(spacing: 8) {
+                        if display != .unconfirmed { ProgressView().controlSize(.small).scaleEffect(0.7) }
+                        Text(display == .launching ? "Launching…" : display == .stopping ? "Stopping…" : "Not confirmed")
+                    }.font(.system(size: 12, weight: .semibold)).foregroundStyle(.white.opacity(0.85))
+                        .padding(.horizontal, 14).frame(height: h).background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                }
                 if model.canStopSession(session) {
                     Button { model.stopSession(session) } label: { Label("Stop", systemImage: "stop.fill") }
-                        .buttonStyle(SecondaryButtonStyle()).disabled(model.safeMode || model.busy)
+                        .buttonStyle(SecondaryButtonStyle(height: h)).disabled(model.safeMode || model.busy)
                 } else {
-                    Button("End tracking") { model.finishTracking(session) }.buttonStyle(SecondaryButtonStyle()).disabled(model.busy)
+                    Button("End tracking") { model.finishTracking(session) }.buttonStyle(SecondaryButtonStyle(height: h)).disabled(model.busy)
                         .help("Use after you’ve quit the game. This doesn’t stop Steam or the game.")
                 }
             }
         } else if state == .unknown || state == .unavailable {
-            Button { model.editingGame = game } label: { Label("Choose installation", systemImage: "folder") }.buttonStyle(PrimaryButtonStyle())
+            Button { model.editingGame = game } label: { Label("Choose installation", systemImage: "folder") }.buttonStyle(PrimaryButtonStyle(height: h))
         } else if state == .installing || state == .updating {
             Button { model.launchGame(game, install: true) } label: { Label("Manage in Steam", systemImage: "arrow.down.circle") }
-                .buttonStyle(PrimaryButtonStyle()).disabled(!model.canLaunchGame(game, install: true))
+                .buttonStyle(PrimaryButtonStyle(height: h)).disabled(!model.canLaunchGame(game, install: true))
         } else if !model.isInstalled(game) {
             Button { model.launchGame(game, install: true) } label: { Label("Install in Steam", systemImage: "arrow.down") }
-                .buttonStyle(PrimaryButtonStyle()).disabled(!model.canLaunchGame(game, install: true))
+                .buttonStyle(PrimaryButtonStyle(height: h)).disabled(!model.canLaunchGame(game, install: true))
         } else if !model.runtimeDetected || !model.steamInstalled || model.prefixOwnershipIssue != nil || model.graphicsIssue(game) != nil {
-            Button { model.selection = "Preferences" } label: { Label("Set up engine", systemImage: "arrow.right") }.buttonStyle(PrimaryButtonStyle())
+            Button { model.selection = "Preferences" } label: { Label("Set up engine", systemImage: "arrow.right") }.buttonStyle(PrimaryButtonStyle(height: h))
         } else {
             Button { model.launchGame(game) } label: { Label(model.safeMode ? "Play disabled" : "Play", systemImage: model.safeMode ? "lock.fill" : "play.fill") }
-                .buttonStyle(PrimaryButtonStyle()).disabled(!model.canLaunchGame(game))
+                .buttonStyle(PrimaryButtonStyle(height: h)).disabled(!model.canLaunchGame(game))
         }
     }
     func gameCard(_ game: GameProfile) -> some View {
         let selected = displayedGame?.id == game.id
-        let running = model.session(for: game)?.isActive == true
+        let hovered = hoveredID == game.id
+        let display = model.sessionDisplay(for: game)
+        let running = display == .running
         return Button { model.selectGame(game.id) } label: {
             VStack(alignment: .leading, spacing: 9) {
-                GameArtwork(image: model.artwork(game, hero: false), title: game.title, isCS2: game.id == "730")
-                    .aspectRatio(16 / 9, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(selected ? Color.bridgeAccent : .white.opacity(0.07), lineWidth: selected ? 2 : 1))
+                Color.clear.aspectRatio(16 / 9, contentMode: .fit)
+                    .overlay {
+                        GameArtwork(image: model.artwork(game, hero: false), title: game.title, isCS2: game.id == "730")
+                            .scaleEffect(hovered ? 1.02 : 1)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(selected ? Color.bridgeAccent : .white.opacity(hovered ? 0.2 : 0.07), lineWidth: selected ? 1.5 : 1))
+                    .shadow(color: selected ? Color.bridgeAccent.opacity(0.28) : .clear, radius: 10)
                     .overlay(alignment: .topLeading) {
                         if running {
                             Text("Running").font(.system(size: 9, weight: .bold)).foregroundStyle(.black.opacity(0.85))
                                 .padding(.horizontal, 7).padding(.vertical, 3).background(Color.bridgeAccent, in: Capsule()).padding(8)
+                        } else if display == .launching || display == .stopping {
+                            Text(display == .launching ? "Launching…" : "Stopping…").font(.system(size: 9, weight: .bold)).foregroundStyle(.white.opacity(0.9))
+                                .padding(.horizontal, 7).padding(.vertical, 3).background(.black.opacity(0.55), in: Capsule()).padding(8)
                         }
                     }
+                    .animation(.easeOut(duration: 0.15), value: hovered)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(game.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     Text("\(model.installationText(game)) · \(model.compatibilityText(game))").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                 }.padding(.horizontal, 2)
             }.contentShape(Rectangle())
-        }.buttonStyle(FocusPlainButtonStyle()).accessibilityLabel("Select \(game.title)")
-            .accessibilityValue("\(model.installationText(game)), \(model.compatibilityText(game))\(running ? ", running" : "")\(selected ? ", selected" : "")")
+        }.buttonStyle(FocusPlainButtonStyle())
+            .onHover { inside in
+                if inside { if hoveredID != game.id { hoveredID = game.id; NSCursor.pointingHand.push() } }
+                else if hoveredID == game.id { hoveredID = nil; NSCursor.pop() }
+            }
+            .onDisappear { if hoveredID == game.id { hoveredID = nil; NSCursor.pop() } }
+            .accessibilityLabel("Select \(game.title)")
+            .accessibilityValue("\(model.installationText(game)), \(model.compatibilityText(game))\(running ? ", running" : display == .launching ? ", launching" : "")\(selected ? ", selected" : "")")
             .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 }
