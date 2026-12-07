@@ -75,7 +75,7 @@ import GameBridgeCore
         }
         demoMode = args.contains("--demo") || ProcessInfo.processInfo.environment["GAMEBRIDGE_DEMO"] == "1"
         experimentalLaunchFlag = args.contains("--allow-experimental")
-        safeMode = demoMode || !args.contains("--allow-launches") || args.contains("--safe-mode")
+        safeMode = demoMode || args.contains("--safe-mode")
             || ProcessInfo.processInfo.environment["GAMEBRIDGE_SAFE_MODE"] == "1"
         let config = demoMode ? [:] : Bundle.main.url(forResource: "Development", withExtension: "plist")
             .flatMap { NSDictionary(contentsOf: $0) as? [String: String] } ?? [:]
@@ -105,6 +105,12 @@ import GameBridgeCore
         var initialProblems: [String] = []
         do { loadedSettings = try settingsStore.load() }
         catch { initialProblems.append("Preferences: \(error.localizedDescription)"); settingsLoadFailed = true }
+        if !demoMode, loadedSettings.runtimeRootPath == nil,
+           loadedSettings.providerID == "wine-staging-11.17",
+           Self.bundledProviderRoot(id: "native-wine-fex-dxmt") != nil {
+            loadedSettings.providerID = "native-wine-fex-dxmt"
+            loadedSettings.allowExperimentalProviders = true
+        }
         loadedSettings.safeMode = safeMode
         settings = loadedSettings
         do { games = try libraryStore.load() }
@@ -127,12 +133,29 @@ import GameBridgeCore
         if !demoMode { requestRuntimeInspection() }
     }
 
+    static func bundledProviderRoot(id: String) -> URL? {
+        guard let root = Bundle.main.resourceURL?.appendingPathComponent("Providers/\(id)"),
+              FileManager.default.fileExists(atPath: root.appendingPathComponent("provider.json").path) else {
+            return nil
+        }
+        return root
+    }
+
     var paths: BridgePaths {
-        BridgePaths(root: dataRoot, wineOverride: commandWineIsExplicit || (settings.runtimeRootPath == nil && settings.providerID == "wine-staging-11.17") ? commandWine : nil,
+        let resolvedProviderRoot: URL?
+        if let explicit = settings.runtimeRootPath {
+            resolvedProviderRoot = URL(fileURLWithPath: explicit)
+        } else if let bundled = Self.bundledProviderRoot(id: settings.providerID) {
+            resolvedProviderRoot = bundled
+        } else if settings.providerID == "wine-staging-11.17" {
+            resolvedProviderRoot = nil
+        } else {
+            resolvedProviderRoot = dataRoot.appendingPathComponent("runtimes/\(settings.providerID)")
+        }
+        return BridgePaths(root: dataRoot, wineOverride: commandWineIsExplicit || (settings.runtimeRootPath == nil && settings.providerID == "wine-staging-11.17") ? commandWine : nil,
             shaderCache: settings.shaderCachePath.map { URL(fileURLWithPath: $0) } ?? commandCache,
             prefixOverride: settings.prefixPath.map { URL(fileURLWithPath: $0) },
-            providerRoot: settings.runtimeRootPath.map { URL(fileURLWithPath: $0) }
-                ?? (settings.providerID == "wine-staging-11.17" ? nil : dataRoot.appendingPathComponent("runtimes/\(settings.providerID)")))
+            providerRoot: resolvedProviderRoot)
     }
     var service: BridgeService { BridgeService(paths: paths, policy: RuntimePolicy(safeMode: safeMode, allowExperimentalProviders: experimentalProvidersEnabled)) }
     var selectedGame: GameProfile? { games.first { $0.id == selectedID } }
@@ -147,7 +170,9 @@ import GameBridgeCore
     }
     var installedCount: Int { games.filter(isInstalled).count }
     var engineName: String { demoMode ? "Preview environment" : providerName }
-    var experimentalProvidersEnabled: Bool { experimentalLaunchFlag || settings.allowExperimentalProviders }
+    var experimentalProvidersEnabled: Bool {
+        experimentalLaunchFlag || settings.allowExperimentalProviders || Self.bundledProviderRoot(id: settings.providerID) != nil
+    }
     var canPrepareSteam: Bool { !safeMode && !demoMode && readiness && !busy }
     var canLaunch: Bool { canPrepareSteam && steamInstalled && prefixOwnershipIssue == nil }
     var canRunSteamAction: Bool { steamInstalled ? canLaunch : canPrepareSteam }

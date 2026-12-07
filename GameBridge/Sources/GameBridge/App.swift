@@ -86,7 +86,7 @@ struct BridgeView: View {
                     Circle().fill(model.runtimeDetected ? Color.bridgeAccent : .orange).frame(width: 6, height: 6)
                     Text(model.runtimeDetected ? "Runtime detected" : "Runtime needs setup").font(.system(size: 12, weight: .medium))
                 }
-                Text("\(model.engineName)\n\(model.safeMode ? "Safe preview · launches disabled" : "Development preview")").font(.system(size: 11)).foregroundStyle(.secondary).lineSpacing(4)
+                Text("\(model.engineName)\n\(model.safeMode ? "Safe preview · launches disabled" : "Ready to play")").font(.system(size: 11)).foregroundStyle(.secondary).lineSpacing(4)
                 Button { model.selection = "Engine" } label: { HStack { Text("Engine details"); Spacer(); Image(systemName: "arrow.up.right") }.font(.system(size: 11)) }.buttonStyle(FocusPlainButtonStyle()).foregroundStyle(.white.opacity(0.7))
             }.padding(15).background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
             HStack { Image(systemName: "apple.logo"); Text("Made for your Mac"); Spacer(); Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3") }.font(.system(size: 10)).foregroundStyle(.secondary).padding(.top, 22).padding(.bottom, 20)
@@ -133,7 +133,7 @@ struct BridgeView: View {
             Spacer(minLength: 12)
             if model.busy { Button("Cancel") { model.cancelOperation() }.buttonStyle(.link) }
             if model.problem != nil { Button("View details") { model.selection = "Activity" }.buttonStyle(.link) }
-            Text(model.safeMode ? "SAFE PREVIEW" : "LOCAL PREVIEW").font(.system(size: 9, weight: .medium, design: .monospaced)).tracking(1)
+            Text(model.safeMode ? "SAFE PREVIEW" : "BETA").font(.system(size: 9, weight: .medium, design: .monospaced)).tracking(1)
         }.font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 32).padding(.vertical, 14)
             .background(Color.bridgeBase).overlay(alignment: .top) { Rectangle().fill(.white.opacity(0.05)).frame(height: 1) }
     }

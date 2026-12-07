@@ -732,7 +732,27 @@ public struct BridgeService {
             arguments += ["/t", entry.type, "/d", entry.value, "/f"]
             _ = try await ProcessRunner.run(.wine(paths, arguments: arguments), log: log("translator-registry"), timeout: 60)
         }
-        if !manifest.registryEntries.isEmpty {
+        if !manifest.rosettaRequired {
+            // SteamService.exe fails to start under native Wine on 16KB Apple Silicon pages,
+            // causing Steam to hang on RunningInstallScript. Pre-seed CommonRedist and CS2
+            // installpath keys so Steam spawns games directly (required for CS2 Trusted Mode / VAC).
+            let steamInstallScriptEntries: [(key: String, name: String, type: String, value: String)] = [
+                (#"HKLM\Software\Valve\Steam\Apps\CommonRedist\DirectX\Jun2010"#, "dxsetup", "REG_DWORD", "1"),
+                (#"HKLM\Software\Wow6432Node\Valve\Steam\Apps\CommonRedist\DirectX\Jun2010"#, "dxsetup", "REG_DWORD", "1"),
+                (#"HKLM\Software\Valve\Steam\Apps\CommonRedist\vcredist\2019"#, "x86 14.28.29334.0", "REG_DWORD", "1"),
+                (#"HKLM\Software\Valve\Steam\Apps\CommonRedist\vcredist\2019"#, "x64 14.28.29334.0", "REG_DWORD", "1"),
+                (#"HKLM\Software\Wow6432Node\Valve\Steam\Apps\CommonRedist\vcredist\2019"#, "x86 14.28.29334.0", "REG_DWORD", "1"),
+                (#"HKLM\Software\Wow6432Node\Valve\Steam\Apps\CommonRedist\vcredist\2019"#, "x64 14.28.29334.0", "REG_DWORD", "1"),
+                (#"HKLM\Software\Valve\cs2"#, "installpath", "REG_SZ", #"C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive"#),
+                (#"HKLM\Software\Wow6432Node\Valve\cs2"#, "installpath", "REG_SZ", #"C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive"#),
+            ]
+            for entry in steamInstallScriptEntries {
+                try Task.checkCancellation()
+                let arguments = ["reg", "add", entry.key, "/v", entry.name, "/t", entry.type, "/d", entry.value, "/f"]
+                _ = try? await ProcessRunner.run(.wine(paths, arguments: arguments), log: log("steam-redist-registry"), timeout: 60)
+            }
+        }
+        if !manifest.registryEntries.isEmpty || !manifest.rosettaRequired {
             _ = try await ProcessRunner.run(CommandPlan(executable: paths.wineserver, arguments: ["-w"], environment: environment,
                                                        activity: .runtime), log: log("translator-flush"), timeout: 120)
         }
@@ -1010,6 +1030,19 @@ public struct BridgeService {
             throw BridgeError(issue)
         }
         let validatedMetalFX = try metalFX?.validated()
+        if !install && profile.steamID == "730" && !manifest.rosettaRequired {
+            // CS2's installscript.vdf only sets HKLM\Software\Valve\cs2\installpath (already seeded
+            // during prefix prep). Moving it aside avoids Steam hanging in RunningInstallScript.
+            let cs2Root = paths.prefix.appendingPathComponent("drive_c/Program Files (x86)/Steam/steamapps/common/Counter-Strike Global Offensive")
+            let script = cs2Root.appendingPathComponent("installscript.vdf")
+            let done = cs2Root.appendingPathComponent("installscript.vdf.done")
+            let fm = FileManager.default
+            if fm.fileExists(atPath: script.path),
+               (try? script.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]))?.isSymbolicLink != true {
+                if fm.fileExists(atPath: done.path) { try? fm.removeItem(at: done) }
+                try? fm.moveItem(at: script, to: done)
+            }
+        }
         let output = log("game-\(profile.steamID)")
         return ManagedLaunch(process: try ProcessRunner.start(CommandPlan.game(paths, profile: profile, install: install, metalFX: validatedMetalFX), log: output), log: output)
     }
