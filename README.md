@@ -2,7 +2,7 @@
 
 GameBridge is a native macOS SwiftUI game library and launcher that runs **64-bit Windows Steam games natively on Apple Silicon** using **ARM64 Wine + FEX-Emu + DXMT + VKD3D-Proton + KosmicKrisp** — no Rosetta required.
 
-- **Website (GitHub Pages):** [`docs/index.html`](docs/index.html)
+- **Download Alpha:** [Releases (`v0.3.0-alpha.1`)](https://github.com/conman777/gamebridge/releases/tag/v0.3.0-alpha.1)
 - **App source, tests, and packaging:** [`GameBridge/`](GameBridge/)
 
 ![GameBridge Library UI](docs/assets/gamebridge-ui.jpg)
