@@ -20,7 +20,7 @@ struct PreferencesView: View {
                 Text("Select the native ARM64 provider folder containing provider.json. The package determines the provider ID.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 Toggle("Allow experimental provider launches", isOn: $draft.allowExperimentalProviders)
-                Text("Experimental Steam and game launches also require starting GameBridge with --allow-launches.")
+                Text("Enabled automatically when using the bundled native ARM64 engine.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 TextField("Provider ID", text: $draft.providerID).textFieldStyle(.roundedBorder).accessibilityLabel("Runtime provider identifier")
                 pathField("Steam environment", text: $prefixInput)

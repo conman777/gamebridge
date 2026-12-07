@@ -33,7 +33,9 @@ struct CatalogView: View {
             HStack(alignment: .top) {
                 Image(systemName: "gamecontroller.fill").font(.system(size: 25)).foregroundStyle(Color.bridgeAccent.opacity(0.75))
                 Spacer()
-                Text(model.compatibilityText(entry.profile)).font(.system(size: 10, weight: .semibold)).foregroundStyle(.orange)
+                let status = model.effectiveCompatibility(entry.profile).status
+                Text(model.compatibilityText(entry.profile)).font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(status == .verified ? Color.bridgeAccent : status == .untested ? .secondary : .orange)
             }
             Text(entry.profile.title).font(.system(size: 17, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
             Text(entry.tags.joined(separator: " · ")).font(.system(size: 11)).foregroundStyle(.secondary)
@@ -49,7 +51,7 @@ struct CatalogView: View {
                         do { try model.addGame(entry.profile); error = nil }
                         catch { self.error = error.localizedDescription }
                     }
-                } label: { Label(added ? "In your library" : "Add profile", systemImage: added ? "checkmark" : "plus") }
+                } label: { Label(added ? "In your library" : "Add to library", systemImage: added ? "checkmark" : "plus") }
                     .buttonStyle(SecondaryButtonStyle()).disabled(model.libraryLoadFailed)
                     .accessibilityLabel(added ? "View \(entry.profile.title) in library" : "Add \(entry.profile.title) profile")
                 Spacer()

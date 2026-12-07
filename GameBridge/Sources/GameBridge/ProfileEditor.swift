@@ -59,6 +59,7 @@ struct ProfileEditor: View {
                     }
                     field("Compatibility notes") {
                         Picker("Status", selection: $compatibility) {
+                            Text("Verified").tag(GameCompatibilityStatus.verified)
                             Text("Untested").tag(GameCompatibilityStatus.untested)
                             Text("Experimental").tag(GameCompatibilityStatus.experimental)
                             Text("Unsupported").tag(GameCompatibilityStatus.unsupported)

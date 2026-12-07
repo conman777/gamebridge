@@ -86,7 +86,7 @@ struct BridgeView: View {
                     Circle().fill(model.runtimeDetected ? Color.bridgeAccent : .orange).frame(width: 6, height: 6)
                     Text(model.runtimeDetected ? "Runtime detected" : "Runtime needs setup").font(.system(size: 12, weight: .medium))
                 }
-                Text("\(model.engineName)\n\(model.safeMode ? "Safe preview · launches disabled" : "Ready to play")").font(.system(size: 11)).foregroundStyle(.secondary).lineSpacing(4)
+                Text("\(model.engineName)\n\(model.readinessSummary)").font(.system(size: 11)).foregroundStyle(.secondary).lineSpacing(4)
                 Button { model.selection = "Engine" } label: { HStack { Text("Engine details"); Spacer(); Image(systemName: "arrow.up.right") }.font(.system(size: 11)) }.buttonStyle(FocusPlainButtonStyle()).foregroundStyle(.white.opacity(0.7))
             }.padding(15).background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
             HStack { Image(systemName: "apple.logo"); Text("Made for your Mac"); Spacer(); Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3") }.font(.system(size: 10)).foregroundStyle(.secondary).padding(.top, 22).padding(.bottom, 20)
@@ -115,9 +115,12 @@ struct BridgeView: View {
             }
             Spacer()
             if model.selection == "Library" {
-                Button { model.runSteamAction() } label: {
-                    Label(model.steamActionTitle, systemImage: model.steamInstalled ? "arrow.up.forward.app" : "arrow.down.circle.fill")
-                }.buttonStyle(PrimaryButtonStyle()).disabled(!model.canRunSteamAction)
+                if !model.games.isEmpty || model.steamInstalled {
+                    Button { model.runSteamAction() } label: {
+                        Label(model.steamActionTitle, systemImage: model.steamInstalled ? "arrow.up.forward.app" : "arrow.down.circle.fill")
+                    }.buttonStyle(PrimaryButtonStyle()).disabled(!model.canRunSteamAction)
+                        .help(model.steamActionBlocker ?? "")
+                }
                 if !model.games.isEmpty {
                     HStack(spacing: 8) { Image(systemName: "magnifyingglass").foregroundStyle(.secondary); TextField("Search games", text: $model.search).textFieldStyle(.plain).accessibilityLabel("Search games") }
                         .font(.system(size: 12)).padding(10).frame(width: 176).background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8)).padding(.leading, 8)

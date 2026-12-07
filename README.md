@@ -1,14 +1,42 @@
 # GameBridge
 
-GameBridge is an experimental macOS game library and launcher written in SwiftUI. The app source, tests, engine prototypes, and development notes are in [`GameBridge/`](GameBridge/). See the [app README](GameBridge/README.md) for current behavior, requirements, and build instructions.
+GameBridge is a native macOS SwiftUI game library and launcher that runs **64-bit Windows Steam games natively on Apple Silicon** using **ARM64 Wine + FEX-Emu + DXMT + VKD3D-Proton + KosmicKrisp** — no Rosetta required.
 
-To build the app on a Mac with Xcode:
+- **Website (GitHub Pages):** [`docs/index.html`](docs/index.html)
+- **App source, tests, and packaging:** [`GameBridge/`](GameBridge/)
+
+![GameBridge Library UI](docs/assets/gamebridge-ui.jpg)
+
+## Verified Gameplay (Apple M5, `2294×1490` Direct)
+
+| Game | Graphics Path | Status | Results |
+|---|---|---|---|
+| **Counter-Strike 2** | DirectX 11 → DXMT → Metal | Verified | **96–114 FPS** local Dust II; **79–82 FPS** official Valve VAC Deathmatch (Mirage, 5 ms ping) |
+| **Path of Exile 2** | DirectX 12 → VKD3D-Proton → KosmicKrisp → Metal 4 | Verified | Playable in-zone combat & town exploration with MetalFX upscaling & frame generation |
+
+![Counter-Strike 2 Dust II — 113.72 FPS](docs/assets/cs2-dust2.jpg)
+
+## How It Works
+
+1. Open **GameBridge.app** and click **Install Steam**.
+2. GameBridge prepares the native ARM64 Wine/FEX/DXMT/VKD3D prefix and installs the genuine Windows Steam client.
+3. Sign into Steam and install **any** Windows game — GameBridge automatically discovers installed games and their Steam artwork.
+4. Click **Play** directly from your Library.
+
+## Build from Source
+
+Requires macOS on Apple Silicon with Xcode command-line tools:
 
 ```sh
 cd GameBridge
 bash build.sh
 ```
 
-Local builds, game data, toolchains, logs, and machine-specific verification records are excluded from this repository. A clone does not include the prepared development runtime or installed games.
+Run the Swift test suite:
 
-The native ARM64 engine remains experimental and has not made CS2 playable. Its status is in the [engine report](GameBridge/EnginePrototype/wine-fex/README.md).
+```sh
+cd GameBridge
+swift test --scratch-path /tmp/gamebridge-swift-build
+```
+
+Local prefixes, game files, toolchains, logs, and user credentials are never committed to this repository.

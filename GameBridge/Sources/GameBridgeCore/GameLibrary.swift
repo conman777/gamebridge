@@ -1,7 +1,7 @@
 import Foundation
 
 public enum GameCompatibilityStatus: String, Codable, CaseIterable {
-    case untested, experimental, unsupported
+    case verified, untested, experimental, unsupported
 }
 
 /// Evidence about GameBridge, rather than a game's installation or a user's ownership.

@@ -146,7 +146,8 @@ final class GameLibraryTests: XCTestCase {
         XCTAssertEqual(Set(entries.flatMap { $0.profile.requiredGraphicsCapabilities }),
                        ["dxmt-d3d10-metal", "dxmt-d3d11-metal", "dxmt-d3d12-metal", "vulkan-metal"])
         for entry in entries {
-            XCTAssertEqual(entry.profile.compatibility.status, .untested, entry.id)
+            let expectedStatus: GameCompatibilityStatus = ["730", "2694490"].contains(entry.id) ? .verified : .untested
+            XCTAssertEqual(entry.profile.compatibility.status, expectedStatus, entry.id)
             XCTAssertEqual(try JSONDecoder().decode(GameProfile.self, from: JSONEncoder().encode(entry.profile)), entry.profile, entry.id)
             XCTAssertEqual(GameCatalog.entry(steamID: entry.id), entry)
         }

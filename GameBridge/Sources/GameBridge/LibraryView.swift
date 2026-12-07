@@ -40,22 +40,24 @@ struct LibraryView: View {
                 if let issue = model.graphicsIssue(game) {
                     Label(issue, systemImage: "display.trianglebadge.exclamationmark").font(.system(size: 12)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
-                HStack(alignment: .top, spacing: 14) {
-                    Image(systemName: "flask").foregroundStyle(Color.orange).padding(.top, 2)
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("\(model.compatibilityText(game)) compatibility").font(.system(size: 12, weight: .semibold))
-                        Text(game.compatibility.evidence)
-                            .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 5)
-                }.padding(.horizontal, 2)
+                let compat = model.effectiveCompatibility(game)
+                if compat.status != .verified {
+                    HStack(alignment: .top, spacing: 14) {
+                        Image(systemName: "flask").foregroundStyle(compat.status == .untested ? Color.secondary : Color.orange).padding(.top, 2)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("\(model.compatibilityText(game)) compatibility").font(.system(size: 12, weight: .semibold))
+                            Text(compat.evidence)
+                                .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 5)
+                    }.padding(.horizontal, 2)
+                }
             }
             if model.libraryRefreshing { Label("Refreshing local installation metadata…", systemImage: "arrow.triangle.2.circlepath").font(.system(size: 11)).foregroundStyle(.secondary) }
             HStack(spacing: 18) {
                 filter("All games", installed: false, count: model.games.count)
                 filter("Installed", installed: true, count: model.installedCount)
                 Spacer()
-                Text("SELECT A GAME").font(.system(size: 9, weight: .medium, design: .monospaced)).tracking(1.4).foregroundStyle(.secondary)
             }.padding(.top, 5)
             if model.busy {
                 VStack(alignment: .leading, spacing: 12) {
@@ -89,16 +91,21 @@ struct LibraryView: View {
                             ProgressView().controlSize(.small)
                             Text("Verifying engine files…").font(.system(size: 12)).foregroundStyle(.secondary)
                         }.padding(.top, 4)
-                    } else if model.search.isEmpty && !model.installedOnly {
-                        HStack(spacing: 12) {
-                            Button { model.runSteamAction() } label: {
-                                Label(model.steamActionTitle, systemImage: model.steamInstalled ? "arrow.up.forward.app" : "arrow.down.circle.fill")
-                            }.buttonStyle(PrimaryButtonStyle()).disabled(!model.canRunSteamAction)
-                            if !model.canRunSteamAction && !model.busy {
-                                Button("Check engine setup") { model.selection = "Engine" }.buttonStyle(SecondaryButtonStyle())
+                    } else if model.search.isEmpty && !model.installedOnly && !model.busy {
+                        VStack(spacing: 8) {
+                            HStack(spacing: 12) {
+                                Button { model.runSteamAction() } label: {
+                                    Label(model.steamActionTitle, systemImage: model.steamInstalled ? "arrow.up.forward.app" : "arrow.down.circle.fill")
+                                }.buttonStyle(PrimaryButtonStyle()).disabled(!model.canRunSteamAction)
+                                if !model.canRunSteamAction {
+                                    Button("Check engine setup") { model.selection = "Engine" }.buttonStyle(SecondaryButtonStyle())
+                                }
+                            }
+                            if let blocker = model.steamActionBlocker {
+                                Text(blocker).font(.system(size: 11)).foregroundStyle(.secondary)
                             }
                         }.padding(.top, 4)
-                    } else {
+                    } else if !model.busy {
                         Button("Show all games") { model.search = ""; model.installedOnly = false }
                             .buttonStyle(SecondaryButtonStyle())
                     }
@@ -145,13 +152,15 @@ struct LibraryView: View {
                 LinearGradient(stops: [.init(color: .black.opacity(0.87), location: 0), .init(color: .black.opacity(0.62), location: 0.44), .init(color: .black.opacity(0.02), location: 1)], startPoint: .leading, endPoint: .trailing)
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 9) {
+                        let status = model.effectiveCompatibility(game).status
                         Text("STEAM").font(.system(size: 10, weight: .semibold, design: .monospaced)).tracking(1.6).foregroundStyle(.white.opacity(0.75))
-                        Text(model.compatibilityText(game).uppercased()).font(.system(size: 8, weight: .bold)).tracking(1).padding(.horizontal, 7).padding(.vertical, 5)
-                            .foregroundStyle(game.id == "730" ? Color.bridgeAccent : .orange).background(.black.opacity(0.25), in: Capsule())
+                        Text(model.compatibilityText(game).uppercased()).font(.system(size: 9, weight: .bold)).tracking(1).padding(.horizontal, 8).padding(.vertical, 4)
+                            .foregroundStyle(status == .verified ? Color.bridgeAccent : status == .untested ? .white.opacity(0.75) : .orange)
+                            .background(.black.opacity(0.35), in: Capsule())
                     }
                     Text(game.title).font(.system(size: 36, weight: .bold)).tracking(-1.1).lineLimit(2).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 420, alignment: .leading)
-                    Text(game.id == "730" ? "Every round starts here." : "Your next session starts here.")
-                        .font(.system(size: 13)).foregroundStyle(.white.opacity(0.65))
+                    Text(model.effectiveCompatibility(game).status == .verified ? model.effectiveCompatibility(game).evidence : (game.genre ?? "Windows game via Steam"))
+                        .font(.system(size: 12)).foregroundStyle(.white.opacity(0.72)).lineLimit(2).frame(maxWidth: 460, alignment: .leading)
                     HStack(spacing: 12) {
                         primaryAction(game)
                         Menu {
@@ -169,7 +178,6 @@ struct LibraryView: View {
                 Label(model.installationText(game), systemImage: model.isInstalled(game) ? "checkmark.circle.fill" : "externaldrive")
                 Label(model.engineName, systemImage: "cpu")
                 Spacer()
-                Label("In-game graphics settings", systemImage: "slider.horizontal.3")
             }.font(.system(size: 10)).foregroundStyle(.white.opacity(0.55)).padding(.horizontal, 25).padding(.vertical, 14).background(Color.bridgePanel)
         }.clipShape(RoundedRectangle(cornerRadius: 13))
             .overlay(RoundedRectangle(cornerRadius: 13).stroke(.white.opacity(0.07), lineWidth: 1))

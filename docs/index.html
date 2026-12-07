@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>GameBridge — Play Windows Steam Games Natively on Apple Silicon</title>
+  <meta name="description" content="GameBridge runs 64-bit Windows Steam games natively on Apple Silicon Macs using Wine, FEX-Emu, DXMT, VKD3D-Proton, and KosmicKrisp — no Rosetta required." />
+  <style>
+    :root {
+      --bg: #0c0e0e;
+      --surface: #141818;
+      --surface-2: #1b2020;
+      --border: rgba(255, 255, 255, 0.08);
+      --text: #f3f5f4;
+      --muted: #98a2a0;
+      --accent: #c5f35b;
+      --accent-ink: #0b1204;
+      --radius: 16px;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: radial-gradient(1200px 600px at 50% -10%, rgba(197, 243, 91, 0.09), transparent 60%), var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      line-height: 1.55;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+
+    header {
+      position: sticky; top: 0; z-index: 20;
+      backdrop-filter: blur(16px);
+      background: rgba(12, 14, 14, 0.78);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav {
+      display: flex; align-items: center; justify-content: space-between;
+      height: 64px;
+    }
+    .brand {
+      display: flex; align-items: center; gap: 10px;
+      font-weight: 700; font-size: 17px; letter-spacing: -0.02em; color: var(--text);
+    }
+    .logo-mark {
+      width: 24px; height: 24px; border-radius: 7px;
+      background: linear-gradient(135deg, var(--accent), #74d94c);
+      box-shadow: 0 0 24px rgba(197, 243, 91, 0.35);
+    }
+    .nav-links { display: flex; align-items: center; gap: 22px; font-size: 14px; }
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover { color: var(--text); text-decoration: none; }
+
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 11px 20px; border-radius: 10px; font-weight: 600; font-size: 14px;
+      transition: transform 0.12s ease, opacity 0.12s ease;
+    }
+    .btn:hover { transform: translateY(-1px); text-decoration: none; }
+    .btn-primary { background: var(--accent); color: var(--accent-ink); }
+    .btn-secondary {
+      background: rgba(255, 255, 255, 0.06); color: var(--text);
+      border: 1px solid var(--border);
+    }
+
+    .hero { padding: 84px 0 48px; text-align: center; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 6px 13px; border-radius: 999px;
+      background: rgba(197, 243, 91, 0.1); border: 1px solid rgba(197, 243, 91, 0.25);
+      color: var(--accent); font-size: 12px; font-weight: 600; letter-spacing: 0.02em;
+      margin-bottom: 22px;
+    }
+    h1 {
+      margin: 0 auto 18px; max-width: 780px;
+      font-size: clamp(36px, 6vw, 60px); line-height: 1.06;
+      letter-spacing: -0.035em; font-weight: 750;
+    }
+    .sub {
+      margin: 0 auto 30px; max-width: 640px;
+      font-size: 18px; color: var(--muted);
+    }
+    .cta { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; margin-bottom: 48px; }
+
+    .hero-shot {
+      border-radius: 18px; overflow: hidden;
+      border: 1px solid var(--border);
+      box-shadow: 0 32px 90px rgba(0, 0, 0, 0.65);
+      background: var(--surface);
+    }
+    .hero-shot img { display: block; width: 100%; height: auto; }
+
+    .stats {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 14px; margin: 36px 0 72px;
+    }
+    .stat {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 20px 22px;
+    }
+    .stat .val { font-size: 28px; font-weight: 750; letter-spacing: -0.03em; color: var(--accent); }
+    .stat .lbl { font-size: 13px; color: var(--muted); margin-top: 4px; }
+
+    section { padding: 48px 0; }
+    h2 {
+      font-size: clamp(24px, 3.5vw, 34px); letter-spacing: -0.025em;
+      margin: 0 0 10px;
+    }
+    .sec-lead { color: var(--muted); margin: 0 0 28px; max-width: 680px; font-size: 15px; }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); overflow: hidden;
+    }
+    .card-pad { padding: 22px; }
+    .card img { display: block; width: 100%; height: auto; border-bottom: 1px solid var(--border); }
+    .card h3 { margin: 0 0 6px; font-size: 17px; letter-spacing: -0.015em; }
+    .card p { margin: 0; font-size: 14px; color: var(--muted); }
+    .tag {
+      display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: 0.05em;
+      text-transform: uppercase; padding: 3px 8px; border-radius: 6px;
+      background: rgba(197, 243, 91, 0.14); color: var(--accent); margin-bottom: 10px;
+    }
+
+    table {
+      width: 100%; border-collapse: collapse; background: var(--surface);
+      border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden;
+      font-size: 14px;
+    }
+    th, td { text-align: left; padding: 14px 18px; border-bottom: 1px solid var(--border); }
+    th { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); background: var(--surface-2); }
+    tr:last-child td { border-bottom: none; }
+    .badge-ok {
+      display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      background: rgba(197, 243, 91, 0.15); color: var(--accent);
+    }
+
+    .steps { counter-reset: step; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+    .step {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 20px;
+    }
+    .step-num {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px; color: var(--accent); font-weight: 700; margin-bottom: 8px;
+    }
+    .step h3 { margin: 0 0 6px; font-size: 16px; }
+    .step p { margin: 0; font-size: 13.5px; color: var(--muted); }
+
+    pre {
+      background: #080a0a; border: 1px solid var(--border); border-radius: 12px;
+      padding: 16px 18px; overflow-x: auto; font-size: 13px; color: #dbe6e0;
+    }
+    footer {
+      border-top: 1px solid var(--border); padding: 36px 0 56px;
+      color: var(--muted); font-size: 13px;
+      display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap nav">
+      <div class="brand"><span class="logo-mark"></span>GameBridge</div>
+      <nav class="nav-links">
+        <a href="#gameplay">Gameplay</a>
+        <a href="#verified">Verified Games</a>
+        <a href="#stack">Engine Stack</a>
+        <a href="#quickstart">Quickstart</a>
+        <a class="btn btn-primary" href="https://github.com/conman777/gamebridge">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <div class="pill">Native Apple Silicon ARM64 · No Rosetta Required</div>
+      <h1>Windows Steam games, right at home on your Mac.</h1>
+      <p class="sub">
+        GameBridge is a native macOS SwiftUI launcher backed by ARM64 Wine, FEX-Emu, DXMT, VKD3D-Proton, and KosmicKrisp.
+        Install genuine Windows Steam once, download any game, and play with native Metal performance.
+      </p>
+      <div class="cta">
+        <a class="btn btn-primary" href="https://github.com/conman777/gamebridge/releases">Download Beta</a>
+        <a class="btn btn-secondary" href="https://github.com/conman777/gamebridge">View Source on GitHub</a>
+      </div>
+      <div class="hero-shot">
+        <img src="assets/gamebridge-ui.jpg" alt="GameBridge macOS Library showing Path of Exile 2 and Counter-Strike 2 with Steam artwork" />
+      </div>
+
+      <div class="stats">
+        <div class="stat">
+          <div class="val">96–114 FPS</div>
+          <div class="lbl">Counter-Strike 2 on Dust II (2294×1490, M5)</div>
+        </div>
+        <div class="stat">
+          <div class="val">VAC Online</div>
+          <div class="lbl">Official Valve Deathmatch verified (5 ms ping, 82 FPS)</div>
+        </div>
+        <div class="stat">
+          <div class="val">0% Rosetta</div>
+          <div class="lbl">Pure ARM64 Wine + FEX-Emu translation stack</div>
+        </div>
+        <div class="stat">
+          <div class="val">Auto-Discovery</div>
+          <div class="lbl">Detects any installed Steam game &amp; artwork automatically</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="gameplay">
+      <h2>Real Gameplay on Apple Silicon</h2>
+      <p class="sec-lead">
+        Captured live on Apple M5 at 2294×1490 Direct with Metal HUD enabled — zero synthetic mocks, zero Rosetta.
+      </p>
+      <div class="grid-2">
+        <div class="card">
+          <img src="assets/cs2-dust2.jpg" alt="Counter-Strike 2 running at 113.72 FPS on Dust II via DXMT D3D11" />
+          <div class="card-pad">
+            <span class="tag">DXMT DirectX 11 → Metal</span>
+            <h3>Counter-Strike 2 — Dust II (113.7 FPS)</h3>
+            <p>10.35 ms GPU time, 8.79 ms frame interval, flat frame pacing, and 16+ minute crash-free soak across rounds with 9 bots.</p>
+          </div>
+        </div>
+        <div class="card">
+          <img src="assets/cs2-online.jpg" alt="Counter-Strike 2 official Valve Deathmatch on Mirage at 82.34 FPS and 5 ms ping" />
+          <div class="card-pad">
+            <span class="tag">Official Valve Matchmaking</span>
+            <h3>Mirage Deathmatch — 82.3 FPS · 5 ms Ping</h3>
+            <p>Launched cleanly as a direct child of Windows Steam with Trusted Mode active — connected to a full 13-player Valve VAC-secured server.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="verified">
+      <h2>Verified Titles</h2>
+      <p class="sec-lead">
+        You can install any Windows Steam game inside GameBridge. These titles have been live-tested end-to-end on Apple M5:
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>Game</th>
+            <th>Graphics Path</th>
+            <th>Status</th>
+            <th>Observed Results (M5)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Counter-Strike 2</strong></td>
+            <td>DirectX 11 → DXMT → Metal</td>
+            <td><span class="badge-ok">Verified</span></td>
+            <td>96–114 FPS local Dust II; 79–82 FPS official Valve VAC Deathmatch (Mirage, 5 ms ping)</td>
+          </tr>
+          <tr>
+            <td><strong>Path of Exile 2</strong></td>
+            <td>DirectX 12 → VKD3D-Proton → KosmicKrisp → Metal 4</td>
+            <td><span class="badge-ok">Verified</span></td>
+            <td>In-zone combat &amp; town gameplay verified with MetalFX upscaling &amp; frame generation</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="stack">
+      <h2>Built for Native Apple Silicon</h2>
+      <p class="sec-lead">
+        Every layer is self-contained inside the app bundle — no Homebrew, no manual Wine prefixes, and no Rosetta 2 dependency.
+      </p>
+      <div class="grid-3">
+        <div class="card card-pad">
+          <h3>ARM64 Wine + FEX-Emu</h3>
+          <p>Runs 64-bit and 32-bit Windows games via WoW64 &amp; ARM64EC FEX translation with per-title fixes for Source 2 threading and ARM64 AFP.</p>
+        </div>
+        <div class="card card-pad">
+          <h3>DXMT + VKD3D + KosmicKrisp</h3>
+          <p>DirectX 10/11 goes straight to Metal through DXMT; DirectX 12 and Vulkan run through VKD3D-Proton and KosmicKrisp with MetalFX support.</p>
+        </div>
+        <div class="card card-pad">
+          <h3>Genuine Windows Steam</h3>
+          <p>Sign-in, cloud saves, downloads, updates, and VAC Trusted Mode stay inside the official Windows Steam client — GameBridge never touches your credentials.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart">
+      <h2>Get Started in 4 Steps</h2>
+      <p class="sec-lead">Requires an Apple Silicon Mac (M1–M5) running macOS 14+ (macOS 27.2 for DX12/KosmicKrisp titles).</p>
+      <div class="steps">
+        <div class="step">
+          <div class="step-num">01</div>
+          <h3>Download &amp; Unzip</h3>
+          <p>Grab the latest beta zip from Releases and drag <strong>GameBridge.app</strong> into Applications.</p>
+        </div>
+        <div class="step">
+          <div class="step-num">02</div>
+          <h3>Allow Beta App</h3>
+          <p>Clear Gatekeeper once (<code>xattr -cr GameBridge.app</code> or Privacy &amp; Security → Open Anyway).</p>
+        </div>
+        <div class="step">
+          <div class="step-num">03</div>
+          <h3>Install Steam</h3>
+          <p>Open GameBridge and click <strong>Install Steam</strong>. Sign into your Steam account and download any Windows game.</p>
+        </div>
+        <div class="step">
+          <div class="step-num">04</div>
+          <h3>Click Play</h3>
+          <p>Installed games and their Steam artwork appear automatically in your GameBridge Library.</p>
+        </div>
+      </div>
+      <h3 style="margin-top: 28px; font-size: 16px;">Build from source</h3>
+      <pre><code>git clone https://github.com/conman777/gamebridge.git
+cd gamebridge/GameBridge
+bash build.sh</code></pre>
+    </section>
+  </main>
+
+  <footer class="wrap">
+    <div>GameBridge — Native Apple Silicon Windows game launcher.</div>
+    <div><a href="https://github.com/conman777/gamebridge">github.com/conman777/gamebridge</a></div>
+  </footer>
+</body>
+</html>

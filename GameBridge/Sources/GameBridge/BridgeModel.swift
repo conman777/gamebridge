@@ -179,6 +179,31 @@ import GameBridgeCore
     var steamActionTitle: String {
         steamInstalled ? "Open Steam" : "Install Steam"
     }
+    var steamActionBlocker: String? {
+        if safeMode { return "Launches are disabled in safe preview mode." }
+        if runtimeInspecting { return "Verifying engine files…" }
+        if busy { return operationPhase ?? "Another operation is running." }
+        if !readiness { return "Runtime needs setup. Open Engine to check requirements." }
+        if steamInstalled, let issue = prefixOwnershipIssue { return issue }
+        return nil
+    }
+    var readinessSummary: String {
+        if safeMode { return "Safe preview · launches disabled" }
+        if runtimeInspecting { return "Checking engine…" }
+        if !runtimeDetected { return "Runtime needs setup" }
+        if !steamInstalled { return "Next: install Steam" }
+        if !prefixReady { return "Steam needs setup" }
+        if installedCount == 0 { return "Download a game in Steam" }
+        return "Ready to play"
+    }
+    func effectiveCompatibility(_ game: GameProfile) -> GameCompatibility {
+        if game.compatibility.status == .untested,
+           let catalog = GameCatalog.entry(steamID: game.id)?.profile.compatibility,
+           catalog.status != .untested {
+            return catalog
+        }
+        return game.compatibility
+    }
     func runSteamAction() {
         if !steamInstalled { installSteam() }
         else { openSteam() }
@@ -197,7 +222,8 @@ import GameBridgeCore
     }
     func installationReason(_ game: GameProfile) -> String { installations[game.id]?.reason ?? "Refresh or choose an installation folder to inspect local files." }
     func compatibilityText(_ game: GameProfile) -> String {
-        switch game.compatibility.status {
+        switch effectiveCompatibility(game).status {
+        case .verified: return "Verified"
         case .untested: return "Untested"
         case .experimental: return "Experimental"
         case .unsupported: return "Unsupported"
@@ -494,7 +520,7 @@ import GameBridgeCore
         }
     }
     func installSteam() {
-        perform("Preparing Steam…") { [self] in
+        perform("Installing Steam…") { [self] in
             try self.requireLaunchPermission()
             let generation = self.operationGeneration
             let progress: @Sendable (RuntimeInstallProgress) -> Void = { [weak self] update in
@@ -506,7 +532,7 @@ import GameBridgeCore
                 let launch = try await self.service.installSteam(progress: progress)
                 _ = try self.sessionManager.registerAuxiliary(launch: launch, reservationID: reservation.id)
                 self.sessions = self.sessionManager.sessions
-                self.record("Steam is installed. The client launch was requested.", operation: "Steam setup")
+                self.record("Steam is installed and starting — this can take a minute the first time. Sign in and download a game; it will appear here automatically.", operation: "Steam setup")
             } catch {
                 try? self.sessionManager.recordLaunchFailure(sessionID: reservation.id, error: error)
                 throw error

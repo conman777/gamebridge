@@ -88,9 +88,21 @@ public enum GameCatalog {
                               tags: [String], nativeMac: Bool = false, evidenceURL: String? = nil,
                               note: String) -> GameCatalogEntry {
         let source = URL(string: "https://store.steampowered.com/app/\(steamID)/")!
-        let evidence = GameCompatibility(status: .untested,
-            evidence: "GameBridge gameplay has not been tested. " + note,
-            sourceURL: evidenceURL ?? source.absoluteString, checkedAt: "2026-10-11")
+        let evidence: GameCompatibility
+        switch steamID {
+        case "730":
+            evidence = GameCompatibility(status: .verified,
+                evidence: "Verified on Apple Silicon M5 (DXMT D3D11): 96–114 FPS in local Dust II and 79–82 FPS in official Valve VAC Deathmatch.",
+                sourceURL: evidenceURL ?? source.absoluteString, checkedAt: "2026-12-07")
+        case "2694490":
+            evidence = GameCompatibility(status: .verified,
+                evidence: "Verified on Apple Silicon M5 (VKD3D-Proton / KosmicKrisp Vulkan + MetalFX): playable in-zone combat and town exploration.",
+                sourceURL: evidenceURL ?? source.absoluteString, checkedAt: "2026-12-07")
+        default:
+            evidence = GameCompatibility(status: .untested,
+                evidence: "GameBridge gameplay has not been tested. " + note,
+                sourceURL: evidenceURL ?? source.absoluteString, checkedAt: "2026-10-11")
+        }
         let profile = try! GameProfile(steamID: steamID, title: title, genre: genre, compatibility: evidence,
             requiredGraphicsCapabilities: graphicsBackends(steamID: steamID))
         return GameCatalogEntry(profile: profile, storeURL: source, tags: tags,

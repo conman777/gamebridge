@@ -13,7 +13,7 @@ struct EngineView: View {
                     Text("\(model.runtimeState) · Passive file inspection").font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text("DEVELOPMENT").font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary)
+                Text(model.safeMode ? "SAFE PREVIEW" : "NATIVE ARM64").font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary)
             }.padding(24).background(Color.bridgePanel, in: RoundedRectangle(cornerRadius: 13))
             if let date = model.runtimeInspectionDate { Text("Runtime files inspected \(date.formatted(date: .abbreviated, time: .shortened)). The launch service validates them again before execution.").font(.system(size: 11)).foregroundStyle(.secondary) }
             if model.demoMode {
@@ -25,9 +25,10 @@ struct EngineView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Label("macOS compatibility", systemImage: "desktopcomputer").font(.system(size: 13, weight: .medium))
                 Text("This Mac · macOS \(macOSVersion)").font(.system(size: 11)).foregroundStyle(.secondary)
-                Text("To use the experimental native ARM64 engine, choose its provider folder in Preferences and enable experimental provider launches. Start GameBridge with --allow-launches. macOS 28 support remains unverified.")
+                Text(model.safeMode
+                     ? "This session is running in safe preview mode with launches disabled."
+                     : "GameBridge runs Windows games on Apple Silicon using its bundled native ARM64 engine (Wine, FEX, DXMT, and VKD3D) without Rosetta.")
                     .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Link("Apple’s Rosetta support changes", destination: URL(string: "https://support.apple.com/en-us/102527")!).font(.system(size: 11)).disabled(model.demoMode)
             }.padding(20).background(Color.bridgePanel, in: RoundedRectangle(cornerRadius: 12))
             if !model.runtimeIssues.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
@@ -43,7 +44,7 @@ struct EngineView: View {
                         if model.runtimeDetected { Task { await model.checkRuntime() } } else { model.installRuntime() }
                     }.disabled(model.busy || model.demoMode || model.runtimeInspecting)
                 }
-                step("02", title: "Steam environment", detail: model.safeMode ? "Start GameBridge with --allow-launches to set up Steam." : "Installation and sign-in stay in genuine Steam.", done: model.steamInstalled && model.prefixReady) {
+                step("02", title: "Steam environment", detail: model.safeMode ? "Disabled in safe preview mode." : "Installation and sign-in stay in genuine Steam.", done: model.steamInstalled && model.prefixReady) {
                     Button(model.steamActionTitle) {
                         model.runSteamAction()
                     }
