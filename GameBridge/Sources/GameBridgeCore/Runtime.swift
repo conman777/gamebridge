@@ -281,9 +281,22 @@ public struct CommandPlan {
             if profile.steamID == "2694490", !profile.launchArguments.contains("--enable-dx12-pso-cache") {
                 args.append("--enable-dx12-pso-cache")
             }
+            // Source 2's lock-free CTSQueue crashes under FEX-Emu with default high worker counts;
+            // capping to 3 threads avoids the multi-consumer race while keeping ~96-114 FPS on M5.
+            if profile.steamID == "730",
+               paths.providerManifest?.rosettaRequired == false,
+               !profile.launchArguments.contains("-threads") {
+                args += ["-threads", "3"]
+            }
         }
         let plan = wine(paths, arguments: args, metalFX: install ? nil : metalFX)
         var environment = plan.environment
+        if !install && profile.steamID == "730" && paths.providerManifest?.rosettaRequired == false {
+            // Steam Audio (phonon.dll) Embree Cylinder::verify() asserts if ARM64 AFP is disabled.
+            if environment["FEX_HOSTFEATURES"] == "disableafp" {
+                environment.removeValue(forKey: "FEX_HOSTFEATURES")
+            }
+        }
         if !install && profile.steamID == "2694490" {
             let overrides = ProcessInfo.processInfo.environment
             environment["WINE_VULKAN_MASK_UNSUPPORTED_GEOMETRY_SHADER"] =

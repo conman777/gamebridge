@@ -247,6 +247,30 @@ final class RuntimeTests: XCTestCase {
         XCTAssertEqual(openPlan.arguments, [paths.steam.path] + CommandPlan.steamBaseFlags)
         XCTAssertFalse(openPlan.arguments.contains("-silent"))
     }
+    func testNativeProviderCS2LaunchEnablesAFPAndCapsThreads() throws {
+        let base = try temporaryPaths()
+        let providerRoot = base.root.appendingPathComponent("provider-native-fex")
+        try FileManager.default.createDirectory(at: providerRoot, withIntermediateDirectories: true)
+        let provider = EngineProviderManifest(id: "native-fex", name: "Native FEX", version: "1",
+            architecture: "arm64", minOS: "14.0", rosettaRequired: false,
+            wineRelativePath: "bin/wine", wineserverRelativePath: "bin/wineserver", components: [
+                EngineComponent(path: "bin/wine", sha256: String(repeating: "0", count: 64), executable: true),
+                EngineComponent(path: "bin/wineserver", sha256: String(repeating: "0", count: 64), executable: true),
+            ])
+        try JSONEncoder().encode(provider).write(to: providerRoot.appendingPathComponent("provider.json"))
+        let paths = BridgePaths(root: base.root, providerRoot: providerRoot)
+        try markSteamPrepared(paths)
+        let receipt = PrefixReceipt(schemaVersion: 1, providerID: "native-fex", providerVersion: "1", createdAt: Date())
+        try JSONEncoder().encode(receipt).write(to: paths.prefix.appendingPathComponent(".gamebridge-ready"))
+        let plan = try CommandPlan.game(paths, profile: .cs2)
+        XCTAssertNil(plan.environment["FEX_HOSTFEATURES"])
+        XCTAssertTrue(plan.arguments.suffix(2) == ["-threads", "3"])
+
+        let custom = try GameProfile(steamID: "730", title: "Counter-Strike 2", launchArguments: ["-threads", "2"])
+        let customPlan = try CommandPlan.game(paths, profile: custom)
+        XCTAssertEqual(customPlan.arguments.filter { $0 == "-threads" }.count, 1)
+        XCTAssertTrue(customPlan.arguments.contains("2"))
+    }
     func testHashChecksContents() throws {
         let paths = try temporaryPaths()
         let file = paths.downloads.appendingPathComponent("sample")
