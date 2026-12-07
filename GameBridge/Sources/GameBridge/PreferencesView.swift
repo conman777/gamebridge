@@ -10,36 +10,63 @@ struct PreferencesView: View {
     @State private var prefixInput = ""
     @State private var cacheInput = ""
     @State private var error: String?
+    @State private var advancedExpanded = false
+    private var proposed: BridgeSettings {
+        func optional(_ value: String) -> String? { let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines); return trimmed.isEmpty ? nil : trimmed }
+        var value = draft
+        value.runtimeRootPath = optional(providerInput); value.prefixPath = optional(prefixInput); value.shaderCachePath = optional(cacheInput)
+        value.selectedGameID = model.settings.selectedGameID
+        return value
+    }
+    private var hasChanges: Bool { proposed != model.settings }
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            if model.settingsLoadFailed { recovery }
-            panel("Your runtime", icon: "cpu") {
-                Text("Choose an installed engine package with its component manifest. Switching these paths does not move or delete existing game files.")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
-                pathField("Engine package", text: $providerInput)
-                Text("Select the native ARM64 provider folder containing provider.json. The package determines the provider ID.")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
-                Toggle("Allow experimental provider launches", isOn: $draft.allowExperimentalProviders)
-                Text("Enabled automatically when using the bundled native ARM64 engine.")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
-                TextField("Provider ID", text: $draft.providerID).textFieldStyle(.roundedBorder).accessibilityLabel("Runtime provider identifier")
-                pathField("Steam environment", text: $prefixInput)
-                pathField("Shader cache", text: $cacheInput)
-                if model.demoMode { Text("Preview paths apply only to temporary app data.").font(.system(size: 11)).foregroundStyle(.secondary) }
+        VStack(alignment: .leading, spacing: 20) {
+            HStack {
+                Button { model.selection = "Library" } label: { Label("Back to Library", systemImage: "chevron.left").font(.system(size: 12, weight: .medium)) }
+                    .buttonStyle(FocusPlainButtonStyle()).foregroundStyle(.white.opacity(0.75)).keyboardShortcut(.cancelAction)
+                Spacer()
             }
-            panel("Steam library folders", icon: "externaldrive") {
-                Text("Only installation metadata in these folders is inspected. Steam sign-in, ownership, downloads and updates stay in Steam.")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
+            Text("Settings").font(.system(size: 26, weight: .semibold)).tracking(-0.6)
+            if model.settingsLoadFailed { recovery }
+            if model.busy {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(model.operationPhase ?? "Working…").font(.system(size: 12))
+                    Spacer()
+                    Button("Cancel") { model.cancelOperation() }.buttonStyle(SecondaryButtonStyle())
+                }.padding(16).background(Color.bridgePanel, in: RoundedRectangle(cornerRadius: 12))
+            }
+            panel("Engine & Steam") {
+                HStack(spacing: 12) {
+                    Image(systemName: model.runtimeDetected ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                        .font(.system(size: 22)).foregroundStyle(model.runtimeDetected ? Color.bridgeAccent : .orange)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(model.engineName).font(.system(size: 14, weight: .semibold))
+                        Text("\(model.runtimeState) · \(model.readinessSummary)").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    Spacer()
+                    Button(model.steamActionTitle) { model.runSteamAction() }.disabled(!model.canRunSteamAction).help(model.steamActionBlocker ?? "")
+                    Button(model.runtimeDetected ? "Inspect files" : "Install runtime") {
+                        if model.runtimeDetected { Task { await model.checkRuntime() } } else { model.installRuntime() }
+                    }.disabled(model.busy || model.demoMode || model.runtimeInspecting)
+                }.buttonStyle(SecondaryButtonStyle())
+                if let issue = model.prefixOwnershipIssue { issueText(issue) }
+                if let issue = model.selectedGame.flatMap(model.graphicsIssue) { issueText(issue) }
+                ForEach(Array(model.runtimeIssues.enumerated()), id: \.offset) { _, issue in issueText(issue) }
+            }
+            panel("Steam Library Folders") {
+                Text("Extra folders where Steam keeps games, such as an external drive.").font(.system(size: 12)).foregroundStyle(.secondary)
                 ForEach(draft.libraryRoots, id: \.self) { root in
                     HStack {
-                        Text(root).font(.system(size: 11, design: .monospaced)).lineLimit(2).textSelection(.enabled)
+                        Image(systemName: "externaldrive").foregroundStyle(.secondary)
+                        Text(root).font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                         Spacer()
                         Button { draft.libraryRoots.removeAll { $0 == root } } label: { Image(systemName: "minus.circle") }
                             .buttonStyle(FocusPlainButtonStyle()).accessibilityLabel("Remove library folder \(URL(fileURLWithPath: root).lastPathComponent)")
                     }
                 }
                 HStack {
-                    TextField("Absolute Steam library path", text: $libraryInput).textFieldStyle(.roundedBorder).accessibilityLabel("New Steam library folder")
+                    TextField("Steam library path", text: $libraryInput).textFieldStyle(.roundedBorder).accessibilityLabel("New Steam library folder")
                     Button("Choose…") { if let path = chooseFolder("Choose a Steam library folder.") { libraryInput = path } }.buttonStyle(SecondaryButtonStyle())
                     Button("Add") {
                         let value = libraryInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -48,22 +75,55 @@ struct PreferencesView: View {
                     }.buttonStyle(SecondaryButtonStyle()).disabled(libraryInput.isEmpty)
                 }
             }
-            panel("Privacy and safe development", icon: "lock.shield") {
-                Label(model.safeMode ? "Steam and game launches disabled" : "External launches explicitly enabled", systemImage: model.safeMode ? "lock.fill" : "checkmark.shield")
-                    .font(.system(size: 12, weight: .medium))
-                Text("Startup is passive. Network advice runs only when requested. Diagnostic exports contain app activity and component metadata; no email, Steam account data, credentials or game logs are collected.")
-                    .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Text("Live Steam and game testing requires an explicitly enabled launch session after development is ready.")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            panel("Troubleshooting") {
+                HStack(spacing: 10) {
+                    Button("Export Diagnostics Report…") { model.exportDiagnostics() }
+                    Button("Show Logs") { model.openLogs() }.disabled(model.demoMode)
+                    Button("Check Connection") { model.checkNetwork() }.disabled(model.busy || model.demoMode || model.libraryRefreshing)
+                    Spacer()
+                }.buttonStyle(SecondaryButtonStyle())
+                if let network = model.network {
+                    Text(network.summary).font(.system(size: 11)).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
+                if let export = model.lastExport {
+                    Text("Exported \(export.lastPathComponent)").font(.system(size: 11)).foregroundStyle(.secondary)
+                }
             }
+            DisclosureGroup(isExpanded: $advancedExpanded) {
+                VStack(alignment: .leading, spacing: 14) {
+                    pathField("Engine package folder (provider.json)", text: $providerInput)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Provider ID").font(.system(size: 11)).foregroundStyle(.secondary)
+                        TextField("Provider ID", text: $draft.providerID).textFieldStyle(.roundedBorder).accessibilityLabel("Runtime provider identifier")
+                    }
+                    pathField("Steam environment", text: $prefixInput)
+                    pathField("Shader cache", text: $cacheInput)
+                    Toggle("Allow experimental provider launches", isOn: $draft.allowExperimentalProviders)
+                    if model.demoMode { Text("Preview paths apply only to temporary app data.").font(.system(size: 11)).foregroundStyle(.secondary) }
+                    HStack(spacing: 10) {
+                        Button("Repair runtime") { model.installRuntime(repair: true) }.disabled(model.busy || model.demoMode || model.libraryRefreshing)
+                        Button("Restore previous runtime") { model.rollbackRuntime() }.disabled(model.busy || model.demoMode || model.libraryRefreshing)
+                    }.buttonStyle(SecondaryButtonStyle())
+                    if model.runtimeProviderID == "wine-staging-11.17" && !model.prefixReady && model.steamInstalled {
+                        Button("Migrate legacy environment receipt") { model.migrateLegacyEnvironment() }
+                            .buttonStyle(.link).disabled(model.busy || model.demoMode || model.libraryRefreshing)
+                    }
+                    Text("App data: \(model.dataRoot.path)").font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
+                }.padding(.top, 14)
+            } label: {
+                Text("Advanced").font(.system(size: 14, weight: .semibold))
+            }.padding(20).background(Color.bridgePanel, in: RoundedRectangle(cornerRadius: 12))
             if let error { Label(error, systemImage: "exclamationmark.circle").font(.system(size: 12)).foregroundStyle(.orange) }
             HStack {
-                Button("Revert changes") { loadDraft() }.buttonStyle(SecondaryButtonStyle())
+                Button("Revert") { loadDraft() }.buttonStyle(SecondaryButtonStyle()).disabled(!hasChanges)
                 Spacer()
-                Button("Save preferences") { save() }.buttonStyle(PrimaryButtonStyle()).disabled(model.busy || model.settingsLoadFailed)
+                Button("Save changes") { save() }.buttonStyle(PrimaryButtonStyle())
+                    .disabled(!hasChanges || model.busy || model.settingsLoadFailed).keyboardShortcut("s")
             }
-            Text("App data: \(model.dataRoot.path)").font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
-        }.onAppear { loadDraft() }
+        }.frame(maxWidth: 760, alignment: .leading).onAppear { loadDraft() }
+    }
+    private func issueText(_ text: String) -> some View {
+        Label(text, systemImage: "exclamationmark.triangle").font(.system(size: 11)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
     }
     private var recovery: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -75,11 +135,11 @@ struct PreferencesView: View {
             }.buttonStyle(SecondaryButtonStyle())
         }.padding(20).background(Color.orange.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
     }
-    private func panel<Content: View>(_ title: String, icon: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Label(title, systemImage: icon).font(.system(size: 15, weight: .semibold))
+    private func panel<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(title).font(.system(size: 14, weight: .semibold))
             content()
-        }.padding(23).frame(maxWidth: .infinity, alignment: .leading).background(Color.bridgePanel, in: RoundedRectangle(cornerRadius: 12))
+        }.padding(20).frame(maxWidth: .infinity, alignment: .leading).background(Color.bridgePanel, in: RoundedRectangle(cornerRadius: 12))
     }
     private func pathField(_ title: String, text: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -99,10 +159,8 @@ struct PreferencesView: View {
         draft = model.settings; providerInput = draft.runtimeRootPath ?? ""; prefixInput = draft.prefixPath ?? ""; cacheInput = draft.shaderCachePath ?? ""; error = nil
     }
     private func save() {
-        func optional(_ value: String) -> String? { let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines); return trimmed.isEmpty ? nil : trimmed }
-        draft.runtimeRootPath = optional(providerInput); draft.prefixPath = optional(prefixInput); draft.shaderCachePath = optional(cacheInput)
-        draft.automaticNetworkCheck = false
-        do { try model.saveSettings(draft); error = nil; loadDraft() }
+        var value = proposed; value.automaticNetworkCheck = false
+        do { try model.saveSettings(value); error = nil; loadDraft() }
         catch { self.error = error.localizedDescription }
     }
 }

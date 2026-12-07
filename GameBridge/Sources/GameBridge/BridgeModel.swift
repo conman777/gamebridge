@@ -261,21 +261,16 @@ import GameBridgeCore
         guard !demoMode else { return nil }
         let candidates = hero
             ? ["library_hero.jpg", "library_header.jpg", "header.jpg"]
-            : ["library_600x900.jpg", "library_capsule.jpg", "library_header.jpg", "header.jpg"]
+            : ["library_header.jpg", "header.jpg", "library_hero.jpg", "library_capsule.jpg", "library_600x900.jpg"]
         let key = "\(game.id)/\(hero ? "hero" : "card")"
         if let image = art[key] { return image }
         let gameDir = paths.steam.deletingLastPathComponent().appendingPathComponent("appcache/librarycache/\(game.id)")
         let fm = FileManager.default
+        let nestedDirs = ((try? fm.contentsOfDirectory(at: gameDir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? [])
+            .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }
         for name in candidates {
-            let direct = gameDir.appendingPathComponent(name)
-            if let image = NSImage(contentsOf: direct) { art[key] = image; return image }
-        }
-        if let entries = try? fm.contentsOfDirectory(at: gameDir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
-            for name in candidates {
-                for entry in entries where (try? entry.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
-                    let nested = entry.appendingPathComponent(name)
-                    if let image = NSImage(contentsOf: nested) { art[key] = image; return image }
-                }
+            for dir in [gameDir] + nestedDirs {
+                if let image = NSImage(contentsOf: dir.appendingPathComponent(name)) { art[key] = image; return image }
             }
         }
         return nil

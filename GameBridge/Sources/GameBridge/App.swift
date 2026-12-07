@@ -29,11 +29,11 @@ import GameBridgeCore
                     Button("Refresh library") { model.refresh() }.keyboardShortcut("r")
                     Divider()
                     Button("Show library") { model.selection = "Library" }.keyboardShortcut("1")
-                    Button("Show catalog") { model.selection = "Catalog" }.keyboardShortcut("2")
-                    Button("Show engine") { model.selection = "Engine" }.keyboardShortcut("3")
-                    Button("Show activity") { model.selection = "Activity" }.keyboardShortcut("4")
-                    Button("Preferences…") { model.selection = "Preferences" }.keyboardShortcut(",")
                 }
+            }
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") { model.selection = model.selection == "Preferences" ? "Library" : "Preferences" }
+                    .keyboardShortcut(",").disabled(model.dataAccessIssue != nil)
             }
         }
     }
@@ -47,98 +47,78 @@ extension Color {
 
 struct BridgeView: View {
     @EnvironmentObject var model: BridgeModel
+    private var showingSettings: Bool { model.selection == "Preferences" }
     var body: some View {
-        HStack(spacing: 0) {
-            sidebar
-            Rectangle().fill(.white.opacity(0.06)).frame(width: 1)
-            VStack(spacing: 0) {
-                header.padding(.horizontal, 32).padding(.top, 30).padding(.bottom, 22)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 24) {
-                        if model.selection == "Library" { LibraryView() }
-                        else if model.selection == "Catalog" { CatalogView() }
-                        else if model.selection == "Engine" { EngineView() }
-                        else if model.selection == "Preferences" { PreferencesView() }
-                        else { ActivityView() }
-                    }.padding(.horizontal, 32).padding(.bottom, 28)
-                }
-                footer
-            }.background(Color.bridgeBase)
-        }.tint(.bridgeAccent)
+        VStack(spacing: 0) {
+            topBar.padding(.horizontal, 28).padding(.top, 34).padding(.bottom, 18)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+            if let problem = model.problem {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).padding(.top, 1)
+                    Text(problem).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    Spacer(minLength: 8)
+                    Button("Export report…") { model.exportDiagnostics() }.buttonStyle(.link).font(.system(size: 11)).disabled(model.demoMode)
+                    Button { model.problem = nil } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
+                        .buttonStyle(FocusPlainButtonStyle()).foregroundStyle(.secondary).accessibilityLabel("Dismiss")
+                }.padding(14).background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+            }
+                    if showingSettings { PreferencesView() } else { LibraryView() }
+                }.padding(.horizontal, 28).padding(.bottom, 28).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }.background(Color.bridgeBase).tint(.bridgeAccent)
             .sheet(isPresented: $model.showAddGame) { AddGameSheet() }
             .sheet(item: $model.editingGame) { ProfileEditor(game: $0) }
     }
-    var sidebar: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: "square.stack.3d.up.fill").font(.system(size: 25, weight: .medium)).foregroundStyle(Color.bridgeAccent)
-                Text("gamebridge").font(.system(size: 20, weight: .bold)).tracking(-0.8)
-            }.padding(.top, 48).padding(.bottom, 40)
-            Text("WORKSPACE").font(.system(size: 9, weight: .semibold)).tracking(2).foregroundStyle(.secondary).padding(.leading, 12).padding(.bottom, 12)
-            nav("Library", icon: "square.grid.2x2.fill", count: model.games.count)
-            nav("Catalog", icon: "sparkles")
-            nav("Engine", icon: "cpu")
-            nav("Activity", icon: "waveform.path")
-            nav("Preferences", icon: "slider.horizontal.3")
-            Spacer(minLength: 20)
-            VStack(alignment: .leading, spacing: 11) {
-                HStack(spacing: 7) {
-                    Circle().fill(model.runtimeDetected ? Color.bridgeAccent : .orange).frame(width: 6, height: 6)
-                    Text(model.runtimeDetected ? "Runtime detected" : "Runtime needs setup").font(.system(size: 12, weight: .medium))
-                }
-                Text("\(model.engineName)\n\(model.readinessSummary)").font(.system(size: 11)).foregroundStyle(.secondary).lineSpacing(4)
-                Button { model.selection = "Engine" } label: { HStack { Text("Engine details"); Spacer(); Image(systemName: "arrow.up.right") }.font(.system(size: 11)) }.buttonStyle(FocusPlainButtonStyle()).foregroundStyle(.white.opacity(0.7))
-            }.padding(15).background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
-            HStack { Image(systemName: "apple.logo"); Text("Made for your Mac"); Spacer(); Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3") }.font(.system(size: 10)).foregroundStyle(.secondary).padding(.top, 22).padding(.bottom, 20)
-        }.padding(.horizontal, 18).frame(width: 206).background(Color(red: 0.055, green: 0.061, blue: 0.062))
+    private var statusColor: Color {
+        model.problem != nil || !model.runtimeDetected ? .orange : Color.bridgeAccent
     }
-    func nav(_ name: String, icon: String, count: Int? = nil) -> some View {
-        Button { model.selection = name } label: {
-            HStack(spacing: 11) {
-                Image(systemName: icon).frame(width: 18)
-                Text(name); Spacer()
-                if let count { Text("\(count)").font(.system(size: 11)).foregroundStyle(.secondary) }
-            }.font(.system(size: 13, weight: .medium)).padding(.horizontal, 12).padding(.vertical, 13)
-                .foregroundStyle(model.selection == name ? Color.bridgeAccent : .white.opacity(0.6))
-                .background(model.selection == name ? .white.opacity(0.055) : .clear, in: RoundedRectangle(cornerRadius: 8))
-        }.buttonStyle(FocusPlainButtonStyle()).padding(.bottom, 4)
-            .accessibilityLabel(name)
-            .accessibilityValue(model.selection == name ? "Selected" : "")
-            .accessibilityAddTraits(model.selection == name ? [.isSelected] : [])
-    }
-    var header: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(model.selection == "Engine" ? "Your engine" : model.selection).font(.system(size: 28, weight: .semibold)).tracking(-0.7)
-                Text(model.selection == "Library" ? "Your games. At home on Mac." : model.selection == "Engine" ? "Your environment, requirements and setup." : model.selection == "Catalog" ? "Popular Windows games. Compatibility varies by title." : model.selection == "Preferences" ? "Your library, runtime and privacy choices." : "Requests, outcomes and local diagnostics.")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
-            }
-            Spacer()
-            if model.selection == "Library" {
-                if !model.games.isEmpty || model.steamInstalled {
-                    Button { model.runSteamAction() } label: {
-                        Label(model.steamActionTitle, systemImage: model.steamInstalled ? "arrow.up.forward.app" : "arrow.down.circle.fill")
-                    }.buttonStyle(PrimaryButtonStyle()).disabled(!model.canRunSteamAction)
-                        .help(model.steamActionBlocker ?? "")
-                }
+    private var showStatusPill: Bool { model.busy || model.problem != nil || !model.runtimeDetected }
+    var topBar: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 9) {
+                Image(systemName: "square.stack.3d.up.fill").font(.system(size: 19, weight: .medium)).foregroundStyle(Color.bridgeAccent)
+                Text("gamebridge").font(.system(size: 17, weight: .bold)).tracking(-0.6)
+            }.accessibilityElement(children: .combine).accessibilityLabel("GameBridge")
+            Button { model.selection = "Preferences" } label: {
+                HStack(spacing: 6) {
+                    if model.busy { ProgressView().controlSize(.mini) }
+                    else { Circle().fill(statusColor).frame(width: 7, height: 7) }
+                    if showStatusPill {
+                        Text(model.busy ? (model.operationPhase ?? "Working…") : model.problem != nil ? "Needs attention" : model.readinessSummary)
+                            .font(.system(size: 11, weight: .medium)).lineLimit(1)
+                    }
+                }.foregroundStyle(.white.opacity(0.75))
+                    .padding(.horizontal, showStatusPill ? 9 : 4).padding(.vertical, 5)
+                    .background(showStatusPill ? Color.white.opacity(0.06) : .clear, in: Capsule())
+            }.buttonStyle(FocusPlainButtonStyle()).help(model.readinessSummary)
+                .accessibilityLabel("Engine status: \(model.readinessSummary)")
+            Spacer(minLength: 12)
+            if !showingSettings {
                 if !model.games.isEmpty {
-                    HStack(spacing: 8) { Image(systemName: "magnifyingglass").foregroundStyle(.secondary); TextField("Search games", text: $model.search).textFieldStyle(.plain).accessibilityLabel("Search games") }
-                        .font(.system(size: 12)).padding(10).frame(width: 176).background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8)).padding(.leading, 8)
+                    HStack(spacing: 7) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField("Search", text: $model.search).textFieldStyle(.plain).accessibilityLabel("Search games")
+                    }.font(.system(size: 12)).padding(.horizontal, 10).padding(.vertical, 8).frame(width: 190)
+                        .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
                 }
+                if !(model.games.isEmpty && !model.steamInstalled) {
+                    Button { model.runSteamAction() } label: {
+                        Label(model.steamActionTitle, systemImage: model.steamInstalled ? "arrow.up.forward.app" : "arrow.down.circle")
+                    }.buttonStyle(SecondaryButtonStyle()).disabled(!model.canRunSteamAction).help(model.steamActionBlocker ?? "")
+                }
+                iconButton("plus", label: "Add Steam game") { model.showAddGame = true }
+            }
+            iconButton(showingSettings ? "gearshape.fill" : "gearshape", label: "Settings") {
+                model.selection = showingSettings ? "Library" : "Preferences"
             }
         }
     }
-    var footer: some View {
-        HStack(spacing: 8) {
-            if model.busy { ProgressView().controlSize(.mini) }
-            else { Image(systemName: model.problem == nil ? "checkmark.circle" : "exclamationmark.circle").foregroundStyle(model.problem == nil ? Color.secondary : .orange) }
-            Text(model.status).lineLimit(2).accessibilityLabel("Status: \(model.status)")
-            Spacer(minLength: 12)
-            if model.busy { Button("Cancel") { model.cancelOperation() }.buttonStyle(.link) }
-            if model.problem != nil { Button("View details") { model.selection = "Activity" }.buttonStyle(.link) }
-            Text(model.safeMode ? "SAFE PREVIEW" : "BETA").font(.system(size: 9, weight: .medium, design: .monospaced)).tracking(1)
-        }.font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 32).padding(.vertical, 14)
-            .background(Color.bridgeBase).overlay(alignment: .top) { Rectangle().fill(.white.opacity(0.05)).frame(height: 1) }
+    private func iconButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 14, weight: .medium)).frame(width: 32, height: 32)
+                .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
+        }.buttonStyle(FocusPlainButtonStyle()).foregroundStyle(.white.opacity(0.85)).help(label).accessibilityLabel(label)
     }
 }
 
