@@ -17,10 +17,21 @@ def main():
         sys.exit('Missing temporary experiment directory.')
     tools = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'GameBridge/Tools/compatibility-lab.py'))
     wine = root / 'Wine Staging.app/Contents/Resources/wine/bin/wine'
+    legacy = ['present8-x86', 'present9-x86', 'present9']
+    for case in legacy:
+        bits = 32 if case.endswith('-x86') else 64
+        cpu = 'i686' if bits == 32 else 'x86_64'
+        api = '8' if case.startswith('present8') else '9'
+        flags = ['-DGB_DX' + api, '-ld3d' + api, '-luser32']
+        tools['CASES'][case] = (cpu, 'legacy-window.c', 'automatic', flags, f'PASS present dx{api} bits={bits} frames=4 pixels=24576')
+        subprocess.run([root / 'mingw/bin' / (cpu + '-w64-mingw32-clang'), '-O2', '-Wall',
+                        Path(__file__).with_name('legacy-window.c'), *flags, '-o', root / 'programs' / (case + '.exe')],
+                       check=True, timeout=60)
     common = ['dx10', 'dx10-x86', 'readback11', 'readback11-x86', 'present11', 'present11-x86']
     variants = {
-        'wined3d': ['wine-vulkan', 'wine-vulkan-x86'] + common,
-        'dxvk': ['dx8', 'dx9', 'dx9-x64'] + common,
+        'wined3d': ['wine-vulkan', 'wine-vulkan-x86'] + legacy + common,
+        'wined3d-gl': legacy,
+        'dxvk': ['dx8', 'dx9', 'dx9-x64'] + legacy + common,
         'vkd3d-proton': ['readback12', 'present12'],
     }
     observations = {'gameplayVerified': False, 'engines': {}}
@@ -36,6 +47,8 @@ def main():
                    WINESERVER=str(wine.with_name('wineserver')), WINELOADER=str(wine),
                    WINEDLLPATH=str(wine.parent.parent / 'lib/wine'), WINE_D3D_CONFIG='renderer=vulkan',
                    WINEDLLOVERRIDES='mscoree,mshtml=', MVK_CONFIG_LOG_LEVEL='1', ROSETTA_ADVERTISE_AVX='1')
+        if engine == 'wined3d-gl':
+            env['WINE_D3D_CONFIG'] = 'renderer=gl'
         subprocess.run([wine, 'wineboot', '-u'], stdin=subprocess.DEVNULL, cwd=target,
                        env=env, check=True, timeout=120)
         for case in cases:
@@ -44,7 +57,7 @@ def main():
             work.mkdir()
             program = shutil.copyfile(root / 'programs' / (case + '.exe'), work / (case + '.exe'))
             child = dict(env)
-            if engine != 'wined3d':
+            if not engine.startswith('wined3d'):
                 source = root / f'{engine}-v12.0-{bits}' / (bits + '-windows')
                 dlls = ['dxgi', 'd3d11', 'd3d10core'] + (['d3d8', 'd3d9'] if engine == 'dxvk' else ['d3d12', 'd3d12core'])
                 for name in dlls:

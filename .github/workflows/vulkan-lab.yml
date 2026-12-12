@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/vulkan-lab.yml'
       - '.github/vulkan-lab.py'
+      - '.github/legacy-window.c'
 permissions:
   contents: read
 jobs:
