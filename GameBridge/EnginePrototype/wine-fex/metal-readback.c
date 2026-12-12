@@ -32,8 +32,21 @@ int main(void) {
     ID3D11Device *device = NULL;
     ID3D11DeviceContext *context = NULL;
     D3D_FEATURE_LEVEL feature;
-    CHECK(D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0,
-                            D3D11_SDK_VERSION, &device, &feature, &context));
+#ifdef GB_WARP_REFERENCE
+    const D3D_DRIVER_TYPE driver = D3D_DRIVER_TYPE_WARP;
+#else
+    const D3D_DRIVER_TYPE driver = D3D_DRIVER_TYPE_HARDWARE;
+#endif
+    /* The implicit list starts at 11_0 even on a device with 11_1. Older
+     * runtimes reject the 11_1 enumerator before trying the next entry. */
+    const D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
+    HRESULT created = D3D11CreateDevice(NULL, driver, NULL, 0, levels, ARRAYSIZE(levels),
+                                       D3D11_SDK_VERSION, &device, &feature, &context);
+    if (created == E_INVALIDARG) {
+        created = D3D11CreateDevice(NULL, driver, NULL, 0, levels + 1, 1,
+                                    D3D11_SDK_VERSION, &device, &feature, &context);
+    }
+    CHECK(created);
     D3D11_TEXTURE2D_DESC desc = {0};
     desc.Width = WIDTH; desc.Height = HEIGHT;
     desc.MipLevels = 1; desc.ArraySize = 1;
@@ -62,9 +75,22 @@ int main(void) {
 }
 #elif defined(GB_READBACK_12)
 #include <d3d12.h>
+#ifdef GB_WARP_REFERENCE
+#include <dxgi1_4.h>
+#endif
 int main(void) {
     ID3D12Device *device = NULL;
+#ifdef GB_WARP_REFERENCE
+    IDXGIFactory4 *factory = NULL;
+    CHECK(CreateDXGIFactory1(&IID_IDXGIFactory4, (void **)&factory));
+    IDXGIAdapter *warp = NULL;
+    CHECK(IDXGIFactory4_EnumWarpAdapter(factory, &IID_IDXGIAdapter, (void **)&warp));
+    CHECK(D3D12CreateDevice((IUnknown *)warp, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&device));
+    IDXGIAdapter_Release(warp);
+    IDXGIFactory4_Release(factory);
+#else
     CHECK(D3D12CreateDevice(NULL, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&device));
+#endif
     D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_12_2, D3D_FEATURE_LEVEL_12_1,
         D3D_FEATURE_LEVEL_12_0, D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
     D3D12_FEATURE_DATA_FEATURE_LEVELS info = { ARRAYSIZE(levels), levels, D3D_FEATURE_LEVEL_11_0 };

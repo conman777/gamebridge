@@ -16,6 +16,16 @@ spec.loader.exec_module(lab)
 
 
 class CompatibilityLabTests(unittest.TestCase):
+    def test_avx2_requires_both_vector_state_and_verified_results(self):
+        sample = "VECTORS bits=64 avx=1 avx2=1 win_avx2=0\n"
+        result = lab.read_metrics("vectors", sample + "PASS vectors")
+        self.assertEqual(result, {"avx": True, "avx2": True, "windowsAVX2": False})
+        for text in [sample, sample + sample + "PASS vectors", "PASS vectors",
+                     "VECTORS bits=64 avx=0 avx2=1 win_avx2=1\nPASS vectors",
+                     "VECTORS bits=32 avx=1 avx2=1 win_avx2=1\nPASS vectors"]:
+            with self.assertRaises(ValueError):
+                lab.read_metrics("vectors", text)
+
     def test_default_is_passive_even_with_an_output_path(self):
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder) / "unused"

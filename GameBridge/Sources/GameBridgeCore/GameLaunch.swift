@@ -71,6 +71,16 @@ extension BridgeService {
 public enum LaunchDiagnosis {
     public static func hint(for output: String) -> String? {
         let text = output.lowercased()
+        if text.contains("illegal instruction") || text.contains("status_illegal_instruction") ||
+           text.contains("0xc000001d") || text.contains("exception code c000001d") {
+            return "The process reported an illegal CPU instruction. For a 64-bit game, choose Settings → Run engine check and compare the AVX and AVX2 results with the game’s requirements."
+        }
+        if text.contains("failed to create mtlresidencyset") {
+            return "Metal could not allocate the resources needed by this DirectX 12 engine. If the game supports DirectX 11, choose it in the game and GameBridge."
+        }
+        if text.contains("vk_error_device_lost") || text.contains("lost vkdevice") {
+            return "The Vulkan driver lost access to the GPU while drawing. Run the engine check in Settings. If the game supports DirectX 11, try that option."
+        }
         if text.contains("runninginstallscript") || text.contains("steamservice.exe") {
             return "Steam’s first-run setup may be incomplete. Check the prerequisite inventory and restart Steam."
         }

@@ -169,7 +169,12 @@ int main(void)
         .BufferCount = 2, .OutputWindow = window, .Windowed = TRUE,
         .SwapEffect = DXGI_SWAP_EFFECT_DISCARD};
     D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-    CHECK(D3D11CreateDeviceAndSwapChain(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0,
+#if defined(GB_WARP_REFERENCE) && defined(GB_PRESENT_CHECK)
+    const D3D_DRIVER_TYPE driver = D3D_DRIVER_TYPE_WARP;
+#else
+    const D3D_DRIVER_TYPE driver = D3D_DRIVER_TYPE_HARDWARE;
+#endif
+    CHECK(D3D11CreateDeviceAndSwapChain(NULL, driver, NULL, 0,
         &level, 1, D3D11_SDK_VERSION, &swap_desc, &swap, &device, NULL, &context));
     CHECK(IDXGISwapChain_GetBuffer(swap, 0, &IID_ID3D11Texture2D, (void **)&back));
     CHECK(ID3D11Device_CreateRenderTargetView(device, (ID3D11Resource *)back, NULL, &target));

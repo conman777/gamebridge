@@ -31,16 +31,14 @@ enum DirectMetal {
         root + (rosetta ? "x86_64" : "aarch64") + "-unix/winemetal.so"
     }
 
-    static func compiler(rosetta: Bool) -> String {
-        root + (rosetta ? "x86_64" : "aarch64") + "-unix/airconv.so"
-    }
+    static let compiler = root + "aarch64-unix/airconv.so"
 
     /// Only called in a fresh staging tree, after verifying the upstream release.
     /// The replacement encoder links to the original compiler and shader cache.
-    static func installViewport(_ alternate: URL, at provider: URL, rosetta: Bool) throws {
+    static func installViewport(_ alternate: URL, at provider: URL) throws {
         let engine = EngineProvider(root: provider)
-        let path = bridge(rosetta: rosetta)
-        let retained = compiler(rosetta: rosetta)
+        let path = bridge(rosetta: false)
+        let retained = compiler
         let original = try engine.containedFile(path)
         let originalHash = try Download.sha256(original)
         let alternateHash = try Download.sha256(alternate)
@@ -126,7 +124,9 @@ extension EngineProviderManifest {
               relativeEnvironment["WINEDLLPATH"] == ["wine/lib/wine"],
               relativeEnvironment["VK_DRIVER_FILES"] == nil, environment["WINEDLLOVERRIDES"] == nil,
               paths.contains(DirectMetal.bridge(rosetta: legacy)),
-              hasViewportDriver == paths.contains(DirectMetal.compiler(rosetta: legacy)),
+              !legacy || !hasViewportDriver,
+              !paths.contains(DirectMetal.root + "x86_64-unix/airconv.so"),
+              hasViewportDriver == paths.contains(DirectMetal.compiler),
               DirectMetal.libraries(rosetta: legacy).allSatisfy(prefixComponents.contains),
               legacy || registryEntries.contains(where: { $0.value == "libarm64ecfex.dll" }) else {
             throw BridgeError("The direct Metal provider lacks the required Wine, CPU or graphics components.")

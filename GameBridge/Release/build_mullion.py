@@ -1,4 +1,4 @@
-"""Build the optional Mullion viewport fix using the pinned Wine ABIs."""
+"""Build the FEX-only Mullion viewport fix against the pinned ARM64 Wine host."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -10,8 +10,9 @@ import tempfile
 REVISION = '7cbbb5ef3246db07abd76193c4a0c7e357055ae5'
 SOURCE_SHA256 = 'f396b8218bf1354380a650292c923d1c68580f6b2fa36f57173fb9aadf0c67ba'
 BINARY_SHA256 = 'f37df3cbe4ad053ae5cb552faeec999d69b244f5d4123f3fafbe5768695e3175'
-INTEL_SHA256 = 'b63704b91af269bc026a87f12bd297c4a50caaf570c322e600b6621ef918f127'
 LIBRARY = 'mullion/viewport.so'
+LICENSE = 'LGPL-2.1-or-later'
+NOTICES = ['LICENSE', 'docs/licenses/dxmt.txt', 'docs/licenses/dxmt-mit.txt']
 PATCH = Path(__file__).resolve().parents[1] / 'EnginePrototype/wine-fex/patches/mullion-viewport.patch'
 SOURCE = 'src/winemetal/unix/winemetal_unix.c'
 
@@ -49,25 +50,24 @@ def select(archive, outputs, maximum):
 
 def prepare(source, root):
     verify(source, SOURCE_SHA256, 4_400_000)
-    files = ['LICENSE', SOURCE, 'src/winemetal/winemetal.h', 'src/winemetal/winemetal_thunks.h',
+    files = NOTICES + [SOURCE, 'src/winemetal/winemetal.h', 'src/winemetal/winemetal_thunks.h',
              'src/winemetal/airconv_thunks.h', 'src/airconv/airconv_public.h', 'src/airconv/airconv_sparse.h',
              'src/winemetal/unix/mullion_occlusion.h', 'src/winemetal/unix/mullion_placement.h',
              'src/winemetal/unix/display_cache.h']
     select(source, {'mullion-' + REVISION + '/' + path: root / path for path in files}, 500_000)
     subprocess.run(['/usr/bin/git', 'apply', '--no-index', '-p1', PATCH], cwd=root, check=True)
-    return (root / 'LICENSE').read_text()
+    return '\n\n'.join((root / path).read_text() for path in NOTICES)
 
 
-def compile_host(arch, root, wine):
-    output = root / ('viewport-' + arch + '.so')
+def compile_host(root, wine, output):
     # The original library supplies the unchanged SM50 compiler and cache.
     # Keep its Objective-C classes separate from the rebuilt encoder's.
     classes = ['MullionMetalView', 'MullionMetalHost', 'WMTListenerHold', 'WMTSharedNameKeeper',
                'MullionMetal4Encoder', 'MullionMetal4Parts', 'MullionMetal4Buffer']
-    options = ['/usr/bin/clang', '-O2', '-fblocks', '-fno-objc-arc', '-DNDEBUG', '-arch', arch,
+    options = ['/usr/bin/clang', '-O2', '-fblocks', '-fno-objc-arc', '-DNDEBUG', '-arch', 'arm64',
                '-dynamiclib', '-mmacosx-version-min=15.0', '-I' + str(root / 'src/airconv'),
                '-x', 'objective-c', root / SOURCE, '-x', 'none', wine / 'winemac.so', wine / 'ntdll.so',
-               root / (arch + '.so'), '-lsqlite3', '-Wl,-headerpad_max_install_names',
+               root / 'arm64.so', '-lsqlite3', '-Wl,-headerpad_max_install_names',
                '-Wl,-install_name,@loader_path/viewport.so', '-Wl,-rpath,@loader_path',
                '-Wl,-rpath,@loader_path/../..', '-o', output]
     options.extend('-D' + name + '=GB' + name for name in classes)
@@ -84,24 +84,17 @@ def compile_host(arch, root, wine):
              if not line.strip().startswith(('/usr/lib/', '/System/Library/'))}
     if local != {'@loader_path/' + name for name in ('airconv.so', 'winemac.so', 'ntdll.so')}:
         raise ValueError('Unexpected Mullion dependencies ' + str(local))
-    return output
 
 
-def build(source, graphics, intel, host, destination):
+def build(source, graphics, host, destination):
     if destination.exists() or destination.is_symlink():
         raise ValueError('Choose a new output file')
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory).resolve()
         license_text = prepare(source, root)
         verify(graphics, BINARY_SHA256, 50_000_000)
-        verify(intel, INTEL_SHA256, 230_000_000)
-        select(graphics, {'v0.5/aarch64-unix/winemetal.so': root / 'arm64.so',
-                          'v0.5/x86_64-unix/winemetal.so': root / 'x86_64.so'}, 100_000_000)
-        runtime = 'Wine Staging.app/Contents/Resources/wine/lib/wine/x86_64-unix/'
-        select(intel, {runtime + name: root / 'intel' / name for name in ['ntdll.so', 'winemac.so']}, 64_000_000)
-        arm = compile_host('arm64', root, host)
-        x64 = compile_host('x86_64', root, root / 'intel')
-        subprocess.run(['/usr/bin/lipo', '-create', arm, x64, '-output', destination], check=True)
+        select(graphics, {'v0.5/aarch64-unix/winemetal.so': root / 'arm64.so'}, 100_000_000)
+        compile_host(root, host, destination)
         destination.chmod(0o755)
         subprocess.run(['/usr/bin/codesign', '--force', '--timestamp=none', '--sign', '-', destination], check=True)
         return license_text
@@ -109,6 +102,6 @@ def build(source, graphics, intel, host, destination):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    for arg in ('source', 'graphics', 'intel', 'host', 'destination'):
+    for arg in ('source', 'graphics', 'host', 'destination'):
         parser.add_argument(arg, type=Path)
     build(**vars(parser.parse_args()))

@@ -16,6 +16,7 @@ PROBE = "compatibility-probe.c"
 CASES = {
     "platform": ("x86_64", PROBE, "automatic", ["-DGB_PLATFORM", "-lwinmm"], "PASS platform"),
     "wow64": ("i686", PROBE, "automatic", ["-DGB_PLATFORM", "-lwinmm"], "PASS platform"),
+    "vectors": ("x86_64", PROBE, "automatic", ["-DGB_VECTORS", "-mno-avx"], "PASS vectors"),
     "ddraw": ("x86_64", "ddraw-window.c", "ddraw", ["-lddraw", "-ldxguid", "-luser32"],
               "PASS present ddraw bits=64 frames=4 pixels=24576"),
     "ddraw-x86": ("i686", "ddraw-window.c", "ddraw", ["-lddraw", "-ldxguid", "-luser32"],
@@ -99,6 +100,14 @@ def read_metrics(name, text):
         raise ValueError("No Vulkan device was enumerated")
     if marker.startswith("PASS ") and marker not in lines:
         raise ValueError("Incomplete Windows test result")
+    if name == "vectors":
+        records = [line for line in lines if line.startswith("VECTORS ")]
+        if len(records) != 1:
+            raise ValueError("Missing or conflicting vector test result")
+        match = re.fullmatch(r"VECTORS bits=64 avx=([01]) avx2=([01]) win_avx2=([01])", records[0])
+        if not match or match[2] > match[1] or match[3] > match[2]:
+            raise ValueError("Inconsistent CPU feature result")
+        return dict(avx=match[1] == '1', avx2=match[2] == '1', windowsAVX2=match[3] == '1')
     if marker.startswith("PASS present "):
         if " pixels=" in marker:
             return dict(frames=4, pixels=int(marker.rsplit("=", 1)[1]))

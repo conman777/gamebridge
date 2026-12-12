@@ -41,6 +41,67 @@ int main(void) {
 #endif
     return 0;
 }
+#elif defined(GB_VECTORS)
+/* Compile the entry point for baseline x64. A Windows program may be
+ * translated by FEX or Rosetta, so test the guest, never the host CPU.
+ * An unavailable instruction must not prevent the other probes running. */
+#include <immintrin.h>
+#include <intrin.h>
+#ifndef PF_AVX2_INSTRUCTIONS_AVAILABLE
+#define PF_AVX2_INSTRUCTIONS_AVAILABLE 40
+#endif
+
+__attribute__((noinline, target("xsave")))
+static int ymm_enabled(void) {
+    return (_xgetbv(0) & 6) == 6;
+}
+
+__attribute__((noinline, target("avx")))
+static void vector_add(const float *in, float *out) {
+    __m256 value = _mm256_loadu_ps(in);
+    _mm256_storeu_ps(out, _mm256_add_ps(value, value));
+}
+
+__attribute__((noinline, target("avx2")))
+static void exchange_halves(const int *in, int *out) {
+    __m256i value = _mm256_loadu_si256((const __m256i *)in);
+    __m256i swapped = _mm256_permute2x128_si256(value, value, 1);
+    _mm256_storeu_si256((__m256i *)out, _mm256_add_epi32(swapped, _mm256_set1_epi32(7)));
+}
+
+int main(void) {
+    int cpu[4];
+    __cpuidex(cpu, 0, 0);
+    int max_leaf = cpu[0];
+    int avx = 0, avx2 = 0;
+    if (max_leaf >= 1) {
+        __cpuidex(cpu, 1, 0);
+        /* XSAVE, OSXSAVE and AVX must all be present before XGETBV. */
+        unsigned mask = (1u << 26) | (1u << 27) | (1u << 28);
+        avx = ((cpu[2] & mask) == mask) && ymm_enabled();
+    }
+    if (avx && max_leaf >= 7) {
+        __cpuidex(cpu, 7, 0);
+        avx2 = (cpu[1] & (1u << 5)) != 0;
+    }
+    int seed = GetTickCount() & 0xffff;
+    if (avx) {
+        float in[8], out[8];
+        for (int i = 0; i < 8; ++i) in[i] = (float)(seed - 13 * i);
+        vector_add(in, out);
+        for (int i = 0; i < 8; ++i) REQUIRE(out[i] == (float)(2 * (seed - 13 * i)));
+    }
+    if (avx2) {
+        int in[8], out[8];
+        for (int i = 0; i < 8; ++i) in[i] = seed + 31 * i;
+        exchange_halves(in, out);
+        for (int i = 0; i < 8; ++i) REQUIRE(out[i] == seed + 31 * (i ^ 4) + 7);
+    }
+    printf("VECTORS bits=64 avx=%d avx2=%d win_avx2=%d\n", avx, avx2, !!IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE));
+    puts("PASS vectors");
+    return 0;
+}
+
 #elif defined(GB_PLATFORM)
 #include <mmsystem.h>
 #include <xinput.h>

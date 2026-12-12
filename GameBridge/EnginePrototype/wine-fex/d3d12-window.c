@@ -60,7 +60,14 @@ int main(void)
     IDXGISwapChain3 *swap = NULL;
     D3D12_COMMAND_QUEUE_DESC qd = {0};
     CHECK(CreateDXGIFactory1(&IID_IDXGIFactory4, (void **)&factory));
+#ifdef GB_WARP_REFERENCE
+    IDXGIAdapter *warp = NULL;
+    CHECK(IDXGIFactory4_EnumWarpAdapter(factory, &IID_IDXGIAdapter, (void **)&warp));
+    CHECK(D3D12CreateDevice((IUnknown *)warp, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&device));
+    IDXGIAdapter_Release(warp);
+#else
     CHECK(D3D12CreateDevice(NULL, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&device));
+#endif
     CHECK(ID3D12Device_CreateCommandQueue(device, &qd, &IID_ID3D12CommandQueue, (void **)&queue));
     DXGI_SWAP_CHAIN_DESC1 desc = {.Width = WIDTH, .Height = HEIGHT, .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
         .SampleDesc.Count = 1, .BufferCount = BUFFERS, .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,

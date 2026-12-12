@@ -73,15 +73,14 @@ python3 Release/build_dxmt.py dxmt.tar.gz alpha/GameBridge.app/Contents/Resource
 The app installs this driver only for FEX + DXMT on macOS 15 devices
 without Apple GPU family 7.
 
-The optional Mullion viewport driver (LGPL 2.1) uses revision
+The optional FEX-only Mullion viewport driver (LGPL 2.1 or later) uses revision
 {build_mullion.REVISION}, SHA-256 {build_mullion.SOURCE_SHA256}.
 Its source, license, patch and build script are included here. Use Xcode
-26.6 and the Wine host built above. Download both pinned link inputs from
+26.6 and the Wine host built above. Download the pinned link input from
 https://github.com/dttdrv/mullion/releases/download/v0.5/mullion-v0.5.tar.gz
-https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.18/wine-staging-11.18-macos-x64.tar.xz
 and run
 
-python3 Release/build_mullion.py mullion.tar.gz mullion-v0.5.tar.gz wine-staging-11.18-macos-x64.tar.xz rebuilt/host viewport.so
+python3 Release/build_mullion.py mullion.tar.gz mullion-v0.5.tar.gz rebuilt/host viewport.so
 
 Both modified drivers load their own original library as airconv.so for
 the compiler and shader cache. Their replacements are separate dynamic
@@ -100,7 +99,6 @@ def main():
     parser.add_argument('--dxmt-archive', type=Path, required=True)
     parser.add_argument('--mullion-source', type=Path, required=True)
     parser.add_argument('--mullion-release', type=Path, required=True)
-    parser.add_argument('--intel-wine', type=Path, required=True)
     parser.add_argument('--alpha-provider', type=Path, required=True)
     parser.add_argument('--toolchain', type=Path, required=True)
     parser.add_argument('--wine-archive', type=Path, required=True)
@@ -143,7 +141,7 @@ def main():
         files = json.loads((args.host_build / 'host.json').read_text())
         files[build_dxmt.LIBRARY] = dict(sha256=sha256(metal), bytes=metal.stat().st_size, executable=True)
         viewport = host / Path(build_mullion.LIBRARY).name
-        mullion_license = build_mullion.build(args.mullion_source, args.mullion_release, args.intel_wine, host, viewport)
+        mullion_license = build_mullion.build(args.mullion_source, args.mullion_release, host, viewport)
         files[build_mullion.LIBRARY] = dict(sha256=sha256(viewport), bytes=viewport.stat().st_size, executable=True)
         (host / 'host.json').write_text(json.dumps(files, indent=2, sort_keys=True) + '\n')
         decoder = app / 'Contents/MacOS/gamebridge-unpack'
@@ -157,7 +155,8 @@ def main():
                            'The complete source inputs and build instructions accompany this app in Wine-source.\n\n' +
                            wine_license + '\n\n## DXMT Metal driver with GameBridge buffer changes\n\n' +
                            'https://github.com/3Shain/dxmt/tree/' + build_dxmt.REVISION + '\n\n' + dxmt_license +
-                           '\n\n## Mullion 0.5 Metal driver with GameBridge viewport changes\n\n' +
+                           '\n\n## Mullion 0.5 Metal driver with GameBridge viewport and buffer changes\n\n' +
+                           'GNU LGPL version 2.1 or later. ' +
                            'Modified 12 December 2026. Source and build instructions accompany this app in Wine-source.\n\n' +
                            'https://github.com/dttdrv/mullion/tree/' + build_mullion.REVISION + '\n\n' + mullion_license +
                            '\n\n## Zstandard 1.6.0\n\n' +
@@ -167,7 +166,7 @@ def main():
         data['application'].update(name=name, license='MIT', licenseDecision='See THIRD-PARTY-NOTICES.md')
         data['probeReceiptSHA256'] = sha256(receipt)
         data['dxmtHost'] = dict(revision=build_dxmt.REVISION, sourceSHA256=build_dxmt.SOURCE_SHA256, license='MIT')
-        data['mullionHost'] = dict(revision=build_mullion.REVISION, sourceSHA256=build_mullion.SOURCE_SHA256, license='LGPL-2.1')
+        data['mullionHost'] = dict(revision=build_mullion.REVISION, sourceSHA256=build_mullion.SOURCE_SHA256, license=build_mullion.LICENSE)
         data['rosettaTools'] = dict(decoderSHA256=sha256(decoder),
                                     zstdSourceSHA256=build_decoder.SOURCE_SHA256)
         data['wineHost'] = dict(revision=builder.WINE, manifestSHA256=sha256(host / 'host.json'),

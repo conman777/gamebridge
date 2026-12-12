@@ -21,7 +21,7 @@ HOST_FILES = {'wine/bin/wineserver', build_dxmt.LIBRARY, build_mullion.LIBRARY, 
 
 
 PROBES = {name + '.exe': (0x14c if name in ('wow64', 'dx8', 'dx9') or name.endswith('-x86') else 0x8664)
-          for name in ('platform', 'wow64', 'modules', 'modules-x86', 'ddraw', 'ddraw-x86', 'wine-vulkan', 'wine-vulkan-x86',
+          for name in ('platform', 'wow64', 'vectors', 'modules', 'modules-x86', 'ddraw', 'ddraw-x86', 'wine-vulkan', 'wine-vulkan-x86',
                        'dx8', 'present8-x86', 'dx9', 'present9-x86', 'dx9-x64', 'present9', 'dx10', 'dx10-x86',
                        'readback11', 'readback11-x86', 'present11', 'present11-x86', 'readback12', 'present12')}
 
@@ -52,7 +52,7 @@ def validate_probes(resources, inventory):
 def validate_host(resources, inventory):
     if inventory.get('dxmtHost') != dict(revision=build_dxmt.REVISION, sourceSHA256=build_dxmt.SOURCE_SHA256, license='MIT'):
         raise ReleaseError('Unexpected Metal host source')
-    if inventory.get('mullionHost') != dict(revision=build_mullion.REVISION, sourceSHA256=build_mullion.SOURCE_SHA256, license='LGPL-2.1'):
+    if inventory.get('mullionHost') != dict(revision=build_mullion.REVISION, sourceSHA256=build_mullion.SOURCE_SHA256, license=build_mullion.LICENSE):
         raise ReleaseError('Unexpected Mullion host source')
     receipt = resources / 'WineHost' / 'host.json'
     if sha256(receipt) != inventory['wineHost'].get('manifestSHA256'):
@@ -67,14 +67,10 @@ def validate_host(resources, inventory):
         if (binary.is_symlink() or not binary.is_file() or not info.st_mode & 0o111 or
                 item.get('executable') is not True or info.st_size != item.get('bytes') or sha256(binary) != item.get('sha256')):
             raise ReleaseError('Invalid Wine host file: ' + path)
-        if path == build_mullion.LIBRARY:
-            if set(subprocess.check_output(['/usr/bin/lipo', '-archs', binary], text=True).split()) != {'arm64', 'x86_64'}:
-                raise ReleaseError('The viewport driver must support both Wine architectures')
-        else:
-            header = binary.read_bytes()[:32]
-            if len(header) != 32 or struct.unpack_from('<II', header) != (0xfeedfacf, 0x0100000c):
-                raise ReleaseError('Wine host must be arm64: ' + path)
-        subprocess.run(['/usr/bin/codesign', '--verify', '--strict', '--all-architectures', binary], check=True)
+        header = binary.read_bytes()[:32]
+        if len(header) != 32 or struct.unpack_from('<II', header) != (0xfeedfacf, 0x0100000c):
+            raise ReleaseError('Wine host must be arm64: ' + path)
+        subprocess.run(['/usr/bin/codesign', '--verify', '--strict', binary], check=True)
         allowed.add('Contents/Resources/WineHost/' + binary.name)
     return allowed
 

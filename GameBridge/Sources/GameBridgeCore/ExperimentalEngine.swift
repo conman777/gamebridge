@@ -25,6 +25,11 @@ public enum ExperimentalEngine {
             EngineProviderManifest.osParts(host.osVersion)?.first == 15
     }
 
+    /// Only the ARM64 encoder passed presentation and file integrity together.
+    static func usesViewportDriver(_ providerID: String, on host: EngineHost) -> Bool {
+        providerID == metalID && host.architecture == "arm64" && host.appleFamily7 == false
+    }
+
     public static func recommended(on host: EngineHost) -> String {
         if host.appleFamily7 == false { return compatID }
         return (EngineProviderManifest.osParts(host.osVersion) ?? []).lexicographicallyPrecedes([15, 0, 0]) ? compatID : metalID
@@ -52,6 +57,9 @@ public enum ExperimentalEngine {
 
     public static func graphicsWarning(_ providerID: String, on host: EngineHost = .current) -> String? {
         guard [metalID, legacyID].contains(providerID), host.appleFamily7 == false else { return nil }
+        if providerID == legacyID {
+            return "This GPU lacks the Metal support needed for windowed DirectX 11 with Rosetta. Try FEX + DXMT for 64-bit games."
+        }
         return "Games that require mesh shaders need a compatible GPU. For 64-bit DirectX 10 or 11, try FEX + DXMT."
     }
 
@@ -100,7 +108,6 @@ public enum ExperimentalEngine {
         defer { try? fm.removeItem(at: stage) }
         let provider = stage.appendingPathComponent("provider")
         let legacy = providerID == legacyID
-        let host = providerID == id ? nil : try verifiedHost(at: hostFiles)
         if legacy {
             let support = try RosettaSupport(contents: contents)
             let wine = stage.appendingPathComponent("staging")
@@ -111,7 +118,9 @@ public enum ExperimentalEngine {
             try fm.moveItem(at: wine.appendingPathComponent(RuntimeSpec.bundleName + "/Contents/Resources/wine"),
                             to: provider.appendingPathComponent("wine"))
             try await support.install(at: stage, provider: provider, progress: progress)
+            try await DirectMetal.install(at: stage, provider: provider, rosetta: true, progress: progress)
         } else {
+            let host = providerID == id ? nil : try verifiedHost(at: hostFiles)
             let original = try await alpha(in: stage, root: root, progress: progress)
             if var host {
                 progress(.init(phase: "Preparing a compatible Wine host…"))
@@ -120,11 +129,11 @@ public enum ExperimentalEngine {
             } else {
                 try fm.copyItem(at: original, to: provider)
             }
-        }
-        if providerID == metalID || legacy {
-            try await DirectMetal.install(at: stage, provider: provider, rosetta: legacy, progress: progress)
-            if EngineHost.current.appleFamily7 == false, let alternate = host?[viewportDriver] {
-                try DirectMetal.installViewport(alternate, at: provider, rosetta: legacy)
+            if providerID == metalID {
+                try await DirectMetal.install(at: stage, provider: provider, rosetta: false, progress: progress)
+                if usesViewportDriver(providerID, on: .current), let alternate = host?[viewportDriver] {
+                    try DirectMetal.installViewport(alternate, at: provider)
+                }
             }
         }
         progress(.init(phase: "Verifying engine files…"))
@@ -255,13 +264,13 @@ public enum ExperimentalEngine {
         } else {
             prefix += DirectMetal.libraries(rosetta: legacy)
         }
-        let suffix = components.contains { $0.path == DirectMetal.compiler(rosetta: legacy) } ? ".viewport" : ""
         let version: String
         switch providerID {
-        case legacyID: version = "11.18-mullion.0.5" + suffix
+        case legacyID: version = "11.18-mullion.0.5"
         case compatID:
             version = components.contains { $0.path == originalMetal } ? "0.3.19-compat.dxmt.rebind" : "0.3.19-compat.dxmt"
-        case metalID: version = "0.3.19-mullion.0.5" + suffix
+        case metalID:
+            version = components.contains { $0.path == DirectMetal.compiler } ? "0.3.19-mullion.0.5.viewport" : "0.3.19-mullion.0.5"
         default: throw BridgeError("Unsupported managed engine.")
         }
         return try EngineProviderManifest(id: providerID, name: name(providerID), version: version,

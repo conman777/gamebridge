@@ -49,6 +49,7 @@ final class ExperimentalInterfaceTests: XCTestCase {
         let sample = EngineCheckReport(schemaVersion: 1, provider: draft.providerID, version: "fixture", macOS: "15",
             metalDeviceAvailable: true, gameplayVerified: false, checks: EngineCheckProbe.allCases.map { probe in
                 switch probe {
+                case .vectors: return probe.evaluate("VECTORS bits=64 avx=1 avx2=1 win_avx2=0\nPASS vectors")
                 case .readback11, .readback11x86: return probe.result(.passed, "All 153 pixels matched. Feature level 11_1.")
                 case .readback12: return probe.result(.failed, "The rendered pixels did not match.")
                 case .present12: return probe.result(.skipped, "The corresponding pixel check did not pass.")

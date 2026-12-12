@@ -2,6 +2,15 @@ import XCTest
 @testable import GameBridgeCore
 
 final class RuntimeTests: XCTestCase {
+    func testDiagnosisPrefersSpecificCpuAndGpuFailuresOverSetupNoise() {
+        for symptom in ["Unhandled exception: illegal instruction", "STATUS_ILLEGAL_INSTRUCTION", "code 0xC000001D"] {
+            XCTAssertTrue(LaunchDiagnosis.hint(for: "steamservice.exe\n" + symptom)?.contains("AVX2") == true)
+        }
+        XCTAssertTrue(LaunchDiagnosis.hint(for: "Failed to create MTLResidencySet")?.contains("DirectX 11") == true)
+        XCTAssertTrue(LaunchDiagnosis.hint(for: "VK_ERROR_DEVICE_LOST")?.contains("GPU") == true)
+        XCTAssertNil(LaunchDiagnosis.hint(for: "AVX2 supported. Loaded Vulkan."))
+    }
+
     func temporaryPaths() throws -> BridgePaths {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("GameBridge tests ' $() \(UUID().uuidString)")
         let paths = BridgePaths(root: root)

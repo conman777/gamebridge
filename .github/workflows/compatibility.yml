@@ -82,6 +82,9 @@ jobs:
       - name: Run the packaged Windows checks without Steam
         run: |
           bash Tools/check-packaged-engine.sh "$RUNNER_TEMP/legacy" "$PROVIDER"
+      - name: Confirm repeat startup and file integrity with the original Intel graphics driver
+        if: startsWith(matrix.engine, 'wine-rosetta-')
+        run: bash Tools/check-packaged-engine.sh "$RUNNER_TEMP/legacy" "$PROVIDER"
       - name: Verify per-game DirectDraw settings and guest architecture
         run: |
           names=(ddraw)
@@ -168,10 +171,8 @@ jobs:
           curl -fLsS --retry 3 --max-time 60 --max-filesize 700000 -o "$RUNNER_TEMP/dxmt.tar.gz" https://codeload.github.com/3Shain/dxmt/tar.gz/589adb780354b461645b29999cefaf533594ee99
           curl -fLsS --retry 3 --max-time 90 --max-filesize 4400000 -o "$RUNNER_TEMP/mullion-source.tar.gz" https://codeload.github.com/dttdrv/mullion/tar.gz/7cbbb5ef3246db07abd76193c4a0c7e357055ae5
           curl -fLsS --retry 3 --max-time 180 --max-filesize 50000000 -o "$RUNNER_TEMP/mullion.tar.gz" https://github.com/dttdrv/mullion/releases/download/v0.5/mullion-v0.5.tar.gz
-          curl -fLsS --retry 3 --max-time 240 --max-filesize 230000000 -o "$RUNNER_TEMP/wine-intel.tar.xz" https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.18/wine-staging-11.18-macos-x64.tar.xz
           python3 Release/package_experimental.py --zstd-archive "$RUNNER_TEMP/zstd.tar.gz" \
             --mullion-source "$RUNNER_TEMP/mullion-source.tar.gz" --mullion-release "$RUNNER_TEMP/mullion.tar.gz" \
-            --intel-wine "$RUNNER_TEMP/wine-intel.tar.xz" \
             --dxmt-archive "$RUNNER_TEMP/dxmt.tar.gz" --alpha-provider "$PROVIDER" \
             --host-build "$RUNNER_TEMP/compat" --toolchain "$RUNNER_TEMP/mingw/bin" --wine-archive "$RUNNER_TEMP/wine.tar.gz"
           cd dist/experimental

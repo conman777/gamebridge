@@ -213,8 +213,8 @@ public struct CommandPlan {
         // Recoverable descriptor warnings can flood disk during CS2 rendering.
         // Keep errors; an already-running Steam session must exit to inherit this.
         env["MVK_CONFIG_LOG_LEVEL"] = "1"
-        // Rosetta translates AVX/AVX2 on macOS 15+, but only reports it to programs that ask
-        // when this is set; games then take their faster AVX code paths.
+        // Request AVX exposure under Rosetta. The guest diagnostic checks
+        // instruction execution separately from the Windows feature flag.
         env["ROSETTA_ADVERTISE_AVX"] = "1"
         // Keep Steam's in-game overlay and NVIDIA-only libraries out of game processes: the
         // overlay hooks every frame (a known source of hitches) and there is no NVIDIA GPU.

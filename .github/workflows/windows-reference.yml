@@ -7,6 +7,9 @@ on:
       - 'GameBridge/EnginePrototype/wine-fex/d3d11-stress.c'
       - 'GameBridge/EnginePrototype/wine-fex/d3d12-window.c'
       - 'GameBridge/EnginePrototype/wine-fex/ddraw-window.c'
+      - 'GameBridge/EnginePrototype/wine-fex/legacy-window.c'
+      - 'GameBridge/EnginePrototype/wine-fex/compatibility-probe.c'
+      - 'GameBridge/EnginePrototype/wine-fex/metal-readback.c'
 permissions:
   contents: read
 jobs:
@@ -28,27 +31,20 @@ jobs:
           if ($LASTEXITCODE -or (Get-FileHash .\compiler.zip).Hash -ne '89853ceeae5863c9e69b13576d0da910b586aff5b250a3a4c2951cd71b497158') { throw "Invalid compiler archive" }
           tar.exe -xf compiler.zip
           if ($LASTEXITCODE) { throw "Compiler extraction failed" }
-          # Only the reference copies use WARP. The shipped programs always
-          # request hardware rendering. No artifact from this job is packaged.
-          $eleven = Get-Content -Raw "$source/d3d11-stress.c"
-          if (-not $eleven.Contains('D3D_DRIVER_TYPE_HARDWARE')) { throw "Missing DX11 hardware selector" }
-          $eleven.Replace('D3D_DRIVER_TYPE_HARDWARE','D3D_DRIVER_TYPE_WARP') | Set-Content -Encoding utf8NoBOM dx11.c
-          $twelve = Get-Content -Raw "$source/d3d12-window.c"
-          if (-not $twelve.Contains('CHECK(D3D12CreateDevice(NULL,')) { throw "Missing DX12 device selector" }
-          $adapter = @'
-          IDXGIAdapter *warp = NULL;
-          CHECK(IDXGIFactory4_EnumWarpAdapter(factory, &IID_IDXGIAdapter, (void **)&warp));
-          CHECK(D3D12CreateDevice((IUnknown *)warp,
-          '@
-          $twelve.Replace('CHECK(D3D12CreateDevice(NULL,', $adapter).Replace('IDXGIFactory4_Release(factory);', 'IDXGIAdapter_Release(warp); IDXGIFactory4_Release(factory);') | Set-Content -Encoding utf8NoBOM dx12.c
+          # Only this workflow enables WARP. There is no fallback to
+          # software rendering in the packaged Direct3D diagnostics.
           foreach ($target in 'x86_64', 'i686') {
-            & ".\$name\bin\$target-w64-mingw32-clang.exe" -O2 -DGB_PRESENT_CHECK dx11.c -ld3d11 -ld3dcompiler -ldxguid -luser32 -o "dx11-$target.exe"
+            & ".\$name\bin\$target-w64-mingw32-clang.exe" -O2 -DGB_WARP_REFERENCE -DGB_PRESENT_CHECK "$source/d3d11-stress.c" -ld3d11 -ld3dcompiler -ldxguid -luser32 -o "dx11-$target.exe"
             if ($LASTEXITCODE) { throw "DX11 build failed" }
+            & ".\$name\bin\$target-w64-mingw32-clang.exe" -O2 -DGB_WARP_REFERENCE -DGB_READBACK_11 "$source/metal-readback.c" -ld3d11 -o "pixels11-$target.exe"
+            if ($LASTEXITCODE) { throw "DX11 readback build failed" }
           }
-          & ".\$name\bin\x86_64-w64-mingw32-clang.exe" -O2 dx12.c -ld3d12 -ldxgi -ld3dcompiler -ldxguid -luser32 -o dx12.exe
+          & ".\$name\bin\x86_64-w64-mingw32-clang.exe" -O2 -DGB_WARP_REFERENCE "$source/d3d12-window.c" -ld3d12 -ldxgi -ld3dcompiler -ldxguid -luser32 -o dx12.exe
           if ($LASTEXITCODE) { throw "DX12 build failed" }
+          & ".\$name\bin\x86_64-w64-mingw32-clang.exe" -O2 -DGB_WARP_REFERENCE -DGB_READBACK_12 "$source/metal-readback.c" -ld3d12 -ldxgi -ldxguid -o pixels12.exe
+          if ($LASTEXITCODE) { throw "DX12 readback build failed" }
           $failed = 0
-          foreach ($test in @('dx11-x86_64','dx11-i686','dx12')) {
+          foreach ($test in @('pixels11-x86_64','pixels11-i686','pixels12','dx11-x86_64','dx11-i686','dx12')) {
             $exe = ".\$test.exe"
             Write-Output "Windows WARP $exe"
             & $exe
@@ -68,3 +64,41 @@ jobs:
             & ".\ddraw-$target.exe"
             if ($LASTEXITCODE) { throw "DirectDraw failed on $target" }
           }
+      - name: Check the 64-bit Windows guest CPU test and its compiled instructions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $source = Join-Path $env:GITHUB_WORKSPACE 'GameBridge/EnginePrototype/wine-fex/compatibility-probe.c'
+          Set-Location $env:RUNNER_TEMP
+          $tools = '.\llvm-mingw-20261202-ucrt-x86_64\bin'
+          & "$tools\x86_64-w64-mingw32-clang.exe" -O2 -mno-avx -DGB_VECTORS $source -o vectors.exe
+          if ($LASTEXITCODE) { throw "Vector test build failed" }
+          $assembly = & "$tools\llvm-objdump.exe" -d .\vectors.exe
+          if ($LASTEXITCODE) { throw "Disassembly failed" }
+          foreach ($op in 'vaddps', 'vpaddd') {
+            $vector = $assembly | Select-String -Pattern "$op.*ymm"
+            if (!$vector) { throw "Missing 256-bit instruction $op" }
+            $vector
+          }
+          & .\vectors.exe
+          if ($LASTEXITCODE) { throw "Windows vector calculation failed" }
+      - name: Verify the legacy 3D window tests on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $source = Join-Path $env:GITHUB_WORKSPACE 'GameBridge/EnginePrototype/wine-fex/legacy-window.c'
+          Set-Location $env:RUNNER_TEMP
+          $tools = '.\llvm-mingw-20261202-ucrt-x86_64\bin'
+          $failed = 0
+          foreach ($api in 8,9) {
+            foreach ($target in 'i686','x86_64') {
+              if ($api -eq 8 -and $target -eq 'x86_64') { continue }
+              $exe = ".\legacy$api-$target.exe"
+              & "$tools\$target-w64-mingw32-clang.exe" -O2 "-DGB_DX$api" $source "-ld3d$api" -luser32 -o $exe
+              if ($LASTEXITCODE) { throw "Legacy Direct3D build failed" }
+              Write-Output "Windows Direct3D $exe"
+              & $exe
+              if ($LASTEXITCODE) { $failed += 1 }
+            }
+          }
+          if ($failed) { throw "$failed legacy Windows reference tests failed" }

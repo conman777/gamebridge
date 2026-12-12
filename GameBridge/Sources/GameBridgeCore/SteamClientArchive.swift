@@ -43,8 +43,7 @@ extension SteamWin64Manifest {
 
         for (index, (package, archive)) in downloadedArchives.enumerated() {
             try Task.checkCancellation()
-            progress(.init(phase: "Extracting Steam (\(index + 1)/\(downloadedArchives.count))",
-                           completedBytes: Int64(index), totalBytes: Int64(downloadedArchives.count)))
+            progress(.init(phase: "Extracting Steam (\(index + 1)/\(downloadedArchives.count))"))
             guard try Download.sha256(archive, maxBytes: package.size) == package.sha256 else {
                 throw BridgeError("A Steam package changed before extraction. Retry the installation.")
             }

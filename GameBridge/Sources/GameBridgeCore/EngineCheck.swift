@@ -77,7 +77,7 @@ public struct EngineCheckReport: Codable, Sendable {
 }
 
 enum EngineCheckProbe: String, CaseIterable {
-    case platform, wow64, modules, modules32 = "modules-x86"
+    case platform, wow64, vectors, modules, modules32 = "modules-x86"
     case ddraw, ddrawx86 = "ddraw-x86"
     case vulkan = "wine-vulkan", vulkanx86 = "wine-vulkan-x86"
     case dx8, present8x86 = "present8-x86"
@@ -121,7 +121,7 @@ enum EngineCheckProbe: String, CaseIterable {
     var is32: Bool { self == .wow64 || self == .dx8 || self == .dx9 || rawValue.hasSuffix("-x86") }
     var requiresGPU: Bool {
         switch self {
-        case .platform, .wow64, .modules, .modules32, .ddraw, .ddrawx86: return false
+        case .platform, .wow64, .vectors, .modules, .modules32, .ddraw, .ddrawx86: return false
         default: return true
         }
     }
@@ -130,6 +130,7 @@ enum EngineCheckProbe: String, CaseIterable {
         let bits = is32 ? "32-bit" : "64-bit"
         switch self {
         case .platform, .wow64: return "Windows \(bits)"
+        case .vectors: return "AVX / AVX2 · 64-bit"
         case .modules, .modules32: return "Metal libraries · \(bits)"
         case .ddraw, .ddrawx86: return "DirectDraw 2D · \(bits)"
         case .vulkan, .vulkanx86: return "Vulkan device · \(bits)"
@@ -148,8 +149,8 @@ enum EngineCheckProbe: String, CaseIterable {
     static func selected(for provider: String) -> [Self] {
         switch provider {
         case ExperimentalEngine.legacyID: return allCases
-        case ExperimentalEngine.metalID: return [.platform, .modules, .ddraw, .dx10, .readback11, .present11, .readback12, .present12]
-        case ExperimentalEngine.compatID: return [.platform, .ddraw, .dx10, .readback11, .present11]
+        case ExperimentalEngine.metalID: return [.platform, .vectors, .modules, .ddraw, .dx10, .readback11, .present11, .readback12, .present12]
+        case ExperimentalEngine.compatID: return [.platform, .vectors, .ddraw, .dx10, .readback11, .present11]
         default: return []
         }
     }
@@ -165,6 +166,22 @@ enum EngineCheckProbe: String, CaseIterable {
         case .platform, .wow64:
             if lines.contains("PASS platform"), lines.contains(where: { $0.hasPrefix("PLATFORM bits=\(bits) page=") }) {
                 return result(.passed, "Memory protection and four Windows threads completed.")
+            }
+        case .vectors:
+            let records = lines.filter { $0.hasPrefix("VECTORS ") }
+            guard lines.contains("PASS vectors"), records.count == 1 else { break }
+            switch records[0] {
+            case "VECTORS bits=64 avx=1 avx2=1 win_avx2=1":
+                return result(.passed, "AVX and AVX2 calculations matched. Windows reports AVX2.")
+            case "VECTORS bits=64 avx=1 avx2=1 win_avx2=0":
+                return result(.passed, "AVX and AVX2 worked. Windows does not advertise AVX2 to games.")
+            case "VECTORS bits=64 avx=1 avx2=0 win_avx2=0":
+                return result(.skipped, "AVX worked. This engine did not expose AVX2.")
+            case "VECTORS bits=64 avx=0 avx2=0 win_avx2=0":
+                return result(.skipped, "This engine did not expose usable AVX or AVX2 instructions.")
+            case "VECTORS bits=64 avx=0 avx2=0 win_avx2=1", "VECTORS bits=64 avx=1 avx2=0 win_avx2=1":
+                return result(.failed, "Windows reports AVX2, but the translated CPU cannot use it.")
+            default: break
             }
         case .modules, .modules32:
             if lines.contains(Substring("PASS metal modules " + bits)) {
@@ -210,6 +227,9 @@ enum EngineCheckProbe: String, CaseIterable {
 
     /// Return fixed text or a validated Windows result code, never log fragments.
     func failure(_ log: String, exitCode: Int32?) -> EngineCheckReport.Entry {
+        if self == .vectors {
+            return result(.failed, "The 64-bit CPU test failed. Games that require AVX or AVX2 may stop at startup.")
+        }
         if log.contains("setMeshBytes:length:atIndex:") && log.contains("unrecognized selector") {
             return result(.failed, "The Metal driver lacks mesh commands. " + (is32 ? "32-bit windowed rendering needs a supported GPU." : "Try FEX + DXMT."))
         }
@@ -310,7 +330,7 @@ extension BridgeService {
             progress(.init(phase: "Preparing a temporary Windows environment…"))
             try await isolated.preparePrefix(using: manifest, stopExistingServer: false)
             try isolated.verifyPreparedPrefix()
-            for probe in probes {
+            for (index, probe) in probes.enumerated() {
                 try Task.checkCancellation()
                 if probe.requiresGPU && device == nil {
                     entries.append(probe.result(.skipped, "macOS reports no Metal device."))
@@ -337,7 +357,7 @@ extension BridgeService {
                     continue
                 }
                 guard let program = programs[probe] else { throw BridgeError("A diagnostic file is missing.") }
-                progress(.init(phase: "Checking " + probe.title + "…"))
+                progress(.init(phase: "Check \(index + 1) of \(probes.count) · \(probe.title)…"))
                 let wine = CommandPlan.wine(scratch, arguments: [program.path], directDraw2D: probe.isDirectDraw)
                 let command = CommandPlan(executable: wine.executable, arguments: wine.arguments, environment: wine.environment,
                                           activity: .runtime, workingDirectory: root)

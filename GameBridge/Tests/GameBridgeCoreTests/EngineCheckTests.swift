@@ -9,7 +9,8 @@ final class EngineCheckTests: XCTestCase {
         XCTAssertEqual(arm.last, .present12)
         XCTAssertFalse(arm.contains(where: \.is32))
         let compat = EngineCheckProbe.selected(for: ExperimentalEngine.compatID)
-        XCTAssertEqual(compat, [.platform, .ddraw, .dx10, .readback11, .present11])
+        XCTAssertEqual(compat, [.platform, .vectors, .ddraw, .dx10, .readback11, .present11])
+        XCTAssertFalse(EngineCheckProbe.vectors.requiresGPU)
         XCTAssertFalse(EngineCheckProbe.ddraw.requiresGPU)
         XCTAssertTrue(EngineCheckProbe.present9.isLegacy3DWindow)
         let rosetta = EngineCheckProbe.selected(for: ExperimentalEngine.legacyID)
@@ -18,6 +19,24 @@ final class EngineCheckTests: XCTestCase {
         XCTAssertEqual(rosetta.last, .present12)
         XCTAssertTrue(EngineCheckProbe.selected(for: "unknown-engine").isEmpty)
         XCTAssertTrue(EngineCheckProbe.selected(for: ExperimentalEngine.id).isEmpty)
+    }
+
+    func testVectorInstructionsAreMeasuredSeparatelyFromWindowsFeatureFlags() {
+        func measure(_ flags: String) -> EngineCheckReport.Entry {
+            EngineCheckProbe.vectors.evaluate("VECTORS bits=64 " + flags + "\r\nPASS vectors\r\n")
+        }
+        XCTAssertEqual(measure("avx=1 avx2=1 win_avx2=1").state, .passed)
+        let hidden = measure("avx=1 avx2=1 win_avx2=0")
+        XCTAssertEqual(hidden.state, .passed)
+        XCTAssertTrue(hidden.detail.contains("does not advertise"))
+        XCTAssertEqual(measure("avx=1 avx2=0 win_avx2=0").state, .skipped)
+        XCTAssertEqual(measure("avx=0 avx2=0 win_avx2=0").state, .skipped)
+        XCTAssertEqual(measure("avx=0 avx2=1 win_avx2=1").state, .failed)
+        XCTAssertEqual(measure("avx=0 avx2=0 win_avx2=1").state, .failed)
+        XCTAssertEqual(EngineCheckProbe.vectors.evaluate("PASS vectors").state, .failed)
+        let record = "VECTORS bits=64 avx=1 avx2=1 win_avx2=1\n"
+        XCTAssertEqual(EngineCheckProbe.vectors.evaluate(record).state, .failed)
+        XCTAssertEqual(EngineCheckProbe.vectors.evaluate(record + record + "PASS vectors").state, .failed)
     }
 
     func testWrongBitnessOrMereLibraryLoadingCannotPassThePixelCheck() {
