@@ -21,6 +21,7 @@ prefix = Path(json.loads(preview)['prefix']).resolve(strict=True)
 if base not in prefix.parents:
     raise ValueError('Invalid disposable prefix')
 import shutil
+subprocess.run([provider/'wine/bin/wineserver', '-w'], env=dict(os.environ, WINEPREFIX=str(prefix)), timeout=45, check=True)
 copy = base / 'isolated'
 shutil.copytree(provider, copy)
 provider = copy
@@ -29,7 +30,7 @@ manifest = json.loads((provider/'provider.json').read_text())
 env.update(manifest['environment'])
 env.update({key:':'.join(str(provider / piece) for piece in values)
             for key, values in manifest['relativeEnvironment'].items()})
-env.update(WINEPREFIX=str(prefix), PATH='/usr/bin:/bin:/usr/sbin:/sbin', WINEDEBUG='-all,err+module,warn+module',
+env.update(WINEPREFIX=str(prefix), PATH='/usr/bin:/bin:/usr/sbin:/sbin', WINEDEBUG='-all,err+module',
            FEX_HOSTFEATURES='disableafp', FEX_VECTORTSOENABLED='0', FEX_MEMCPYSETTSOENABLED='0',
            FEX_HALFBARRIERTSOENABLED='1', FEX_X87REDUCEDPRECISION='1')
 rosetta = manifest['rosettaRequired']
@@ -47,13 +48,12 @@ file = src / 'winemetal/unix/winemetal_unix.c'
 text = file.read_text()
 mesh = '      [encoder setMeshBytes:body->bytes.ptr length:body->length atIndex:body->index];'
 assert text.count(mesh) == 1
-file.write_text(text.replace(mesh, '''      if (body->index == SM50_BINDING_INDEX_RASTER_SCALE &&
-          ![encoder respondsToSelector:@selector(setMeshBytes:length:atIndex:)]) {
-        static int marker;
-        if (!marker++) fprintf(stderr, "NO_MESH_VIEWPORT\\n");
-        break;
-      }
-''' + mesh))
+file.write_text(text.replace(mesh, '''      fprintf(stderr, "MESH slot=%u target=%u responds=%d family=%d length=%u\\n",
+          (unsigned)body->index, (unsigned)SM50_BINDING_INDEX_RASTER_SCALE,
+          (int)[encoder respondsToSelector:@selector(setMeshBytes:length:atIndex:)],
+          (int)[encoder.device supportsFamily:MTLGPUFamilyApple7], (unsigned)body->length);
+      if (![encoder.device supportsFamily:MTLGPUFamilyApple7]) break;
+''' + mesh) + '''\n__attribute__((constructor)) static void gb_check(void) { fprintf(stderr, "GB_HOST_LOADED\\n"); }\n''')
 classes = ['MullionMetalView', 'MullionMetalHost', 'WMTListenerHold', 'WMTSharedNameKeeper',
            'MullionMetal4Encoder', 'MullionMetal4Parts', 'MullionMetal4Buffer']
 opts = ['/usr/bin/clang', '-O2', '-fblocks', '-fno-objc-arc', '-DNDEBUG', '-arch', 'x86_64' if rosetta else 'arm64',
@@ -79,6 +79,6 @@ for name in names:
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
         lines = result.stdout.decode(errors='replace').splitlines()
         print('Result', result.returncode, flush=True)
-        print('\n'.join(lines[:5] + lines[5:][-16:]), flush=True)
+        print('\n'.join(lines[:33] + lines[33:][-12:]), flush=True)
     except subprocess.TimeoutExpired:
         print('Timed out', flush=True)
