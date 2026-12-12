@@ -1,0 +1,56 @@
+name: Rosetta CPU feature checks
+on:
+  push:
+    branches: [development/windows-compatibility]
+    paths:
+      - '.github/workflows/rosetta-cpu.yml'
+      - '.github/rosetta-cpu.c'
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: contains(github.event.head_commit.message, '[research-rosetta]')
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [macos-15, macos-26]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare a temporary Wine build and synthetic fixtures
+        run: |
+          sw_vers
+          /usr/bin/arch -x86_64 /usr/bin/uname -m
+          mkdir "$RUNNER_TEMP/trial"
+          cd "$RUNNER_TEMP/trial"
+          fetch() {
+            curl --max-time 240 --max-filesize 230000000 --retry 3 -fsSL "$1" -o "$2"
+            echo "$3  $2" | shasum -a 256 -c -
+          }
+          fetch https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.18/wine-staging-11.18-macos-x64.tar.xz wine.tar.xz b63704b91af269bc026a87f12bd297c4a50caaf570c322e600b6621ef918f127
+          tar -xf wine.tar.xz
+          fetch https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/llvm-mingw-20261202-ucrt-macos-universal.tar.xz tools.tar.xz cbf33e0d169989c45f250c01e22f6db85471def1c53474a9b408419de2f2e4fa
+          mkdir mingw
+          tar -xf tools.tar.xz --strip-components=1 -C mingw
+          mingw/bin/x86_64-w64-mingw32-clang -O2 -mno-avx -I "$GITHUB_WORKSPACE/GameBridge/EnginePrototype/wine-fex" \
+            "$GITHUB_WORKSPACE/.github/rosetta-cpu.c" -o feature.exe
+      - name: Compare guest signals with and without Rosetta advertising
+        run: |
+          cd "$RUNNER_TEMP/trial"
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          wine="$PWD/Wine Staging.app/Contents/Resources/wine"
+          for advertised in 1 unset; do
+            (
+              if [[ $advertised == 1 ]]; then export ROSETTA_ADVERTISE_AVX=1; else unset ROSETTA_ADVERTISE_AVX; fi
+              echo "ROSETTA_ADVERTISE_AVX=$advertised"
+              export WINEPREFIX="$PWD/check-$advertised" WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml='
+              export WINESERVER="$wine/bin/wineserver" WINELOADER="$wine/bin/wine" WINEDLLPATH="$wine/lib/wine"
+              /usr/bin/arch -x86_64 /usr/sbin/sysctl -n machdep.cpu.features machdep.cpu.leaf7_features || true
+              "$WINELOADER" wineboot -u
+              "$WINELOADER" "$PWD/feature.exe"
+              "$WINESERVER" -w
+            )
+          done
