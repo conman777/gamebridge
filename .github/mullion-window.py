@@ -52,7 +52,7 @@ file.write_text(text.replace(mesh, '''      fprintf(stderr, "MESH slot=%u target
           (unsigned)body->index, (unsigned)SM50_BINDING_INDEX_RASTER_SCALE,
           (int)[encoder respondsToSelector:@selector(setMeshBytes:length:atIndex:)],
           (int)[encoder.device supportsFamily:MTLGPUFamilyApple7], (unsigned)body->length);
-      if (![encoder.device supportsFamily:MTLGPUFamilyApple7]) break;
+      if (body->index == SM50_BINDING_INDEX_RASTER_SCALE && ![encoder.device supportsFamily:MTLGPUFamilyApple7]) break;
 ''' + mesh) + '''\n__attribute__((constructor)) static void gb_check(void) { fprintf(stderr, "GB_HOST_LOADED\\n"); }\n''')
 classes = ['MullionMetalView', 'MullionMetalHost', 'WMTListenerHold', 'WMTSharedNameKeeper',
            'MullionMetal4Encoder', 'MullionMetal4Parts', 'MullionMetal4Buffer']
@@ -66,6 +66,7 @@ for fw in ['Foundation','Metal','MetalFX','CoreFoundation','QuartzCore','ColorSy
     opts.extend(['-framework',fw])
 subprocess.run(opts, check=True)
 subprocess.run(['install_name_tool', '-change','@rpath/winemetal.so','@loader_path/airconv.so',
+                '-change', 'winemac.so', '@loader_path/winemac.so', '-change', 'ntdll.so', '@loader_path/ntdll.so',
                 '-id','@loader_path/winemetal.so',binary], check=True)
 subprocess.run(['otool','-L',binary], check=True)
 subprocess.run(['codesign','--force','--sign','-','--timestamp=none',binary],check=True)

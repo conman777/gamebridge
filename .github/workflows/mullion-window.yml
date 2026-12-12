@@ -11,8 +11,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        os: [macos-15, macos-26]
         engine: [native-wine-fex-mullion, wine-rosetta-mullion]
-    runs-on: macos-26
+        exclude:
+          - os: macos-26
+            engine: native-wine-fex-mullion
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
       ENGINE: ${{ matrix.engine }}
@@ -36,6 +40,10 @@ jobs:
           codesign --verify --strict "$app"
           "$app/Contents/MacOS/gamebridge-check" install-engine "$ENGINE" "$RUNNER_TEMP/lab" --execute --allow-experimental
           cd "$RUNNER_TEMP"
+          if [[ -d /Applications/Xcode_26.3.app ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
           xcodebuild -version
           curl -fsSL --retry 3 --max-time 90 --max-filesize 4400000 -o mullion.tar.gz https://codeload.github.com/dttdrv/mullion/tar.gz/7cbbb5ef3246db07abd76193c4a0c7e357055ae5
           echo 'f396b8218bf1354380a650292c923d1c68580f6b2fa36f57173fb9aadf0c67ba  mullion.tar.gz' | shasum -a 256 -c -
