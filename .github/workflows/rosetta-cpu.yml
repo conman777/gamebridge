@@ -42,6 +42,8 @@ jobs:
           cd "$RUNNER_TEMP/trial"
           test "$RUNNER_ENVIRONMENT" = github-hosted
           wine="$PWD/Wine Staging.app/Contents/Resources/wine"
+          args=()
+          if [[ "$(sw_vers -productVersion)" == 15.* ]]; then args+=(--rosetta-15); fi
           for advertised in 1 unset; do
             (
               if [[ $advertised == 1 ]]; then export ROSETTA_ADVERTISE_AVX=1; else unset ROSETTA_ADVERTISE_AVX; fi
@@ -50,7 +52,14 @@ jobs:
               export WINESERVER="$wine/bin/wineserver" WINELOADER="$wine/bin/wine" WINEDLLPATH="$wine/lib/wine"
               /usr/bin/arch -x86_64 /usr/sbin/sysctl -n machdep.cpu.features machdep.cpu.leaf7_features || true
               "$WINELOADER" wineboot -u
-              "$WINELOADER" "$PWD/feature.exe"
+              "$WINELOADER" "$PWD/feature.exe" "${args[@]}" > "features-$advertised.txt"
+              tr -d '\r' < "features-$advertised.txt" | tee output.txt
+              grep -Fx 'PASS vectors' output.txt
+              if [[ $advertised == 1 ]]; then
+                grep -E '^VECTORS bits=64 avx=1 avx2=1 win_avx2=1( xsave=0)?$' output.txt
+              else
+                grep -Fx 'VECTORS bits=64 avx=0 avx2=0 win_avx2=0' output.txt
+              fi
               "$WINESERVER" -w
             )
           done

@@ -47,6 +47,12 @@ int main(void) {
  * An unavailable instruction must not prevent the other probes running. */
 #include <immintrin.h>
 #include <intrin.h>
+#ifndef PF_XSAVE_ENABLED
+#define PF_XSAVE_ENABLED 17
+#endif
+#ifndef PF_AVX_INSTRUCTIONS_AVAILABLE
+#define PF_AVX_INSTRUCTIONS_AVAILABLE 39
+#endif
 #ifndef PF_AVX2_INSTRUCTIONS_AVAILABLE
 #define PF_AVX2_INSTRUCTIONS_AVAILABLE 40
 #endif
@@ -69,21 +75,33 @@ static void exchange_halves(const int *in, int *out) {
     _mm256_storeu_si256((__m256i *)out, _mm256_add_epi32(swapped, _mm256_set1_epi32(7)));
 }
 
-int main(void) {
+int main(int argc, char **argv) {
     int cpu[4];
     __cpuidex(cpu, 0, 0);
     int max_leaf = cpu[0];
-    int avx = 0, avx2 = 0;
+    unsigned flags = 0, extended = 0;
     if (max_leaf >= 1) {
         __cpuidex(cpu, 1, 0);
-        /* XSAVE, OSXSAVE and AVX must all be present before XGETBV. */
-        unsigned mask = (1u << 26) | (1u << 27) | (1u << 28);
-        avx = ((cpu[2] & mask) == mask) && ymm_enabled();
+        flags = cpu[2];
     }
-    if (avx && max_leaf >= 7) {
+    if (max_leaf >= 7) {
         __cpuidex(cpu, 7, 0);
-        avx2 = (cpu[1] & (1u << 5)) != 0;
+        extended = cpu[1];
     }
+    const unsigned xsave = (1u << 26) | (1u << 27);
+    int cpu_avx = !!(flags & (1u << 28));
+    int cpu_avx2 = !!(extended & (1u << 5));
+    int win_avx2 = !!IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE);
+    /* On macOS 15 Rosetta can translate AVX2 without exposing XSAVE.
+     * Only the launcher selects this case, for this isolated process.
+     * Require both feature bits, both Windows flags and the observed
+     * Rosetta signature. Never execute XGETBV without XSAVE and OSXSAVE. */
+    int translated = argc == 2 && !strcmp(argv[1], "--rosetta-15") &&
+        max_leaf == 7 && !(flags & xsave) && cpu_avx && cpu_avx2 &&
+        !IsProcessorFeaturePresent(PF_XSAVE_ENABLED) &&
+        IsProcessorFeaturePresent(PF_AVX_INSTRUCTIONS_AVAILABLE) && win_avx2;
+    int avx = translated || (cpu_avx && (flags & xsave) == xsave && ymm_enabled());
+    int avx2 = avx && cpu_avx2;
     int seed = GetTickCount() & 0xffff;
     if (avx) {
         float in[8], out[8];
@@ -97,7 +115,8 @@ int main(void) {
         exchange_halves(in, out);
         for (int i = 0; i < 8; ++i) REQUIRE(out[i] == seed + 31 * (i ^ 4) + 7);
     }
-    printf("VECTORS bits=64 avx=%d avx2=%d win_avx2=%d\n", avx, avx2, !!IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE));
+    printf("VECTORS bits=64 avx=%d avx2=%d win_avx2=%d%s\n", avx, avx2, win_avx2,
+           translated ? " xsave=0" : "");
     puts("PASS vectors");
     return 0;
 }

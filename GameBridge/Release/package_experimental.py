@@ -149,7 +149,19 @@ def main():
         notices = resources / 'THIRD-PARTY-NOTICES.md'
         license_text = (PROJECT.parent / 'LICENSE').read_text()
         wine_license = '\n\n'.join((args.host_build / 'wine' / file).read_text() for file in ('LICENSE', 'COPYING.LIB'))
+        # The base launcher's notices describe a package without Wine or
+        # graphics libraries. This ZIP ships replacement host files.
         notices.write_text('# GameBridge Experimental\n\n' + license_text +
+                           '\n## What is included\n\n'
+                           'This test build includes the GameBridge launcher and diagnostic programs, '
+                           'five Wine host files, two alternate Metal drivers and a Zstandard decoder. '
+                           'The adjacent Wine-source folder contains the four pinned source archives, '
+                           'patches, build scripts and instructions. The Notices folder contains '
+                           'additional license copies for the available engines.\n\n'
+                           'The app downloads complete engines separately when requested. '
+                           'The candidate runtime list in distribution-inventory.json refers to those '
+                           'separate packages. GameBridge is independent of Valve and the engine projects. '
+                           'No Steam client, games or user data are included.\n' +
                            '\n\n## Modified Wine 11.18 host files\n\n' +
                            'Built from Wine ' + builder.WINE + ' with GameBridge patches. '
                            'The complete source inputs and build instructions accompany this app in Wine-source.\n\n' +
@@ -160,10 +172,11 @@ def main():
                            'Modified 12 December 2026. Source and build instructions accompany this app in Wine-source.\n\n' +
                            'https://github.com/dttdrv/mullion/tree/' + build_mullion.REVISION + '\n\n' + mullion_license +
                            '\n\n## Zstandard 1.6.0\n\n' +
-                           build_decoder.SOURCE_URL + '\n\n' + decoder_license + '\n\n' + notices.read_text())
+                           build_decoder.SOURCE_URL + '\n\n' + decoder_license + '\n')
         inventory = resources / 'distribution-inventory.json'
         data = json.loads(inventory.read_text())
         data['application'].update(name=name, license='MIT', licenseDecision='See THIRD-PARTY-NOTICES.md')
+        data['noticesSHA256'] = sha256(notices)
         data['probeReceiptSHA256'] = sha256(receipt)
         data['dxmtHost'] = dict(revision=build_dxmt.REVISION, sourceSHA256=build_dxmt.SOURCE_SHA256, license='MIT')
         data['mullionHost'] = dict(revision=build_mullion.REVISION, sourceSHA256=build_mullion.SOURCE_SHA256, license=build_mullion.LICENSE)

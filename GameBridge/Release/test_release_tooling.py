@@ -165,6 +165,21 @@ class ReleaseTests(unittest.TestCase):
         executable.write_bytes(executable.read_bytes() + b'changed code')
         with self.assertRaises(ReleaseError): validate(app, manifest=companion)
 
+    def test_experimental_identity_alone_cannot_pass_as_a_complete_build(self):
+        app = self.application()
+        plist = app / 'Contents/Info.plist'
+        info = plistlib.loads(plist.read_bytes())
+        info['CFBundleIdentifier'] += '.experimental'
+        plist.write_bytes(plistlib.dumps(info))
+        with self.assertRaisesRegex(ReleaseError, 'host receipt'):
+            validate(app, experimental=True)
+        inventory = app / 'Contents/Resources/distribution-inventory.json'
+        data = json.loads(inventory.read_text())
+        data.update(wineHost={}, application={'license': 'MIT'}, noticesSHA256='0' * 64)
+        write_json(inventory, data)
+        with self.assertRaisesRegex(ReleaseError, 'dependency notices'):
+            validate(app, experimental=True)
+
     def test_release_rejects_wrong_architecture_and_private_resource_path(self):
         app = self.application()
         executable = app / 'Contents/MacOS/gamebridge-check'

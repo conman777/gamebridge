@@ -18,10 +18,9 @@ report = json.loads(Path(sys.argv[1]).read_text())
 features = sys.argv[2].split()
 provider = sys.argv[3]
 expected = {'platform', 'vectors', 'ddraw', 'dx10', 'readback11', 'present11'}
+# All engines in this hosted matrix have executed both vector calculations.
+# A skipped test on a user's system remains informative but cannot certify a build.
 skips = set()
-for row in report['checks']:
-    if row['id'] == 'vectors' and row['state'] == 'skipped' and 'did not expose' in row['detail']:
-        skips.add('vectors')
 if provider.startswith('wine-rosetta-'):
     expected.update(('wow64', 'ddraw-x86', 'dx10-x86', 'readback11-x86', 'present11-x86',
                      'present8-x86', 'present9-x86', 'present9',

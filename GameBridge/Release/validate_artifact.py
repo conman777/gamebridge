@@ -115,9 +115,14 @@ def validate(app, mode='release', manifest=None, *, experimental=False):
     allowed = {'Contents/Info.plist', 'Contents/MacOS/GameBridge', 'Contents/MacOS/gamebridge-check',
                'Contents/Resources/GameBridge.icns', 'Contents/Resources/build-configuration.json',
                'Contents/Resources/distribution-inventory.json', 'Contents/Resources/THIRD-PARTY-NOTICES.md'}
+    if experimental and 'wineHost' not in inventory:
+        raise ReleaseError('Missing experimental Wine host receipt')
     if 'wineHost' in inventory:
         if not experimental or mode != 'release':
             raise ReleaseError('Wine host files require the opt-in experimental package')
+        if (inventory.get('application', {}).get('license') != 'MIT' or
+                sha256(resources / 'THIRD-PARTY-NOTICES.md') != inventory.get('noticesSHA256')):
+            raise ReleaseError('Experimental license or dependency notices do not match the inventory')
         allowed.update(validate_host(resources, inventory))
         allowed.update(validate_probes(resources, inventory))
         allowed.update(validate_rosetta_tools(app, inventory))

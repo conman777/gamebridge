@@ -159,6 +159,13 @@ enum EngineCheckProbe: String, CaseIterable {
         .init(id: rawValue, title: title, state: state, detail: detail)
     }
 
+    func diagnosticArguments(provider: String, host: EngineHost) -> [String] {
+        guard self == .vectors, provider == ExperimentalEngine.legacyID,
+              host.architecture == "arm64", host.rosettaInstalled,
+              EngineProviderManifest.osParts(host.osVersion)?.first == 15 else { return [] }
+        return ["--rosetta-15"]
+    }
+
     func evaluate(_ output: String) -> EngineCheckReport.Entry {
         let lines = output.split(whereSeparator: \.isNewline)
         let bits = is32 ? "32" : "64"
@@ -173,6 +180,8 @@ enum EngineCheckProbe: String, CaseIterable {
             switch records[0] {
             case "VECTORS bits=64 avx=1 avx2=1 win_avx2=1":
                 return result(.passed, "AVX and AVX2 calculations matched. Windows reports AVX2.")
+            case "VECTORS bits=64 avx=1 avx2=1 win_avx2=1 xsave=0":
+                return result(.passed, "AVX and AVX2 worked. Rosetta lacks XSAVE here. Try FEX for 64-bit games that require it.")
             case "VECTORS bits=64 avx=1 avx2=1 win_avx2=0":
                 return result(.passed, "AVX and AVX2 worked. Windows does not advertise AVX2 to games.")
             case "VECTORS bits=64 avx=1 avx2=0 win_avx2=0":
@@ -180,7 +189,7 @@ enum EngineCheckProbe: String, CaseIterable {
             case "VECTORS bits=64 avx=0 avx2=0 win_avx2=0":
                 return result(.skipped, "This engine did not expose usable AVX or AVX2 instructions.")
             case "VECTORS bits=64 avx=0 avx2=0 win_avx2=1", "VECTORS bits=64 avx=1 avx2=0 win_avx2=1":
-                return result(.failed, "Windows reports AVX2, but the translated CPU cannot use it.")
+                return result(.failed, "Windows reports AVX2, but the CPU feature checks disagree. AVX2 was not tested.")
             default: break
             }
         case .modules, .modules32:
@@ -318,6 +327,7 @@ extension BridgeService {
             throw BridgeError("Choose an installed experimental engine in the packaged app to run this check.")
         }
         let programs = try EngineCheckProbe.resources(in: resources, selected: probes)
+        let host = EngineHost.current
         let device = MTLCreateSystemDefaultDevice()
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("GameBridgeCheck-\(UUID().uuidString)")
@@ -358,7 +368,8 @@ extension BridgeService {
                 }
                 guard let program = programs[probe] else { throw BridgeError("A diagnostic file is missing.") }
                 progress(.init(phase: "Check \(index + 1) of \(probes.count) · \(probe.title)…"))
-                let wine = CommandPlan.wine(scratch, arguments: [program.path], directDraw2D: probe.isDirectDraw)
+                let arguments = [program.path] + probe.diagnosticArguments(provider: manifest.id, host: host)
+                let wine = CommandPlan.wine(scratch, arguments: arguments, directDraw2D: probe.isDirectDraw)
                 let command = CommandPlan(executable: wine.executable, arguments: wine.arguments, environment: wine.environment,
                                           activity: .runtime, workingDirectory: root)
                 do {
@@ -382,7 +393,7 @@ extension BridgeService {
         }
         return EngineCheckReport(schemaVersion: 1, provider: manifest.id,
             version: EngineProviderManifest.validIdentifier(manifest.version) ? manifest.version : "custom",
-            macOS: EngineHost.current.osVersion, metalDeviceAvailable: device != nil, gameplayVerified: false, checks: entries)
+            macOS: host.osVersion, metalDeviceAvailable: device != nil, gameplayVerified: false, checks: entries)
     }
 
     /// Never remove an environment still in use. Let macOS reclaim a busy

@@ -26,6 +26,12 @@ final class EngineCheckTests: XCTestCase {
             EngineCheckProbe.vectors.evaluate("VECTORS bits=64 " + flags + "\r\nPASS vectors\r\n")
         }
         XCTAssertEqual(measure("avx=1 avx2=1 win_avx2=1").state, .passed)
+        let limited = measure("avx=1 avx2=1 win_avx2=1 xsave=0")
+        XCTAssertEqual(limited.state, .passed)
+        XCTAssertTrue(limited.detail.contains("XSAVE"))
+        XCTAssertTrue(limited.detail.contains("FEX"))
+        XCTAssertEqual(measure("avx=1 avx2=0 win_avx2=1 xsave=0").state, .failed)
+        XCTAssertEqual(measure("avx=1 avx2=1 win_avx2=0 xsave=0").state, .failed)
         let hidden = measure("avx=1 avx2=1 win_avx2=0")
         XCTAssertEqual(hidden.state, .passed)
         XCTAssertTrue(hidden.detail.contains("does not advertise"))
@@ -37,6 +43,27 @@ final class EngineCheckTests: XCTestCase {
         let record = "VECTORS bits=64 avx=1 avx2=1 win_avx2=1\n"
         XCTAssertEqual(EngineCheckProbe.vectors.evaluate(record).state, .failed)
         XCTAssertEqual(EngineCheckProbe.vectors.evaluate(record + record + "PASS vectors").state, .failed)
+    }
+
+    func testOnlyTheRosettaVectorFixtureOnMacOS15CanTestWithoutXSAVE() {
+        let engine = ExperimentalEngine.legacyID
+        func args(_ id: String, _ os: String, _ rosetta: Bool = true,
+                  _ arch: String = "arm64", _ probe: EngineCheckProbe = .vectors) -> [String] {
+            let host = EngineHost(architecture: arch, osVersion: os, rosettaInstalled: rosetta)
+            return probe.diagnosticArguments(provider: id, host: host)
+        }
+        XCTAssertEqual(args(engine, "15.8.3"), ["--rosetta-15"])
+        for version in ["14.6", "26.7.2", "27.0", "unknown"] {
+            XCTAssertEqual(args(engine, version), [])
+        }
+        XCTAssertEqual(args(engine, "15.8.3", false), [])
+        XCTAssertEqual(args(engine, "15.8.3", true, "x86_64"), [])
+        for other in ExperimentalEngine.choices where other != engine {
+            XCTAssertEqual(args(other, "15.8.3"), [])
+        }
+        for probe in EngineCheckProbe.allCases where probe != .vectors {
+            XCTAssertEqual(args(engine, "15.8.3", true, "arm64", probe), [])
+        }
     }
 
     func testWrongBitnessOrMereLibraryLoadingCannotPassThePixelCheck() {

@@ -18,6 +18,8 @@ If you used Experimental 1, your previous engine selection may still be saved. T
 
 For 64-bit games, the AVX and AVX2 check first verifies what the translated CPU and operating system expose. When available it runs an eight-lane floating-point addition and a separate integer operation that exchanges the upper and lower 128-bit halves. It compares every result with scalar arithmetic. It also checks [the Windows feature flag](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-isprocessorfeaturepresent). Some games ask Windows about AVX2 before using it. An unavailable feature is skipped, and a wrong result fails the check. This does not test all CPU instructions or measure speed.
 
+On [hosted macOS 15 with Rosetta](https://github.com/conman777/gamebridge/actions/runs/49000359002), Windows and the translated CPU both advertised AVX2. The computation succeeded even though Rosetta hid XSAVE, a separate feature that some programs check. Only the packaged Rosetta diagnostic on macOS 15 tests this combination. It never calls XGETBV when the required state flags are missing. Games set their own requirements. Try a FEX engine if a 64-bit game rejects this CPU. On the hosted macOS 26 system, Rosetta also exposed XSAVE.
+
 The DirectX 11 pixel check [requests feature level 11_1 explicitly](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-d3d11createdevice) and also accepts 11_0. The window test exercises shaders at 11_0. Feature levels describe particular graphics capabilities. A game can require more than a working DirectX device.
 
 ### Choosing an engine
