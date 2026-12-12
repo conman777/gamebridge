@@ -29,6 +29,8 @@ SERIES = [('portable-arm64ec-startup', 1), ('wine-image-identity-candidate', 2),
           ('wine-vulkan-kosmickrisp-poe2', 1), ('wine-tcp-enumeration-race', 1),
           ('wine-steam-renderer-jitless', 1), ('wine-macos-retina-hidpi-gamemode', 1),
           ('wine-alpha-host', 1)]
+THREAD_PAGES = 'wine-apple-thread-pages.patch'
+THREAD_IMAGE_SHA = '1c794d6a4b7833252941350cffeb2dc52080f8c402e6242dce9edd43ff4da12e'
 UNIX = 'wine/lib/wine/aarch64-unix/'
 PRODUCTS = {'server/wineserver': 'wine/bin/wineserver',
             'dlls/ntdll/ntdll.so': UNIX + 'ntdll.so',
@@ -86,6 +88,8 @@ def build(args):
             PATCHES / (name + '.patch'), cwd=src)
     for file, expected in json.loads((PATCHES / 'wine-alpha-host.json').read_text()).items():
         require_digest(src / file, expected)
+    run('/usr/bin/git', 'apply', '--no-index', '--whitespace=nowarn', '-p1', PATCHES / THREAD_PAGES, cwd=src)
+    require_digest(src / 'dlls/ntdll/unix/virtual.c', THREAD_IMAGE_SHA)
     sdk = run('/usr/bin/xcrun', '--sdk', 'macosx', '--show-sdk-path', capture=True).strip()
     flags = f'-arch arm64 -isysroot {sdk} -mmacosx-version-min=14.0'
     compile_flags = f'-O2 {flags} -ffile-prefix-map={dest}=gamebridge-wine'

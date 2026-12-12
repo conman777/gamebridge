@@ -10,7 +10,7 @@ import tempfile
 import zipfile
 
 from release_common import ReleaseError, sha256
-from validate_artifact import validate
+from validate_artifact import PROBES, validate
 
 PROJECT = Path(__file__).resolve().parents[1]
 ENGINE = PROJECT / 'EnginePrototype/wine-fex'
@@ -22,19 +22,22 @@ SPEC.loader.exec_module(builder)
 def include_source(archive, source):
     builder.require_digest(source, builder.ARCHIVE_SHA)
     inputs = [ENGINE / 'build-compat-host.py', ENGINE / 'prepare-native-provider.py',
-              ENGINE / 'patches/wine-alpha-host.json'] + [
+              ENGINE / 'patches/wine-alpha-host.json', ENGINE / 'patches' / builder.THREAD_PAGES] + [
                   ENGINE / 'patches' / (name + '.patch') for name, _ in builder.SERIES]
     with zipfile.ZipFile(archive, 'a', compression=zipfile.ZIP_DEFLATED) as bundle:
         bundle.write(source, 'Wine-source/wine.tar.gz', compress_type=zipfile.ZIP_STORED)
         for item in inputs:
             bundle.write(item, 'Wine-source/EnginePrototype/wine-fex/' + item.relative_to(ENGINE).as_posix())
+        for item in ('compatibility-probe.c', 'metal-readback.c'):
+            bundle.write(ENGINE / item, 'Wine-source/EnginePrototype/wine-fex/' + item)
+        bundle.write(PROJECT / 'Tools/compatibility-lab.py', 'Wine-source/Tools/compatibility-lab.py')
         bundle.writestr('Wine-source/README.txt', f"""GameBridge Experimental 0.3.1 build 5
 
 This folder contains Wine {builder.WINE}, its license, all GameBridge
 patches used for the five macOS host files, their build script, and checksums.
 The original compressed Wine source has SHA-256 {builder.ARCHIVE_SHA}.
 Unpack wine.tar.gz to read LICENSE, COPYING.LIB and AUTHORS.
-Only the five host components are in this application. Steam, games,
+This app includes five Wine host files and GameBridge's small Windows diagnostics. Steam, games,
 Mullion and the original alpha engine are not included.
 
 To rebuild from this folder on Apple silicon with Xcode, Homebrew bison
@@ -54,6 +57,7 @@ For a modified build, adjust source pins and patches to match your changes.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host-build', type=Path, required=True)
+    parser.add_argument('--toolchain', type=Path, required=True)
     parser.add_argument('--wine-archive', type=Path, required=True)
     args = parser.parse_args()
     release = PROJECT / 'dist/release'
@@ -74,6 +78,20 @@ def main():
         plist.write_bytes(plistlib.dumps(info))
         resources = app / 'Contents/Resources'
         host = resources / 'WineHost'
+        lab = Path(stage).resolve() / 'lab'
+        cases = [part for name in PROBES for part in ('--case', Path(name).stem)]
+        subprocess.run(['python3', PROJECT / 'Tools/compatibility-lab.py', '--build-only', '--toolchain',
+                        args.toolchain, '--output', lab, *cases], check=True)
+        probes = resources / 'Diagnostics'
+        probes.mkdir()
+        hashes = {}
+        for filename in PROBES:
+            file = probes / filename
+            shutil.copyfile(lab / filename, file)
+            file.chmod(0o644)
+            hashes[filename] = sha256(file)
+        receipt = probes / 'probes.json'
+        receipt.write_text(json.dumps(hashes, sort_keys=True, indent=2) + '\n')
         shutil.copytree(args.host_build / 'host', host, symlinks=True)
         shutil.copyfile(args.host_build / 'host.json', host / 'host.json')
         notices = resources / 'THIRD-PARTY-NOTICES.md'
@@ -87,6 +105,7 @@ def main():
         inventory = resources / 'distribution-inventory.json'
         data = json.loads(inventory.read_text())
         data['application'].update(name=name, license='MIT', licenseDecision='See THIRD-PARTY-NOTICES.md')
+        data['probeReceiptSHA256'] = sha256(receipt)
         data['wineHost'] = dict(revision=builder.WINE, manifestSHA256=sha256(host / 'host.json'),
                                 sourceSHA256=builder.ARCHIVE_SHA, license='LGPL-2.1-or-later',
                                 source='Wine-source', completeRuntime=False)

@@ -825,7 +825,7 @@ public struct BridgeService {
         // A server that did not stop must not race wineboot or DLL replacement.
         try await waitForPrefixServer(environment: environment, timeout: 30)
     }
-    private func waitForPrefixServer(environment: [String: String], timeout: TimeInterval) async throws {
+    func waitForPrefixServer(environment: [String: String], timeout: TimeInterval) async throws {
         _ = try await ProcessRunner.run(CommandPlan(executable: paths.wineserver,
                                                    arguments: ["-w"], environment: environment, activity: .runtime),
                                         log: log("prefix-wait"), timeout: timeout)

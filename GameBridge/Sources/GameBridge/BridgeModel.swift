@@ -35,6 +35,7 @@ import GameBridgeCore
     @Published var runtimeState = "Not inspected"
     @Published var runtimeIssues: [String] = []
     @Published var runtimeInspectionDate: Date?
+    @Published private(set) var engineCheck: EngineCheckReport?
     @Published var runtimeInspecting = false
     @Published var prefixReady = false
     @Published private(set) var prefixOwnershipIssue: String?
@@ -554,6 +555,27 @@ import GameBridgeCore
         refresh(); requestRuntimeInspection(recordResult: true)
         await inspectionTask?.value
     }
+    func runEngineCheck() {
+        guard canPrepareSteam, !libraryRefreshing, usesManagedEngine, settings.providerID != ExperimentalEngine.id else { return }
+        guard !sessionManager.hasBlockingSession() else {
+            problem = "Close running games and Windows Steam before checking the engine."
+            return
+        }
+        let activeService = service
+        engineCheck = nil
+        perform("Checking Windows support…") {
+            try self.requireLaunchPermission()
+            let generation = self.operationGeneration
+            let result = try await activeService.checkEngine { [weak self] progress in
+                Task { @MainActor [weak self] in self?.updateProgress(progress, generation: generation) }
+            }
+            try Task.checkCancellation()
+            self.engineCheck = result
+            self.record(result.summary, operation: "Windows support check",
+                        severity: result.checks.allSatisfy { $0.state == .passed } ? .info : .warning)
+        }
+    }
+
     func installRuntime(repair: Bool = false) {
         guard !libraryRefreshing && !sessionManager.hasBlockingSession() else {
             problem = "Resolve active launchers in Activity before replacing runtime files."; return
@@ -904,7 +926,7 @@ import GameBridgeCore
         }
         try settingsStore.save(proposed)
         settings = proposed; art.removeAll(); refresh()
-        if providerChanged { requestRuntimeInspection() }
+        if providerChanged { engineCheck = nil; requestRuntimeInspection() }
         record("Settings saved.", operation: "Settings")
     }
     private func providerSettingsChanged(from previous: BridgeSettings, to proposed: BridgeSettings) -> Bool {

@@ -17,6 +17,34 @@ HOST_FILES = {'wine/bin/wineserver', *('wine/lib/wine/aarch64-unix/' + name
               for name in ('ntdll.so', 'win32u.so', 'winemac.so', 'winevulkan.so'))}
 
 
+PROBES = {name + '.exe': (0x14c if name == 'wow64' or name.endswith('-x86') else 0x8664)
+          for name in ('platform', 'wow64', 'modules', 'modules-x86', 'dx10', 'dx10-x86',
+                       'readback11', 'readback11-x86', 'readback12')}
+
+
+def validate_probes(resources, inventory):
+    directory = resources / 'Diagnostics'
+    receipt = directory / 'probes.json'
+    if sha256(receipt) != inventory.get('probeReceiptSHA256'):
+        raise ReleaseError('Diagnostic receipt mismatch')
+    entries = json.loads(receipt.read_text())
+    if set(entries) != set(PROBES):
+        raise ReleaseError('Unexpected Windows diagnostic list')
+    allowed = {'Contents/Resources/Diagnostics/probes.json'}
+    for name, machine in PROBES.items():
+        file = directory / name
+        if file.is_symlink() or file.stat().st_mode & 0o111 or not 256 <= file.stat().st_size <= 2_000_000:
+            raise ReleaseError('Unexpected diagnostic file permissions or size: ' + name)
+        data = file.read_bytes()
+        offset = struct.unpack_from('<I', data, 60)[0]
+        if (sha256(file) != entries[name] or data[:2] != b'MZ' or offset < 64 or offset + 24 > len(data) or
+                struct.unpack_from('<IH', data, offset) != (0x4550, machine) or
+                struct.unpack_from('<H', data, offset + 22)[0] & 0x2002 != 2):
+            raise ReleaseError('Wrong Windows diagnostic architecture or identity: ' + name)
+        allowed.add('Contents/Resources/Diagnostics/' + name)
+    return allowed
+
+
 def validate_host(resources, inventory):
     receipt = resources / 'WineHost' / 'host.json'
     if sha256(receipt) != inventory['wineHost'].get('manifestSHA256'):
@@ -66,6 +94,7 @@ def validate(app, mode='release', manifest=None, *, experimental=False):
         if not experimental or mode != 'release':
             raise ReleaseError('Wine host files require the opt-in experimental package')
         allowed.update(validate_host(resources, inventory))
+        allowed.update(validate_probes(resources, inventory))
     for notice in inventory['noticeCopies']:
         name = notice['destination']
         if '/' in name or '\\' in name or name in ('', '.', '..'):

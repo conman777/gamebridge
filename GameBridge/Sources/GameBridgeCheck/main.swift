@@ -12,6 +12,7 @@ import GameBridgeCore
       gamebridge-check run-exe <program.exe> <data-directory> --provider-root PATH --execute [--renderer dx11] [--share-with setup.exe]
       gamebridge-check telemetry <frames.csv>
       gamebridge-check update-plan <signed-update.json> <public-key-base64.txt>
+      gamebridge-check check-engine <data-directory> --provider-root PATH --execute --allow-experimental
       gamebridge-check install-engine <provider-id> <data-directory> --execute --allow-experimental
       gamebridge-check install-provider <signed-update.json> <public-key-base64.txt> <data-directory> --execute
       gamebridge-check <install-runtime|prepare|install-steam|install-steam-silent|open-steam|play-cs2> <data-directory> --execute
@@ -79,6 +80,21 @@ import GameBridgeCore
         guard !reportOnly || (!execute && !install && ["plan", "inspect-exe"].contains(command)),
               folder == nil || ["plan", "inspect-exe"].contains(command),
               (shareWith == nil && requestedRenderer == nil) || ["inspect-exe", "run-exe"].contains(command) else { throw BridgeError(usage) }
+        if command == "check-engine" {
+            guard args.count == 1, execute, experimental, !install, let providerRoot, prefix == nil else {
+                throw BridgeError(usage)
+            }
+            let policy = RuntimePolicy(safeMode: false, allowExperimentalProviders: true)
+            try policy.requireExecutionPermission()
+            let paths = BridgePaths(root: URL(fileURLWithPath: args[0]), providerRoot: providerRoot)
+            let lock = try DataRootLock(root: paths.root)
+            defer { withExtendedLifetime(lock) {} }
+            try requireNoUnresolvedSessions(paths)
+            let report = try await BridgeService(paths: paths, policy: policy).checkEngine()
+            print(try report.text())
+            if report.checks.contains(where: { $0.state == .failed }) { throw BridgeError("One or more engine checks failed.") }
+            return
+        }
         if command == "install-engine" {
             guard args.count == 2, experimental, execute, !install, prefix == nil, providerRoot == nil,
                   ExperimentalEngine.choices.contains(args[0]) else { throw BridgeError(usage) }

@@ -82,6 +82,9 @@ struct PreferencesView: View {
                 if let issue = model.selectedGame.flatMap(model.graphicsIssue) { issueText(issue) }
                 ForEach(Array(model.actionableRuntimeIssues.enumerated()), id: \.offset) { _, issue in issueText(issue) }
             }
+            if model.usesManagedEngine && model.settings.providerID != ExperimentalEngine.id && model.runtimeDetected {
+                EngineCheckPanel(unsaved: hasChanges)
+            }
             panel("Steam library folders") {
                 Text("Extra folders where Steam keeps games, such as an external drive.").font(.system(size: 12)).foregroundStyle(.secondary)
                 ForEach(draft.libraryRoots, id: \.self) { root in
@@ -207,5 +210,52 @@ struct PreferencesView: View {
         var value = proposed; value.automaticNetworkCheck = false
         do { try model.saveSettings(value); error = nil; loadDraft() }
         catch { self.error = error.localizedDescription }
+    }
+}
+
+private struct EngineCheckPanel: View {
+    @EnvironmentObject private var model: BridgeModel
+    @State private var copied = false
+    let unsaved: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Windows support").font(.headline)
+                Spacer()
+                Button("Run engine check") {
+                    copied = false
+                    model.runEngineCheck()
+                }.buttonStyle(SecondaryButtonStyle(height: 32))
+                    .disabled(unsaved || !model.canPrepareSteam || model.libraryRefreshing)
+            }
+            Text("Runs small Windows programs in a temporary environment. Checks CPU and graphics support without Steam or a game. Setup may take a few minutes.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let report = model.engineCheck, report.provider == model.settings.providerID {
+                Divider()
+                ForEach(report.checks) { check in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: check.state == .passed ? "checkmark.circle.fill" :
+                            (check.state == .failed ? "exclamationmark.circle" : "minus.circle"))
+                            .foregroundStyle(check.state == .passed ? Color.bridgeAccent : .orange)
+                        Text(check.title).fontWeight(.medium)
+                        Spacer(minLength: 14)
+                        Text(check.detail).multilineTextAlignment(.trailing).foregroundStyle(.secondary)
+                    }.font(.callout).accessibilityElement(children: .combine)
+                }
+                HStack {
+                    Text(report.summary).font(.callout)
+                    Spacer()
+                    Button(copied ? "Copied" : "Copy report") {
+                        guard let text = try? report.text() else { return }
+                        NSPasteboard.general.clearContents()
+                        copied = NSPasteboard.general.setString(text, forType: .string)
+                    }.buttonStyle(SecondaryButtonStyle(height: 30))
+                        .help("Includes macOS and engine versions and test results. No file paths or raw logs.")
+                }
+                Text("These checks do not measure frame rate or confirm a game will run.").font(.caption).foregroundStyle(.secondary)
+            }
+        }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.bridgePanel, in: RoundedRectangle(cornerRadius: 12))
     }
 }

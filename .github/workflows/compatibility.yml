@@ -49,7 +49,8 @@ jobs:
           python3 Tools/compatibility-lab.py --execute --allow-experimental --share-prefix --check .build/debug/gamebridge-check \
             --provider "$RUNNER_TEMP/legacy/runtimes/wine-rosetta-mullion" \
             --toolchain "$RUNNER_TEMP/mingw/bin" --output "$RUNNER_TEMP/wine-guest" \
-            --case wow64 --case platform --case modules-x86 --case modules --passes 1
+            --case wow64 --case platform --case modules-x86 --case modules \
+            --case dx10 --case dx10-x86 --case readback11 --case readback11-x86 --case readback12 --passes 1
       - name: Show synthetic results
         if: always()
         run: |
@@ -97,7 +98,7 @@ jobs:
             --freetype "$(brew --prefix freetype)" --output "$RUNNER_TEMP/compat"
       - name: Validate the experimental app, source archive and installed engine
         run: |
-          python3 Release/package_experimental.py --host-build "$RUNNER_TEMP/compat" --wine-archive "$RUNNER_TEMP/wine.tar.gz"
+          python3 Release/package_experimental.py --host-build "$RUNNER_TEMP/compat" --toolchain "$RUNNER_TEMP/mingw/bin" --wine-archive "$RUNNER_TEMP/wine.tar.gz"
           cd dist/experimental
           shasum -a 256 -c GameBridge-*.zip.sha256
           ditto -x -k GameBridge-*.zip "$RUNNER_TEMP/candidate"
@@ -119,6 +120,10 @@ jobs:
             --check "$CHECK" --provider "$PROVIDER" \
             --toolchain "$RUNNER_TEMP/mingw/bin" --output "$RUNNER_TEMP/guest" \
             --case platform --case modules --passes 1 --trace-loader
+      - name: Run the packaged Windows support check
+        if: always() && env.CHECK != ''
+        run: |
+          "$CHECK" check-engine "$RUNNER_TEMP/Engine Test" --provider-root "$PROVIDER" --execute --allow-experimental
       - name: Show only synthetic diagnostic results
         if: always()
         run: |

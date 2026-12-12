@@ -1,0 +1,165 @@
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -126,6 +126,9 @@
+ struct file_view
+ {
+     struct wine_rb_entry entry;  /* entry in global view tree */
++#if defined(__APPLE__) && defined(__aarch64__)
++    struct file_view *thread_helpers; /* private to the owning image, under virtual_mutex */
++#endif
+     void         *base;          /* base address */
+     size_t        size;          /* size in bytes */
+     unsigned int  protect;       /* protection for all pages at allocation time and SEC_* flags */
+@@ -144,6 +147,7 @@
+ #define VPROT_SYSTEM           0x0200  /* system view (underlying mmap not under our control) */
+ #define VPROT_PLACEHOLDER      0x0400
+ #define VPROT_FREE_PLACEHOLDER 0x0800
++#define VPROT_THREAD_HELPERS   0x1000  /* host-only thread helpers, released with their image */
+
+ /* Conversion from VPROT_* to Win32 flags */
+ static const BYTE VIRTUAL_Win32Flags[16] =
+@@ -1860,6 +1864,9 @@
+  */
+ static void delete_view( struct file_view *view ) /* [in] View */
+ {
++#if defined(__APPLE__) && defined(__aarch64__)
++    if (view->thread_helpers) delete_view( view->thread_helpers );
++#endif
+     if (!(view->protect & VPROT_SYSTEM)) unmap_area( view->base, view->size );
+     set_page_vprot( view->base, view->size, 0 );
+     if (view->protect & VPROT_ARM64EC) clear_arm64ec_range( view->base, view->size );
+@@ -1918,6 +1925,9 @@
+     view->base    = base;
+     view->size    = size;
+     view->protect = vprot;
++#if defined(__APPLE__) && defined(__aarch64__)
++    view->thread_helpers = NULL;
++#endif
+     if (use_kernel_writewatch) vprot &= ~VPROT_WRITEWATCH;
+     set_page_vprot( base, size, vprot );
+
+@@ -2086,6 +2096,7 @@
+ {
+     NTSTATUS status;
+
++    if (view->protect & VPROT_THREAD_HELPERS) return STATUS_ACCESS_DENIED;
+     if ((status = get_vprot_flags( protect, vprot, view->protect & SEC_IMAGE ))) return status;
+     if (is_view_valloc( view ))
+     {
+@@ -2559,6 +2570,9 @@
+         new_view->base    = base + size;
+         new_view->size    = (char *)view->base + view->size - (char *)new_view->base;
+         new_view->protect = view->protect;
++#if defined(__APPLE__) && defined(__aarch64__)
++        new_view->thread_helpers = NULL;
++#endif
+
+         unregister_view( view );
+         view->size = base - (char *)view->base;
+@@ -2998,8 +3012,10 @@
+  *           gamebridge_rewrite_x18
+  *
+  * Rewrite native ARM64/ARM64EC code of a freshly mapped and relocated image.
+- * Stubs live in the .reloc section, which is dead once relocations have been
+- * applied; that section is made executable instead of readable data.
++ * Never make a 4 KB relocation section executable on a 16 KB host. It can
++ * share its host page with writable TLS, and often has no spare capacity.
++ * Give those images an independent Wine-managed host page, initially writable
++ * and sealed read/execute only after all helpers are complete.
+  */
+ static NTSTATUS gamebridge_rewrite_x18( struct file_view *view, char *ptr, SIZE_T total_size, IMAGE_NT_HEADERS *nt,
+                                         IMAGE_SECTION_HEADER *sec, SIZE_T align_mask,
+@@ -3023,7 +3039,25 @@
+     /* Use the zero-filled tail of the section's own aligned extent, after its data.
+      * Without .reloc there is no stub space; that only fails if a site needs one. */
+     first_stub = stubs = stubs_end = NULL;
+-    if (reloc)
++    if (metadata && align_mask < host_page_mask)
++    {
++        struct file_view *helpers;
++        const ULONG_PTR margin = 120 * 1024 * 1024;
++        ULONG_PTR low, high;
++        NTSTATUS status;
++
++        if (total_size >= 2 * margin) return STATUS_NOT_SUPPORTED;
++        low = (ULONG_PTR)ptr + total_size - margin;
++        high = (ULONG_PTR)ptr + margin - 1;
++        status = map_view( &helpers, NULL, host_page_size, 0,
++                           VPROT_READ | VPROT_WRITE | VPROT_COMMITTED | VPROT_THREAD_HELPERS,
++                           low, high, 0 );
++        if (status) return status;
++        view->thread_helpers = helpers;
++        first_stub = stubs = helpers->base;
++        stubs_end = (UINT *)((char *)helpers->base + helpers->size);
++    }
++    else if (reloc)
+     {
+         first_stub = stubs = (UINT *)(ptr + ROUND_SIZE( 0, reloc->VirtualAddress + reloc->Misc.VirtualSize, 15 ));
+         stubs_end = (UINT *)(ptr + reloc->VirtualAddress +
+@@ -3052,15 +3086,31 @@
+                 return STATUS_NOT_SUPPORTED;
+         }
+     }
+-    if (!rewritten) return STATUS_SUCCESS;
+-
+-    reloc->Characteristics |= IMAGE_SCN_MEM_EXECUTE;
+-    reloc->Characteristics &= ~IMAGE_SCN_MEM_WRITE;
++    if (!rewritten)
++    {
++        if (view->thread_helpers) delete_view( view->thread_helpers );
++        view->thread_helpers = NULL;
++        return STATUS_SUCCESS;
++    }
++
++    if (view->thread_helpers)
++    {
++        struct file_view *helpers = view->thread_helpers;
++        if (!set_vprot( helpers, helpers->base, helpers->size, VPROT_READ | VPROT_EXEC | VPROT_COMMITTED ))
++            return STATUS_ACCESS_DENIED;
++        helpers->protect = VPROT_READ | VPROT_EXEC | VPROT_COMMITTED | VPROT_THREAD_HELPERS;
++        __builtin___clear_cache( (char *)first_stub, (char *)stubs );
++    }
++    else
++    {
++        reloc->Characteristics |= IMAGE_SCN_MEM_EXECUTE;
++        reloc->Characteristics &= ~IMAGE_SCN_MEM_WRITE;
++    }
+     if (metadata && arm64ec_view)
+     {
+         /* The stubs are native code: without this, a thread suspended inside one
+          * would be resumed by the x64 emulator. */
+-        commit_arm64ec_map( view );
++        commit_arm64ec_map( view->thread_helpers ? view->thread_helpers : view );
+         set_arm64ec_range( first_stub, (char *)stubs - (char *)first_stub );
+     }
+     __builtin___clear_cache( ptr, ptr + total_size );
+@@ -4526,6 +4576,11 @@
+
+     status = map_view( &view, NULL, 16 * teb_block_size, 0,
+                        VPROT_READ | VPROT_WRITE, limit_low, limit_high, 0 );
++    if (status && gamebridge_portable_mode && limit_high && limit_high < (ULONG_PTR)host_addr_space_start)
++    {
++        ERR( "32-bit thread data requires an address below the macOS process minimum\n" );
++        exit(1);
++    }
+     assert( !status );
+     teb_block = view->base;
+     teb_block_pos = 14;
+@@ -6005,7 +6060,7 @@
+         status = STATUS_INVALID_PARAMETER;
+     }
+     else if (!(view = find_view( base, 0 ))) status = STATUS_MEMORY_NOT_ALLOCATED;
+-    else if (!is_view_valloc( view )) status = STATUS_INVALID_PARAMETER;
++    else if (!is_view_valloc( view ) || (view->protect & VPROT_THREAD_HELPERS)) status = STATUS_INVALID_PARAMETER;
+     else if (!size && base != view->base) status = STATUS_FREE_VM_NOT_AT_BASE;
+     else if ((char *)view->base + view->size - base < size && !(type & MEM_COALESCE_PLACEHOLDERS))
+              status = STATUS_UNABLE_TO_FREE_VM;
+@@ -7003,7 +7058,7 @@
+     }
+
+     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
+-    if (!(view = find_view( addr, 0 )) || is_view_valloc( view )) goto done;
++    if (!(view = find_view( addr, 0 )) || is_view_valloc( view ) || (view->protect & VPROT_THREAD_HELPERS)) goto done;
+
+     if (flags & MEM_PRESERVE_PLACEHOLDER && !(view->protect & VPROT_PLACEHOLDER))
+     {

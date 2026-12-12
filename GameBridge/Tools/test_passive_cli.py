@@ -43,7 +43,8 @@ class PassiveCLITests(unittest.TestCase):
         self.assertEqual({entry["steamID"] for entry in entries if entry["compatibility"] == "verified"},
                          {"730", "2694490"})
         self.assertEqual(sum(entry["compatibility"] == "untested" for entry in entries), 23)
-        self.assertEqual(sum(entry["nativeMacAvailable"] for entry in entries), 4)
+        self.assertEqual({entry["steamID"] for entry in entries if entry["nativeMacAvailable"]},
+                         {"2694490", "1086940", "1091500", "892970", "413150"})
         self.assertFalse(self.data.exists())
 
     def test_status_and_plan_do_not_create_data_or_execute_a_runtime(self):
@@ -87,6 +88,13 @@ class PassiveCLITests(unittest.TestCase):
             if "--allow-experimental" in flags:
                 self.assertIn("Safe mode", result.stderr)
             self.assertFalse(self.data.exists())
+
+    def test_engine_check_cannot_run_in_safe_mode(self):
+        result = self.invoke("check-engine", self.data, "--provider-root", self.root,
+                             "--execute", "--allow-experimental")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Safe mode", result.stderr)
+        self.assertFalse(self.data.exists())
 
     def fixture_provider(self, with_translator=False):
         provider = self.root / "fixture provider"
