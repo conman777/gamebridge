@@ -4,6 +4,9 @@ import UniformTypeIdentifiers
 import GameBridgeCore
 
 @MainActor final class BridgeModel: ObservableObject {
+    @Published var macPoE2: URL?
+    @Published var poe2Staged = false
+    @Published var poe2State: GameInstallationState = .unknown
     @Published var selection = "Library"
     @Published var selectedID = ""
     @Published var search = ""
@@ -133,12 +136,41 @@ import GameBridgeCore
         if !demoMode { requestRuntimeInspection() }
     }
 
-    static func bundledProviderRoot(id: String) -> URL? {
-        guard let root = Bundle.main.resourceURL?.appendingPathComponent("Providers/\(id)"),
-              FileManager.default.fileExists(atPath: root.appendingPathComponent("provider.json").path) else {
-            return nil
-        }
+    // This maintenance launcher reads the installed original alpha's engine.
+    // Its pinned manifest and normal component checks must both match before play.
+    static let originalEngine: URL? = {
+        let root = URL(fileURLWithPath: "/Applications/GameBridge.app/Contents/Resources/Providers/native-wine-fex-dxmt")
+        guard (try? Download.sha256(root.appendingPathComponent("provider.json"), maxBytes: 32_000_000))
+                == "68a705a29f7b869b6023222bb988bdfb4cb69cb2bf09b2844c070b7892ae4bdc" else { return nil }
         return root
+    }()
+
+    static func bundledProviderRoot(id: String) -> URL? {
+        id == "native-wine-fex-dxmt" ? originalEngine : nil
+    }
+
+    func reusePoE2Files() {
+        guard let source = macPoE2, canLaunch, !libraryRefreshing, !busy,
+              poe2State == .notInstalled, !poe2Staged else { return }
+        guard !sessionManager.hasBlockingSession() else {
+            problem = "Exit Windows Steam from its Steam menu, wait for it to close, then retry."
+            return
+        }
+        let current = paths
+        perform("Preparing Path of Exile 2…") {
+            try self.requireLaunchPermission()
+            let generation = self.operationGeneration
+            let worker = Task.detached(priority: .utility) { [weak self] in
+                try PoE2Setup.prepare(paths: current, source: source) { [weak self] count in
+                    Task { @MainActor [weak self] in
+                        self?.updateProgress(.init(phase: "Cloned " + String(count) + " shared files…"), generation: generation)
+                    }
+                }
+            }
+            try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+            self.poe2Staged = true
+            self.record("Shared files prepared. Choose Install in Steam and keep the default C: library.", operation: "Path of Exile 2")
+        }
     }
 
     var paths: BridgePaths {
@@ -334,23 +366,28 @@ import GameBridgeCore
         let generation = UUID(); refreshGeneration = generation
         let currentPaths = paths
         let profiles = games
+        let macLibrary = safeMode ? nil : FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("Steam")
         let chosenRoots = settings.libraryRoots.map { URL(fileURLWithPath: $0) }
         let manager = sessionManager
         libraryRefreshing = true
         refreshTask = Task {
             let worker = Task.detached(priority: .utility) { () -> LibrarySnapshot? in
                 let primary = currentPaths.steam.deletingLastPathComponent().appendingPathComponent("steamapps")
-                var roots = chosenRoots
-                roots += (try? GameInstallationDiscovery.discoverLibraryRoots(selectedRoot: primary,
+                let windowsRoots = (try? GameInstallationDiscovery.discoverLibraryRoots(selectedRoot: primary,
                     driveMappings: ["c": currentPaths.prefix.appendingPathComponent("drive_c"), "z": URL(fileURLWithPath: "/")])) ?? [primary]
-                roots = Array(Set(roots.map(\.standardizedFileURL))).sorted { $0.path < $1.path }
-                let autoDiscovered = GameInstallationDiscovery.discoverInstalledGames(libraryRoots: roots)
+                let native = macLibrary.flatMap { PoE2Setup.macGame(in: $0) }
+                let windows = PoE2Setup.windowsInstallation(roots: windowsRoots)
+                let roots = Array(Set((windowsRoots + chosenRoots).map(\.standardizedFileURL))).sorted { $0.path < $1.path }
+                let autoDiscovered = GameInstallationDiscovery.discoverInstalledGames(libraryRoots: roots).filter {
+                    $0.id != PoE2Setup.profile.id || windows.state != .notInstalled
+                }
                 let existingIDs = Set(profiles.map(\.id))
                 let mergedProfiles = profiles + autoDiscovered.filter { !existingIDs.contains($0.id) }
                 var installs: [String: GameInstallation] = [:]
                 for game in mergedProfiles {
                     guard !Task.isCancelled else { return nil }
-                    installs[game.id] = GameInstallationDiscovery.inspect(profile: game, libraryRoots: roots)
+                    installs[game.id] = game.id == PoE2Setup.profile.id ? windows :
+                        GameInstallationDiscovery.inspect(profile: game, libraryRoots: roots)
                 }
                 guard !Task.isCancelled else { return nil }
                 var issue: String?
@@ -370,12 +407,16 @@ import GameBridgeCore
                 }
                 return LibrarySnapshot(runtimeDetected: FileManager.default.isExecutableFile(atPath: currentPaths.wine.path),
                     prefixReady: prefixVerified, prefixOwnershipIssue: ownershipIssue, steamInstalled: currentPaths.steamInstalled,
+                    macPoE2: native, poe2State: windows.state, poe2Staged: PoE2Setup.hasSharedData(steamApps: primary),
                     discoveredProfiles: autoDiscovered,
                     installations: installs, roots: roots, sessions: manager.sessions, issue: issue)
             }
             let snapshot = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard !Task.isCancelled, self.refreshGeneration == generation, let snapshot else { return }
             self.runtimeDetected = snapshot.runtimeDetected; self.prefixReady = snapshot.prefixReady; self.steamInstalled = snapshot.steamInstalled
+            self.macPoE2 = snapshot.macPoE2
+            self.poe2Staged = snapshot.poe2Staged
+            self.poe2State = snapshot.poe2State
             self.prefixOwnershipIssue = snapshot.prefixOwnershipIssue
             if !self.libraryLoadFailed {
                 let existingIDs = Set(self.games.map(\.id))
@@ -814,6 +855,9 @@ private struct LibrarySnapshot {
     let prefixReady: Bool
     let prefixOwnershipIssue: String?
     let steamInstalled: Bool
+    let macPoE2: URL?
+    let poe2State: GameInstallationState
+    let poe2Staged: Bool
     let discoveredProfiles: [GameProfile]
     let installations: [String: GameInstallation]
     let roots: [URL]

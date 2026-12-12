@@ -21,6 +21,9 @@ struct LibraryView: View {
                 Label("Safe preview — Steam and game launches are disabled.", systemImage: "lock.shield")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
             }
+            if !model.safeMode && !model.busy && (model.macPoE2 != nil || model.poe2Staged || model.poe2State == .installed) {
+                PoE2Panel()
+            }
             if model.busy {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
@@ -330,5 +333,53 @@ struct LibraryRecoveryView: View {
                 Button("Preserve file and create new library") { model.recoverLibrary(useBackup: false) }.disabled(model.busy)
             }.buttonStyle(SecondaryButtonStyle())
         }.padding(20).frame(maxWidth: .infinity, alignment: .leading).background(Color.orange.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+private struct PoE2Panel: View {
+    @EnvironmentObject var model: BridgeModel
+    @State private var confirm = false
+    private var game: GameProfile {
+        model.games.first { $0.id == PoE2Setup.profile.id } ?? PoE2Setup.profile
+    }
+    private var advice: String {
+        if !model.steamInstalled { return "Mac game found. Install Windows Steam first. Sign in, then choose Steam → Exit before starting the game download." }
+        switch model.poe2State {
+        case .installed: return "Quit Windows Steam before choosing Play in GameBridge so the game starts with the alpha’s DirectX 12 settings."
+        case .installing, .updating: return "Let Windows Steam finish the download or update. Refresh the library when it’s done."
+        case .unavailable, .unknown: return "Check the installation in Windows Steam. Use Properties → Installed Files → Verify integrity of game files, then refresh here."
+        case .notInstalled:
+            if model.poe2Staged { return "Shared files found. Install into the default C: library. Steam will check the files and download the Windows parts and any updates." }
+            return "Quit the game and both Steam clients first. Reuse shared files on the same APFS volume, then let Windows Steam finish installation."
+        }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Label("Path of Exile 2", systemImage: "gamecontroller.fill").font(.headline)
+            Text(advice).font(.callout).fixedSize(horizontal: false, vertical: true)
+            if !ProcessInfo.processInfo.isOperatingSystemAtLeast(.init(majorVersion: 27, minorVersion: 2, patchVersion: 0)) {
+                Text("The alpha’s DirectX 12 setup targets macOS 27.2 or later. On this Mac, try the native Mac game first.")
+                    .foregroundStyle(.orange).font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            if model.steamInstalled && model.poe2State == .notInstalled {
+                HStack(spacing: 12) {
+                    if !model.poe2Staged && model.macPoE2 != nil {
+                        Button("Reuse Mac files…") { confirm = true }
+                            .buttonStyle(PrimaryButtonStyle()).disabled(!model.canLaunch || model.libraryRefreshing)
+                    }
+                    Button(model.poe2Staged ? "Finish install in Steam" : "Install normally in Steam") {
+                        model.launchGame(game, install: true)
+                    }.buttonStyle(SecondaryButtonStyle()).disabled(!model.canLaunchGame(game, install: true))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).padding(18)
+        .background(Color.bridgePanel, in: RoundedRectangle(cornerRadius: 12))
+        .alert("Prepare shared game files?", isPresented: $confirm) {
+            Button("Cancel", role: .cancel) {}
+            Button("Reuse files") { model.reusePoE2Files() }
+        } message: {
+            Text("Close the game and both Steam clients. GameBridge will clone shared assets into a new Windows folder. Your Mac game stays separate. Steam may still need a large download and extra disk space.")
+        }
     }
 }

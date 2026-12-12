@@ -25,8 +25,8 @@ public enum GameCatalog {
     public static let starterGames: [GameCatalogEntry] = [
         entry("730", "Counter-Strike 2", genre: "Competitive shooter", tags: ["Multiplayer", "DirectX 11", "VAC"],
               note: "Steam lists DirectX 11 and VAC. Native-engine browser rendering and official online play await testing. The CS2 profile keeps its 120 FPS cap."),
-        entry("2694490", "Path of Exile 2", genre: "Action RPG", tags: ["DirectX 11 or Vulkan"],
-              note: "Select DirectX 11 or Vulkan in the game settings."),
+        entry("2694490", "Path of Exile 2", genre: "Action RPG", tags: ["DirectX 12"], nativeMac: true,
+              note: "The original alpha used DirectX 12 on macOS 27.2. Quit Windows Steam before starting Play from GameBridge."),
         entry("578080", "PUBG: BATTLEGROUNDS", genre: "Battle royale", tags: ["Multiplayer", "Kernel anti-cheat"],
               note: "Steam lists kernel-level KRAFTON Security Services anti-cheat. GameBridge has no verified compatible multiplayer path; publisher requirements must be reviewed before testing."),
         entry("1245620", "ELDEN RING", genre: "Action RPG", tags: ["DirectX 12", "Easy Anti-Cheat"],
@@ -124,7 +124,7 @@ public enum GameCatalog {
         case "1174180":
             return ["dxmt-d3d12-metal", "vulkan-metal"]
         case "2694490":
-            return ["dxmt-d3d11-metal", "vulkan-metal"]
+            return ["vkd3d-d3d12-metal", "dxmt-d3d12-metal", "dxmt-d3d11-metal", "vulkan-metal"]
         case "526870":
             return ["dxmt-d3d11-metal", "dxmt-d3d12-metal", "vulkan-metal"]
         default:

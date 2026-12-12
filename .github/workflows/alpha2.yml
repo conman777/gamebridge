@@ -1,0 +1,31 @@
+name: Package alpha2 Mac app
+on:
+  push:
+    branches: [alpha/poe2-setup]
+    paths:
+      - 'GameBridge/Sources/**'
+      - 'GameBridge/Release/**'
+      - 'GameBridge/Info.plist'
+      - 'GameBridge/build.sh'
+      - '.github/workflows/alpha2.yml'
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build and verify the Apple Silicon launcher without running it
+        working-directory: GameBridge
+        run: |
+          bash build.sh --release
+          python3 Release/package_alpha2.py
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: alpha2-arm64
+          path: GameBridge/dist/alpha2/GameBridge-*.zip*
+          if-no-files-found: error
+          retention-days: 7

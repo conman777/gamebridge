@@ -5,13 +5,20 @@ import GameBridgeCore
 @main struct GameBridgeApp: App {
     @StateObject private var model = BridgeModel()
     var body: some Scene {
-        Window("GameBridge", id: "main") {
+        Window("GameBridge Alpha 2", id: "main") {
             if let issue = model.dataAccessIssue {
                 VStack(alignment: .leading, spacing: 16) {
                     Text("GameBridge data is unavailable").font(.headline)
                     Text(issue)
                     Button("Quit GameBridge") { NSApp.terminate(nil) }.keyboardShortcut(.defaultAction)
                 }.padding(30)
+            } else if !model.demoMode && BridgeModel.originalEngine == nil {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Keep the original GameBridge app installed").font(.headline)
+                    Text("Place the original GameBridge.app in Applications alongside this update, then reopen GameBridge Alpha 2. The original app supplies the engine.").frame(maxWidth: 460)
+                    Link("Get the original alpha", destination: URL(string: "https://github.com/conman777/gamebridge/releases/tag/v0.3.0-alpha.1")!)
+                    Button("Quit") { NSApp.terminate(nil) }
+                }.padding(32)
             } else {
                 BridgeView().environmentObject(model)
                     .frame(minWidth: 860, minHeight: 600).preferredColorScheme(.dark)
@@ -24,7 +31,7 @@ import GameBridgeCore
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(after: .newItem) {
-                if model.dataAccessIssue == nil {
+                if model.dataAccessIssue == nil && (model.demoMode || BridgeModel.originalEngine != nil) {
                     Button("Add Steam game…") { model.showAddGame = true }.keyboardShortcut("n", modifiers: [.command, .shift])
                     Button("Refresh library") { model.refresh() }.keyboardShortcut("r")
                     Divider()
@@ -105,7 +112,7 @@ struct BridgeView: View {
         HStack(spacing: 10) {
             HStack(spacing: 9) {
                 Image(systemName: "square.stack.3d.up.fill").font(.system(size: 18, weight: .medium)).foregroundStyle(Color.bridgeAccent)
-                Text("gamebridge").font(.system(size: 16, weight: .bold)).tracking(-0.6)
+                Text("gamebridge  ·  Alpha 2").font(.system(size: 16, weight: .bold)).tracking(-0.6)
             }.accessibilityElement(children: .combine).accessibilityLabel("GameBridge")
             if showStatusPill {
                 Button { model.selection = "Preferences" } label: {
