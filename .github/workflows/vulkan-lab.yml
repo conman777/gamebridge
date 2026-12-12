@@ -44,7 +44,8 @@ jobs:
           cp moltenvk-v12.0-universal/libMoltenVK.dylib 'Wine Staging.app/Contents/Resources/wine/lib/libMoltenVK.dylib'
           python3 "$GITHUB_WORKSPACE/GameBridge/Tools/compatibility-lab.py" --build-only --toolchain "$PWD/mingw/bin" \
             --output "$PWD/programs" --case wine-vulkan --case wine-vulkan-x86 --case dx8 --case dx9 --case dx9-x64 \
-            --case dx10 --case dx10-x86 --case readback11 --case readback11-x86 --case present11 --case present11-x86 --case readback12
+            --case dx10 --case dx10-x86 --case readback11 --case readback11-x86 --case present11 --case present11-x86 \
+            --case readback12 --case present12 || { cat programs/report.json; exit 1; }
       - name: Compare WineD3D, DXVK and VKD3D-Proton with no games or Steam
         run: python3 .github/vulkan-lab.py --execute
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

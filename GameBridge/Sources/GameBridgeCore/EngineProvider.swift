@@ -192,7 +192,7 @@ public struct EngineProviderManifest: Codable, Equatable, Sendable, Identifiable
                 ((["d3d8.dll", "d3d9.dll"].contains(name) && component.sourcePath == "vkd3d/i386-windows/" + name) ||
                  (["d3d11.dll", "d3d10core.dll", "dxgi.dll", "winemetal.dll"].contains(name)
                     && (component.sourcePath == "dxmt/i386-windows/" + name ||
-                        (ExperimentalEngine.usesRosetta(id) && component.sourcePath == "wine/lib/wine/i386-windows/" + name))))
+                        (id == ExperimentalEngine.legacyID && component.sourcePath == "wine/lib/wine/i386-windows/" + name))))
             guard paths.contains(component.sourcePath), graphics32 || component.targetPath.hasPrefix("drive_c/windows/system32/"),
                   component.targetPath.split(separator: "/").count == 4,
                   component.targetPath.lowercased().hasSuffix(".dll"), prefixTargets.insert(component.targetPath.lowercased()).inserted else {
@@ -211,7 +211,7 @@ public struct EngineProviderManifest: Codable, Equatable, Sendable, Identifiable
                 throw BridgeError("The provider registry entry is outside the supported translator configuration.")
             }
         }
-        if usesDirectMetal || graphicsCapabilities.contains(where: { $0.hasPrefix("mullion-") }) {
+        if usesMullion || graphicsCapabilities.contains(where: { $0.hasPrefix("mullion-") }) {
             try validateDirectMetal(paths: paths)
         }
         if id == "native-wine-fex-dxmt" {

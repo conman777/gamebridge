@@ -262,7 +262,7 @@ public struct CommandPlan {
         if arguments.first == "wineboot" {
             env["WINEDLLOVERRIDES"] = mergeDLLOverrides(env["WINEDLLOVERRIDES"] ?? "", with: "mscoree,mshtml=")
         }
-        if provider?.usesDirectMetal == true {
+        if provider?.usesMullion == true {
             if provider?.rosettaRequired == true {
                 // DirectX 8 and 9 use Wine's own libraries. Prefer the bundled
                 // MoltenVK driver over the deprecated macOS OpenGL stack.
@@ -339,7 +339,7 @@ public struct CommandPlan {
             env["FEX_X87REDUCEDPRECISION"] = "0"
             env.removeValue(forKey: "FEX_HOSTFEATURES")
         }
-        if let log, profile.recordFrames, plan.providerID != ExperimentalEngine.rosettaDXMTID, plan.backend.hasPrefix("dxmt-"), [GameRenderer.dx10, .dx11].contains(plan.renderer) {
+        if let log, profile.recordFrames, plan.backend.hasPrefix("dxmt-"), [GameRenderer.dx10, .dx11].contains(plan.renderer) {
             env["DXMT_FRAME_TELEMETRY_PATH"] = log.appendingPathExtension("csv").path
         }
         return CommandPlan(executable: command.executable, arguments: args, environment: env, activity: .game)
@@ -352,7 +352,7 @@ public struct CommandPlan {
         if plan.rule.keepAFP == true && env["FEX_HOSTFEATURES"] == "disableafp" {
             env.removeValue(forKey: "FEX_HOSTFEATURES")
         }
-        if paths.providerManifest?.usesDirectMetal == true {
+        if paths.providerManifest?.usesMullion == true {
             return CommandPlan(executable: base.executable, arguments: arguments, environment: env,
                                activity: .game, workingDirectory: directory)
         }

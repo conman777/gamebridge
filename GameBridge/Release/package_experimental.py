@@ -23,8 +23,7 @@ SPEC.loader.exec_module(builder)
 def include_source(archive, source, zstd_source):
     builder.require_digest(source, builder.ARCHIVE_SHA)
     inputs = [ENGINE / 'build-compat-host.py', ENGINE / 'prepare-native-provider.py',
-              ENGINE / 'patches/wine-alpha-host.json', ENGINE / 'patches' / builder.THREAD_PAGES,
-              ENGINE / 'patches' / builder.DXMT_WINDOW] + [
+              ENGINE / 'patches/wine-alpha-host.json', ENGINE / 'patches' / builder.THREAD_PAGES] + [
                   ENGINE / 'patches' / (name + '.patch') for name, _ in builder.SERIES]
     with zipfile.ZipFile(archive, 'a', compression=zipfile.ZIP_DEFLATED) as bundle:
         bundle.write(source, 'Wine-source/wine.tar.gz', compress_type=zipfile.ZIP_STORED)
@@ -39,7 +38,7 @@ def include_source(archive, source, zstd_source):
         bundle.writestr('Wine-source/README.txt', f"""GameBridge Experimental 0.3.1 build 5
 
 This folder contains Wine {builder.WINE}, its license, all GameBridge
-patches used for the five ARM64 host files and the optional Intel window driver,
+patches used for the five ARM64 host files,
 their build script, and checksums.
 The original compressed Wine source has SHA-256 {builder.ARCHIVE_SHA}.
 Unpack wine.tar.gz to read LICENSE, COPYING.LIB and AUTHORS.
@@ -50,13 +49,11 @@ To rebuild from this folder on Apple silicon with Xcode, Homebrew bison
 and freetype, and llvm-mingw 20261202 extracted in ./mingw, run
 
 python3 EnginePrototype/wine-fex/build-compat-host.py --archive wine.tar.gz --mingw mingw/bin --bison "$(brew --prefix bison)/bin" --freetype "$(brew --prefix freetype)" --output rebuilt
-python3 EnginePrototype/wine-fex/build-compat-host.py --rosetta --archive wine.tar.gz --mingw mingw/bin --bison "$(brew --prefix bison)/bin" --freetype "$(brew --prefix freetype)" --output intel
 python3 Release/build_decoder.py zstd.tar.gz gamebridge-unpack
 
 Choose a new output path with no spaces. The script checks the input
 identities, builds the five files and writes rebuilt/host and rebuilt/host.json.
-The second build requires Rosetta and writes intel/winemac.so. The decoder
-uses zstd 1.6.0, SHA-256 {build_decoder.SOURCE_SHA256}.
+The decoder uses zstd 1.6.0, SHA-256 {build_decoder.SOURCE_SHA256}.
 For a modified build, adjust source pins and patches to match your changes.
 """)
     with zipfile.ZipFile(archive) as bundle:
@@ -67,7 +64,6 @@ For a modified build, adjust source pins and patches to match your changes.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host-build', type=Path, required=True)
-    parser.add_argument('--rosetta-build', type=Path, required=True)
     parser.add_argument('--zstd-archive', type=Path, required=True)
     parser.add_argument('--toolchain', type=Path, required=True)
     parser.add_argument('--wine-archive', type=Path, required=True)
@@ -106,9 +102,6 @@ def main():
         receipt.write_text(json.dumps(hashes, sort_keys=True, indent=2) + '\n')
         shutil.copytree(args.host_build / 'host', host, symlinks=True)
         shutil.copyfile(args.host_build / 'host.json', host / 'host.json')
-        window_driver = host / 'winemac-x86_64.so'
-        shutil.copyfile(args.rosetta_build / 'winemac.so', window_driver)
-        window_driver.chmod(0o755)
         decoder = app / 'Contents/MacOS/gamebridge-unpack'
         decoder_license = build_decoder.build(args.zstd_archive, decoder)
         notices = resources / 'THIRD-PARTY-NOTICES.md'
@@ -124,7 +117,7 @@ def main():
         data = json.loads(inventory.read_text())
         data['application'].update(name=name, license='MIT', licenseDecision='See THIRD-PARTY-NOTICES.md')
         data['probeReceiptSHA256'] = sha256(receipt)
-        data['rosettaTools'] = dict(windowSHA256=sha256(window_driver), decoderSHA256=sha256(decoder),
+        data['rosettaTools'] = dict(decoderSHA256=sha256(decoder),
                                     zstdSourceSHA256=build_decoder.SOURCE_SHA256)
         data['wineHost'] = dict(revision=builder.WINE, manifestSHA256=sha256(host / 'host.json'),
                                 sourceSHA256=builder.ARCHIVE_SHA, license='LGPL-2.1-or-later',
@@ -132,7 +125,7 @@ def main():
         inventory.write_text(json.dumps(data, indent=2) + '\n')
         subprocess.run(['codesign', '--force', '--timestamp=none', '--sign', '-', app], check=True)
         validate(app, experimental=True)
-        for item in (app / 'Contents/MacOS/gamebridge-check', decoder, window_driver, app):
+        for item in (app / 'Contents/MacOS/gamebridge-check', decoder, app):
             subprocess.run(['codesign', '--verify', '--strict', item], check=True)
         candidate = Path(stage) / archive.name
         subprocess.run(['ditto', '-c', '-k', '--keepParent', '--norsrc', app, candidate], check=True)

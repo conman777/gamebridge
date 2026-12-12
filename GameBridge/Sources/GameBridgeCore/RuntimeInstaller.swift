@@ -33,7 +33,7 @@ public struct RuntimeArchiveSpec: Sendable {
         archiveURL = url; sha256 = hash; manifest = nil; issuedAt = nil
     }
     public static let standalone = RuntimeArchiveSpec(pinned: RuntimeSpec.archiveURL, hash: RuntimeSpec.sha256)
-    // Matches the exact upstream version used to rebuild the DXMT window driver.
+    // Pinned Intel Wine build with WoW64 for the Rosetta engine.
     static let rosetta = RuntimeArchiveSpec(
         pinned: URL(string: "https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.18/wine-staging-11.18-macos-x64.tar.xz")!,
         hash: "b63704b91af269bc026a87f12bd297c4a50caaf570c322e600b6621ef918f127")

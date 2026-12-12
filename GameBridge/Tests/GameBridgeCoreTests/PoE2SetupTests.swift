@@ -15,13 +15,15 @@ final class PoE2SetupTests: XCTestCase {
         let mac = root.appendingPathComponent("Mac/steamapps")
         let game = mac.appendingPathComponent("common/Path of Exile 2")
         let windows = root.appendingPathComponent("Windows/steamapps")
-        for sub in ["Bundles2/Data", "PathOfExileClient.app", "Art/Videos"] {
+        for sub in ["Bundles2/Data", "PathOfExileClient.app", "Art/Videos", "Bundles2/ShadersMetal/Folders/00"] {
             try fm.createDirectory(at: game.appendingPathComponent(sub), withIntermediateDirectories: true)
         }
         try receipt.write(to: mac.appendingPathComponent(PoE2Setup.manifest))
         try original.write(to: game.appendingPathComponent(bundle))
         try original.write(to: game.appendingPathComponent("Art/Videos/intro.bk2"))
         try original.write(to: game.appendingPathComponent("Bundles2/Data/ignore.exe"))
+        try original.write(to: game.appendingPathComponent("Bundles2/ShadersMetal/Folders/00/shadercachemetal.1.bundle.bin"))
+        try original.write(to: game.appendingPathComponent("Bundles2/Data/ShaderCacheMetal.bundle.bin"))
         try fm.createSymbolicLink(at: game.appendingPathComponent("Bundles2/link.bundle.bin"),
                                   withDestinationURL: game.appendingPathComponent(bundle))
         return (game, windows)
@@ -31,11 +33,14 @@ final class PoE2SetupTests: XCTestCase {
         let fm = FileManager.default
         let (source, windows) = try fixture()
         let target = windows.appendingPathComponent("common/Path of Exile 2")
-        try PoE2Setup.stage(source: source, apps: windows) { _ in }
+        let staged = try PoE2Setup.stage(source: source, apps: windows) { _ in }
+        XCTAssertEqual(staged.files, 2)
+        XCTAssertEqual(staged.bytes, Int64(original.count * 2))
         XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent(bundle)), original)
         XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("Art/Videos/intro.bk2")), original)
         XCTAssertFalse(fm.fileExists(atPath: windows.appendingPathComponent(PoE2Setup.manifest).path))
-        for excluded in ["PathOfExileClient.app", "Bundles2/link.bundle.bin", "Bundles2/Data/ignore.exe"] {
+        for excluded in ["PathOfExileClient.app", "Bundles2/link.bundle.bin", "Bundles2/Data/ignore.exe",
+                         "Bundles2/ShadersMetal", "Bundles2/Data/ShaderCacheMetal.bundle.bin"] {
             XCTAssertFalse(fm.fileExists(atPath: target.appendingPathComponent(excluded).path))
         }
         try Data("changed".utf8).write(to: target.appendingPathComponent(bundle))

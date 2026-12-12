@@ -42,7 +42,7 @@ final class EngineCheckTests: XCTestCase {
         let log = "private-data setMeshBytes:length:atIndex: unrecognized selector sent to instance"
         let check = EngineCheckProbe.present11x86.failure(log, exitCode: 1)
         XCTAssertEqual(check.state, .failed)
-        XCTAssertTrue(check.detail.contains("Rosetta + DXMT"))
+        XCTAssertTrue(check.detail.contains("32-bit windowed rendering"))
         XCTAssertFalse(check.detail.contains("private-data"))
         XCTAssertTrue(EngineCheckProbe.present11.failure(log, exitCode: 1).detail.contains("FEX + DXMT"))
     }
@@ -84,6 +84,26 @@ final class EngineCheckTests: XCTestCase {
         XCTAssertTrue(report.warning(renderer: .dx12, architecture: .x64)?.contains("DirectX 11 passed") == true)
         XCTAssertNil(report.warning(renderer: .dx12, architecture: .x86))
         XCTAssertNil(report.warning(renderer: .vulkan, architecture: .x64))
+    }
+
+    func testAlternativeNeedsMatchingCPUAndSuccessfulPresentationOnTheSameSystem() {
+        func report(_ provider: String, _ probes: [EngineCheckProbe], os: String = "15.8") -> EngineCheckReport {
+            EngineCheckReport(schemaVersion: 1, provider: provider, version: "fixture", macOS: os,
+                              metalDeviceAvailable: true, gameplayVerified: false,
+                              checks: probes.map { $0.result(.passed, "OK") })
+        }
+        let source = report(ExperimentalEngine.metalID, [.platform, .readback11])
+        let dxmt = ExperimentalEngine.compatID
+        let passing: [EngineCheckProbe] = [.platform, .readback11, .present11]
+        let alternative = report(dxmt, passing)
+        XCTAssertEqual(source.testedAlternative(renderer: .dx11, architecture: .x64, among: [alternative]), dxmt)
+        XCTAssertNil(source.testedAlternative(renderer: .dx11, architecture: .x86, among: [alternative]))
+        XCTAssertNil(source.testedAlternative(renderer: .dx11, architecture: nil, among: [alternative]))
+        XCTAssertNil(source.testedAlternative(renderer: .dx11, architecture: .x64, among: [
+            report(dxmt, [.platform, .readback11]), report(dxmt, [.readback11, .present11]),
+            report(dxmt, passing, os: "26.7.3"), report(source.provider, passing), report("custom", passing)
+        ]))
+        XCTAssertNil(source.testedAlternative(renderer: .vulkan, architecture: .x64, among: [alternative]))
     }
 
     func testSharingCannotIncludeRawLogsOrAFalseGameplayClaim() throws {

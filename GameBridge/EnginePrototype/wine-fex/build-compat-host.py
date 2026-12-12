@@ -29,7 +29,6 @@ SERIES = [('portable-arm64ec-startup', 1), ('wine-image-identity-candidate', 2),
           ('wine-steam-renderer-jitless', 1), ('wine-macos-retina-hidpi-gamemode', 1),
           ('wine-alpha-host', 1)]
 THREAD_PAGES = 'wine-apple-thread-pages.patch'
-DXMT_WINDOW = 'wine-dxmt-window.patch'
 THREAD_IMAGE_SHA = '1c794d6a4b7833252941350cffeb2dc52080f8c402e6242dce9edd43ff4da12e'
 UNIX = 'wine/lib/wine/aarch64-unix/'
 PRODUCTS = {'server/wineserver': 'wine/bin/wineserver',
@@ -78,8 +77,6 @@ def build(args):
 
     print('Checking Wine sources', flush=True)
     run('/usr/bin/tar', '-xzf', args.archive.resolve(), '--strip-components=1', '-C', src)
-    if args.rosetta:
-        return build_window_driver(dest, src, obj, run, env)
     for name, level in SERIES:
         run('/usr/bin/git', 'apply', '--no-index', '--whitespace=nowarn', '-p' + str(level),
             PATCHES / (name + '.patch'), cwd=src)
@@ -134,50 +131,8 @@ def build(args):
     (dest / 'host.json').write_text(json.dumps(items, sort_keys=True, indent=2) + '\n')
 
 
-def build_window_driver(dest, src, obj, run, env):
-    """Build just the 11.18 Intel window driver for DXMT, from clean Wine sources."""
-    run('/usr/bin/git', 'apply', '--no-index', '--whitespace=nowarn', '-p1', PATCHES / DXMT_WINDOW, cwd=src)
-    sdk = run('/usr/bin/xcrun', '--sdk', 'macosx', '--show-sdk-path', capture=True).strip()
-    flags = f'-arch x86_64 -isysroot {sdk} -mmacosx-version-min=15.0'
-    compile_flags = f'-O2 {flags} -ffile-prefix-map={dest}=gamebridge-wine'
-    env.update(SDKROOT=sdk, CC='/usr/bin/clang', CXX='/usr/bin/clang++',
-               MACOSX_DEPLOYMENT_TARGET='15.0', CFLAGS=compile_flags, CXXFLAGS=compile_flags, OBJCFLAGS=compile_flags,
-               LDFLAGS=flags + ' -Wl,-headerpad_max_install_names', ac_cv_func_pipe2='no',
-               ac_cv_lib_soname_vulkan='libMoltenVK.dylib')
-    # Wine's build tools run under Rosetta. All installed products are x86_64.
-    run('/usr/bin/arch', '-x86_64', '/usr/bin/uname', '-m')
-    run(src / 'configure', '--build=x86_64-apple-darwin', '--enable-archs=x86_64,i386',
-        '--with-mingw=clang', '--without-x', '--without-gnutls', '--without-freetype',
-        '--with-vulkan', '--disable-tests', '--prefix=/opt/gamebridge-wine', log='configure.log', timeout=480)
-    product = 'dlls/winemac.drv/winemac.so'
-    run('/usr/bin/make', '-j3', product, log='make.log', timeout=900)
-    binary = dest / 'winemac.so'
-    shutil.copyfile(obj / product, binary)
-    binary.chmod(0o755)
-    image, = package.parse_macho(binary)['slices']
-    if (image['cpu_type'] != 0x01000007 or image['header_bits'] != 64 or image['file_type'] not in (6, 8)
-            or image['deployment']['minimum_os'] > [15, 0, 0]):
-        raise ValueError('Unexpected Intel window driver architecture or deployment target')
-    edits = ['-id', '@loader_path/winemac.so'] if image['install_id'] else []
-    for dep in image['dependencies']:
-        if not package.system_path(dep):
-            if Path(dep).name not in ('win32u.so', 'ntdll.so'):
-                raise ValueError('Unexpected window driver dependency: ' + dep)
-            edits += ['-change', dep, '@loader_path/' + Path(dep).name]
-    for rpath in image['rpaths']:
-        edits += ['-delete_rpath', rpath]
-    if edits:
-        run('/usr/bin/install_name_tool', *edits, binary)
-    if '_macdrv_functions' not in run('/usr/bin/nm', '-gU', binary, capture=True).split():
-        raise ValueError('The DXMT window table was not exported')
-    run('/usr/bin/otool', '-L', binary)
-    run('/usr/bin/codesign', '--force', '--timestamp=none', '--sign', '-', binary)
-    run('/usr/bin/codesign', '--verify', '--strict', binary)
-
-
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--rosetta', action='store_true', help='Build the Intel DXMT window driver only')
     for arg in ('archive', 'mingw', 'bison', 'freetype', 'output'):
         parser.add_argument('--' + arg, type=Path, required=True)
     build(parser.parse_args())

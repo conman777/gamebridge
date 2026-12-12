@@ -24,7 +24,7 @@ struct LaunchPreview: View {
             if !plan.arguments.isEmpty {
                 Text("Launch arguments  " + plan.arguments.joined(separator: " ")).lineLimit(3).foregroundStyle(.secondary)
             }
-            if let warning = model.engineCheck?.warning(for: plan) {
+            if let warning = model.checkWarning(for: plan) {
                 Label(warning, systemImage: "display.trianglebadge.exclamationmark")
                     .foregroundStyle(.orange)
             }

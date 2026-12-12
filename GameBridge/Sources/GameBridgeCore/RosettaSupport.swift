@@ -1,6 +1,6 @@
 import Foundation
 
-/// The Rosetta engines run an Intel Wine host. WoW64 needs the Vulkan driver
+/// The Rosetta engine runs an Intel Wine host. WoW64 needs the Vulkan driver
 /// to map GPU memory into the 32-bit guest's low address space.
 struct RosettaSupport {
     static let archive = URL(string: "https://github.com/metalsharp/MetalVulkan/releases/download/v12.0/moltenvk-v12.0-universal.tar.zst")!
@@ -20,12 +20,11 @@ struct RosettaSupport {
         } + [DirectMetal.root + "i386-windows/d3d8.dll"]
 
     private struct Inventory: Decodable {
-        struct Tools: Decodable { let decoderSHA256: String; let windowSHA256: String }
+        struct Tools: Decodable { let decoderSHA256: String }
         let rosettaTools: Tools
     }
 
     let decoder: URL
-    let windowDriver: URL
 
     init(contents: URL?) throws {
         guard let contents else { throw BridgeError("Install the packaged experimental app to use this engine.") }
@@ -42,10 +41,9 @@ struct RosettaSupport {
             return item
         }
         decoder = try verified("MacOS/gamebridge-unpack", inventory.decoderSHA256)
-        windowDriver = try verified("Resources/WineHost/winemac-x86_64.so", inventory.windowSHA256)
     }
 
-    func install(at stage: URL, provider: URL, dxmt: Bool,
+    func install(at stage: URL, provider: URL,
                  progress: @escaping @Sendable (RuntimeInstallProgress) -> Void) async throws {
         let archive = stage.appendingPathComponent("driver.tar.zst")
         let tar = stage.appendingPathComponent("driver.tar")
@@ -74,6 +72,5 @@ struct RosettaSupport {
             }
             try DirectMetal.stageFile(item, at: path, in: provider)
         }
-        if dxmt { try DirectMetal.stageFile(windowDriver, at: Self.window, in: provider) }
     }
 }

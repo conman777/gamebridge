@@ -3,6 +3,11 @@ import Foundation
 
 /// Steam supplies all Windows binaries, installation receipts and updates.
 public enum PoE2Setup {
+    /// Logical sizes of the cloned files. Steam determines the actual download.
+    public struct PreparedAssets: Equatable, Sendable {
+        public let files: Int
+        public let bytes: Int64
+    }
     public static let profile = GameCatalog.entry(steamID: "2694490")!.profile
     static let folder = "Path of Exile 2"
     static let manifest = "appmanifest_2694490.acf"
@@ -61,8 +66,9 @@ public enum PoE2Setup {
         }
     }
 
+    @discardableResult
     public static func prepare(paths: BridgePaths, source: URL,
-                               progress: @escaping @Sendable (Int) -> Void) throws {
+                               progress: @escaping @Sendable (Int) -> Void) throws -> PreparedAssets {
         let steam = paths.steam.deletingLastPathComponent()
         let apps = steam.appendingPathComponent("steamapps")
         guard paths.steamInstalled, paths.prefixReady, paths.prefixOverride == nil,
@@ -76,11 +82,12 @@ public enum PoE2Setup {
         guard windowsInstallation(roots: roots).state == .notInstalled else {
             throw BridgeError("A Windows Steam installation or download already exists. Resume it in Steam.")
         }
-        try stage(source: source, apps: apps, progress: progress)
+        return try stage(source: source, apps: apps, progress: progress)
     }
 
     /// Use copy-on-write clones only. No hard links, overwrites or full-size fallback copies.
-    static func stage(source: URL, apps: URL, progress: (Int) -> Void) throws {
+    @discardableResult
+    static func stage(source: URL, apps: URL, progress: (Int) -> Void) throws -> PreparedAssets {
         let fm = FileManager.default
         let library = source.deletingLastPathComponent().deletingLastPathComponent()
         guard macGame(in: library)?.standardizedFileURL.path == source.standardizedFileURL.path,
@@ -97,12 +104,17 @@ public enum PoE2Setup {
         try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: staging) }
         var count = 0
+        var bytes: Int64 = 0
         var hasBundle = false
         func copyAssets(_ from: URL, _ to: URL, suffixes: [String], depth: Int) throws {
             guard depth <= 32, isDirectory(from) else { throw BridgeError("Unexpected game data directory.") }
             try fm.createDirectory(at: to, withIntermediateDirectories: false)
             for entry in try fm.contentsOfDirectory(at: from, includingPropertiesForKeys: nil) {
                 try Task.checkCancellation()
+                // Steam depot 2694493 also uses the common .bundle.bin suffix.
+                // Windows gets its own shaders from depot 2694492.
+                let name = entry.lastPathComponent.lowercased()
+                if name == "shadersmetal" || name.hasPrefix("shadercachemetal.") { continue }
                 let target = to.appendingPathComponent(entry.lastPathComponent)
                 var info = stat()
                 guard lstat(entry.path, &info) == 0 else { throw BridgeError("Mac Steam changed the game files. Finish updates and retry.") }
@@ -112,12 +124,14 @@ public enum PoE2Setup {
                     guard clonefile(entry.path, target.path, UInt32(CLONE_NOFOLLOW)) == 0 else {
                         throw BridgeError("Couldn’t clone game files. Both libraries need the same APFS volume and available space. You can install normally in Windows Steam.")
                     }
-                    let clone = try target.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-                    guard clone.isRegularFile == true, clone.isSymbolicLink != true else {
+                    let clone = try target.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+                    guard clone.isRegularFile == true, clone.isSymbolicLink != true, let size = clone.fileSize,
+                          size >= 0, Int64(size) == info.st_size, Int64(size) <= Int64.max - bytes else {
                         throw BridgeError("A Mac game file changed while cloning. Close Steam and retry.")
                     }
                     if entry.lastPathComponent.hasSuffix(".bundle.bin") { hasBundle = true }
                     count += 1
+                    bytes += Int64(size)
                     if count % 250 == 0 { progress(count) }
                 }
             }
@@ -138,5 +152,6 @@ public enum PoE2Setup {
         guard renamex_np(staging.path, common.appendingPathComponent(folder).path, UInt32(RENAME_EXCL)) == 0 else {
             throw BridgeError("Couldn’t place the shared files. Check available space and resume any existing installation in Steam.")
         }
+        return PreparedAssets(files: count, bytes: bytes)
     }
 }

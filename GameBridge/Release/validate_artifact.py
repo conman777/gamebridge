@@ -73,20 +73,17 @@ def validate_rosetta_tools(app, inventory):
     tools = inventory.get('rosettaTools', {})
     if tools.get('zstdSourceSHA256') != ZSTD_SHA256:
         raise ReleaseError('Missing or unexpected decoder source')
-    expected = {
-        'Contents/Resources/WineHost/winemac-x86_64.so': ('windowSHA256', 0x01000007, (6, 8)),
-        'Contents/MacOS/gamebridge-unpack': ('decoderSHA256', 0x0100000c, (2,)),
-    }
-    for path, (field, cpu, kinds) in expected.items():
-        binary = app / path
-        if (binary.is_symlink() or not binary.is_file() or not binary.stat().st_mode & 0o111 or
-                not 4096 <= binary.stat().st_size <= 64 * 1024 * 1024 or sha256(binary) != tools.get(field)):
-            raise ReleaseError('Invalid optional engine component: ' + path)
-        magic, actual_cpu, _, kind = struct.unpack_from('<IIII', binary.read_bytes())
-        if magic != 0xfeedfacf or actual_cpu != cpu or kind not in kinds:
-            raise ReleaseError('Incompatible optional engine component: ' + path)
-        subprocess.run(['/usr/bin/codesign', '--verify', '--strict', binary], check=True)
-    return set(expected)
+    path = 'Contents/MacOS/gamebridge-unpack'
+    binary = app / path
+    if (binary.is_symlink() or not binary.is_file() or not binary.stat().st_mode & 0o111 or
+            not 4096 <= binary.stat().st_size <= 64 * 1024 * 1024 or sha256(binary) != tools.get('decoderSHA256')):
+        raise ReleaseError('Invalid optional engine component: ' + path)
+    with binary.open('rb') as f:
+        magic, cpu, _, kind = struct.unpack('<IIII', f.read(16))
+    if magic != 0xfeedfacf or cpu != 0x0100000c or kind != 2:
+        raise ReleaseError('Incompatible optional engine component: ' + path)
+    subprocess.run(['/usr/bin/codesign', '--verify', '--strict', binary], check=True)
+    return {path}
 
 
 def validate(app, mode='release', manifest=None, *, experimental=False):

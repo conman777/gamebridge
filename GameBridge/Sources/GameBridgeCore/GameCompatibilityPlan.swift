@@ -269,9 +269,9 @@ public struct GameCompatibilityPlan: Codable, Sendable {
         let is32 = image?.architecture == .x86
         let host = EngineHost.current
         var capabilities = Set((provider?.graphicsCapabilities ?? []).map(GameRenderer.normalized))
-        if is32 && (native || provider?.usesDirectMetal == true) {
+        if is32 && (native || provider?.usesMullion == true) {
             var separate = [GameRenderer.dx8, .dx9, .dx10, .dx11]
-            if provider?.usesDirectMetal == true && !native { separate.append(.vulkan) }
+            if provider?.usesMullion == true && !native { separate.append(.vulkan) }
             for renderer in separate {
                 capabilities.remove(renderer.capability)
                 if capabilities.contains(renderer.capability + "-x86") { capabilities.insert(renderer.capability) }
@@ -279,7 +279,7 @@ public struct GameCompatibilityPlan: Codable, Sendable {
         }
         func usable(_ renderer: GameRenderer) -> Bool {
             capabilities.contains(renderer.capability)
-                && !(is32 && (native || provider?.usesDirectMetal == true) && renderer == .dx12)
+                && !(is32 && (native || provider?.usesMullion == true) && renderer == .dx12)
                 && provider?.graphicsIssue(for: renderer, on: host) == nil
         }
         let imported = GameRenderer.detected(in: image?.imports ?? [])
@@ -336,7 +336,7 @@ public struct GameCompatibilityPlan: Codable, Sendable {
         if provider != nil && selected != .automatic && !capabilities.contains(selected.capability) {
             if native && !is32 && [.dx9, .vulkan].contains(selected),
                let id = provider?.id, [ExperimentalEngine.compatID, ExperimentalEngine.metalID].contains(id) {
-                warnings.append("\(selected.label) is available with Rosetta + DXMT on macOS 15–27.")
+                warnings.append("\(selected.label) is available with Rosetta + Mullion on macOS 15–27.")
             }
             if preference == .automatic && forced == nil && (known.isEmpty || (is32 && native && selected != .dx12)) {
                 warnings.append("No dedicated \(selected.label) backend. Wine will use its defaults.")
@@ -346,7 +346,7 @@ public struct GameCompatibilityPlan: Codable, Sendable {
         if is32 && native {
             if provider?.hasOriginalAlphaHost == true || provider?.id == ExperimentalEngine.metalID ||
                 provider?.id == ExperimentalEngine.compatID {
-                blockers.append("This 32-bit program needs low-address memory. Select Rosetta + DXMT in Settings on macOS 15–27.")
+                blockers.append("This 32-bit program needs low-address memory. Select Rosetta + Mullion in Settings on macOS 15–27.")
             } else if provider?.registryEntries.contains(where: { $0.value == "libwow64fex.dll" }) != true {
                 blockers.append("The selected ARM64 provider lacks the x86 translator.")
             }
@@ -355,7 +355,7 @@ public struct GameCompatibilityPlan: Codable, Sendable {
                 if selected == .dx12 { blockers.append("The bundled DX12 route requires a 64-bit executable.") }
             }
         }
-        if is32 && provider?.usesDirectMetal == true && !native && selected == .dx12 {
+        if is32 && provider?.usesMullion == true && !native && selected == .dx12 {
             blockers.append("DirectX 12 requires a 64-bit executable.")
         }
         if let image, [.arm64, .arm64ec].contains(image.architecture), provider?.architecture == "x86_64" {
@@ -385,15 +385,15 @@ public struct GameCompatibilityPlan: Codable, Sendable {
         let version = provider.map { $0.id + "/" + $0.version } ?? "unmanaged"
         let tag = SHA256.hash(data: Data(version.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
         var backend = provider != nil && capabilities.contains(selected.capability) ? selected.capability : ""
-        if is32 && (native || provider?.usesDirectMetal == true) && !backend.isEmpty {
+        if is32 && (native || provider?.usesMullion == true) && !backend.isEmpty {
             switch selected {
             case .dx8, .dx9, .dx10, .dx11: backend += "-x86"
-            case .vulkan where provider?.usesDirectMetal == true && !native: backend += "-x86"
+            case .vulkan where provider?.usesMullion == true && !native: backend += "-x86"
             case .dx12: backend = ""
             default: break
             }
         }
-        if !backend.isEmpty, provider?.usesDirectMetal == true, let direct = provider?.graphicsCapabilities.first(where: {
+        if !backend.isEmpty, provider?.usesMullion == true, let direct = provider?.graphicsCapabilities.first(where: {
             GameRenderer.normalized($0) == backend
         }) { backend = direct }
         return Self(executable: image, renderer: selected, selection: reason, backend: backend,

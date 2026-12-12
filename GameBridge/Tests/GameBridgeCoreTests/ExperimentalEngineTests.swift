@@ -16,7 +16,7 @@ final class ExperimentalEngineTests: XCTestCase {
             let game = try XCTUnwrap(GameCatalog.entry(steamID: id)?.profile)
             XCTAssertEqual(GameCatalog.compatibility(for: game, providerID: ExperimentalEngine.id).status, .verified)
             let plain = try GameProfile(steamID: id, title: game.title)
-            for engine in [ExperimentalEngine.metalID, ExperimentalEngine.legacyID, ExperimentalEngine.rosettaDXMTID,
+            for engine in [ExperimentalEngine.metalID, ExperimentalEngine.legacyID,
                            ExperimentalEngine.compatID, "other"] {
                 XCTAssertEqual(GameCatalog.compatibility(for: game, providerID: engine).status, .untested)
                 XCTAssertEqual(GameCatalog.compatibility(for: plain, providerID: engine).status, .untested)
@@ -58,40 +58,6 @@ final class ExperimentalEngineTests: XCTestCase {
         XCTAssertTrue(fixture(String(repeating: "1", count: 64)).compatibilityIssues(on: old).isEmpty)
     }
 
-    func testRosettaDXMTRequiresBothArchitecturesAndKeepsItsOwnEnvironment() throws {
-        let root = try workspace()
-        let id = ExperimentalEngine.rosettaDXMTID
-        let files = DirectMetal.files(rosetta: true, dxmt: true)
-        XCTAssertEqual(files.count, 9)
-        XCTAssertFalse(files.keys.contains { $0.contains("d3d12") || $0.hasPrefix("nv") })
-        for path in Array(files.values) + ["wine/bin/wine", "wine/bin/wineserver"] + RosettaSupport.requiredFiles {
-            let file = root.appendingPathComponent(path)
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data(path.utf8).write(to: file)
-            XCTAssertEqual(chmod(file.path, 0o755), 0)
-        }
-        let manifest = try ExperimentalEngine.makeManifest(for: id, at: root)
-        XCTAssertTrue(manifest.rosettaRequired)
-        XCTAssertFalse(manifest.usesMullion)
-        XCTAssertEqual(manifest.prefixComponents.count, 8)
-        XCTAssertTrue(manifest.graphicsCapabilities.contains("dxmt-d3d11-metal-x86"))
-        XCTAssertTrue(Set(manifest.graphicsCapabilities).isSuperset(of: RosettaSupport.capabilities))
-        XCTAssertFalse(EngineCheckProbe.selected(for: id).contains(.readback12))
-        XCTAssertTrue(EngineCheckProbe.selected(for: id).contains(.present11x86))
-        try JSONEncoder().encode(manifest).write(to: root.appendingPathComponent("provider.json"))
-        let paths = BridgePaths(root: root, providerRoot: root)
-        let plan = try GameCompatibilityPlan.steam(PoE2Setup.profile, paths: paths)
-        XCTAssertEqual(plan.backend, "dxmt-d3d11-metal")
-        XCTAssertFalse(plan.arguments.contains("--enable-dx12-pso-cache"))
-        XCTAssertEqual(paths.prefix.lastPathComponent, id)
-        let driver = root.appendingPathComponent(RosettaSupport.driver)
-        try FileManager.default.removeItem(at: driver)
-        XCTAssertThrowsError(try ExperimentalEngine.makeManifest(for: id, at: root))
-        try Data(RosettaSupport.driver.utf8).write(to: driver)
-        try FileManager.default.removeItem(at: root.appendingPathComponent("wine/lib/wine/i386-windows/d3d11.dll"))
-        XCTAssertThrowsError(try ExperimentalEngine.makeManifest(for: id, at: root))
-    }
-
     func testRosettaSupportRequiresIntactToolsInsideTheAppAndAnUnredirectedStage() throws {
         let folder = try workspace()
         func resource(_ name: String) throws -> URL {
@@ -102,9 +68,8 @@ final class ExperimentalEngineTests: XCTestCase {
             return url
         }
         let decoder = try resource("MacOS/gamebridge-unpack")
-        let driver = try resource("Resources/WineHost/winemac-x86_64.so")
         let receipt = folder.appendingPathComponent("Resources/distribution-inventory.json")
-        let hashes = ["windowSHA256": try Download.sha256(driver), "decoderSHA256": try Download.sha256(decoder)]
+        let hashes = ["decoderSHA256": try Download.sha256(decoder)]
         try JSONEncoder().encode(["rosettaTools": hashes]).write(to: receipt)
         XCTAssertNoThrow(try RosettaSupport(contents: folder))
         XCTAssertThrowsError(try RosettaSupport(contents: nil))
@@ -115,7 +80,7 @@ final class ExperimentalEngineTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("lib/libMoltenVK.dylib").path))
         try Data([1]).write(to: decoder)
         XCTAssertThrowsError(try RosettaSupport(contents: folder))
-        XCTAssertThrowsError(try DirectMetal.stageFile(driver, at: "../winemac.so", in: provider))
+        XCTAssertThrowsError(try DirectMetal.stageFile(decoder, at: "../winemac.so", in: provider))
     }
 
     func testHostRequiresExactlyFiveVerifiedRegularFiles() throws {
@@ -183,6 +148,17 @@ final class ExperimentalEngineTests: XCTestCase {
             let paths = BridgePaths(root: root, providerRoot: root)
             let plan = try GameCompatibilityPlan.steam(PoE2Setup.profile, paths: paths)
             XCTAssertEqual(plan.backend, "mullion-d3d12-metal")
+            XCTAssertEqual(paths.prefix.lastPathComponent, id)
+            if legacy {
+                XCTAssertTrue(Set(manifest.graphicsCapabilities).isSuperset(of: RosettaSupport.capabilities))
+                XCTAssertTrue(EngineCheckProbe.selected(for: id).contains(.present11x86))
+                for path in [RosettaSupport.driver, "wine/lib/wine/i386-windows/d3d11.dll"] {
+                    let item = root.appendingPathComponent(path)
+                    try FileManager.default.removeItem(at: item)
+                    XCTAssertThrowsError(try ExperimentalEngine.makeManifest(for: id, at: root))
+                    try Data(path.utf8).write(to: item)
+                }
+            }
             XCTAssertTrue(plan.overrides(for: manifest).isEmpty)
             let command = CommandPlan.plannedGame(paths, profile: PoE2Setup.profile, plan: plan, install: false)
             for key in ["VK_DRIVER_FILES", "VKD3D_SHADER_CACHE_PATH", "DXMT_FRAME_TELEMETRY_PATH",

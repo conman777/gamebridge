@@ -65,11 +65,27 @@ class CompatibilityLabTests(unittest.TestCase):
     def test_presentation_requires_exact_frame_and_bitness_markers(self):
         present = "PASS present dx11 bits=64 frames=4"
         self.assertEqual(lab.read_metrics("present11", present)["frames"], 4)
+        dx12 = "PASS present dx12 bits=64 frames=4 pixels=61440"
+        self.assertEqual(lab.read_metrics("present12", dx12), {"frames": 4, "pixels": 61440})
+        for invalid in [present, dx12.replace("61440", "61439"), dx12 + "0"]:
+            with self.assertRaises(ValueError):
+                lab.read_metrics("present12", invalid)
         for invalid in [present + "0", present.replace("64", "32"), "PASS readback dx11 bits=64 pixels=153"]:
             with self.assertRaises(ValueError):
                 lab.read_metrics("present11", invalid)
         with self.assertRaises(ValueError):
             lab.read_metrics("readback11", "PASS readback dx11 bits=64 pixels=1530 feature=0xb000")
+
+    def test_vulkan_and_legacy_readback_require_complete_results(self):
+        marker = "PASS vulkan bits=32 devices="
+        self.assertEqual(lab.read_metrics("wine-vulkan-x86", marker + "1\r\n"), {"devices": 1})
+        for value in ("", "0", "1abc", "4294967296"):
+            with self.assertRaises(ValueError):
+                lab.read_metrics("wine-vulkan-x86", marker + value)
+        with self.assertRaises(ValueError):
+            lab.read_metrics("wine-vulkan", marker + "1")
+        with self.assertRaises(ValueError):
+            lab.read_metrics("dx9-x64", "PASS dx9 readback bits=64 pixels=40960")
 
     def test_dx12_without_upscaling_cannot_pass_the_metalfx_case(self):
         text = ("[d3d12-scene] Render 2560x1440 | xess=OFF\n"

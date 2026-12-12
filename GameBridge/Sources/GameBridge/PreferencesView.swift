@@ -67,6 +67,9 @@ struct PreferencesView: View {
                         if let reason = ExperimentalEngine.installationIssue(draft.providerID) { issueText(reason) }
                         else if let warning = ExperimentalEngine.graphicsWarning(draft.providerID) { issueText(warning) }
                         if draft.providerID != model.settings.providerID || model.settings.runtimeRootPath != nil {
+                            if let result = model.lastCheck(for: draft.providerID) {
+                                Text("Last check this session · " + result.summary).font(.callout)
+                            }
                             Text("Save to switch. Each engine has its own Windows environment and Steam installation. Existing files stay in place.")
                                 .font(.callout).fixedSize(horizontal: false, vertical: true)
                         }

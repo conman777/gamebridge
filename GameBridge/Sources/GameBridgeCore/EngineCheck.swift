@@ -25,9 +25,37 @@ public struct EngineCheckReport: Codable, Sendable {
     }
     /// A synthetic check is evidence for the exact engine, API and bitness
     /// tested. It must never mark a game as working or take away Launch.
-    public func warning(for plan: GameCompatibilityPlan) -> String? {
+    public func warning(for plan: GameCompatibilityPlan, alternatives: [EngineCheckReport] = []) -> String? {
         guard provider == plan.providerID, version == plan.providerVersion else { return nil }
-        return warning(renderer: plan.renderer, architecture: plan.executable?.architecture)
+        guard let issue = warning(renderer: plan.renderer, architecture: plan.executable?.architecture) else { return nil }
+        if let other = testedAlternative(renderer: plan.renderer, architecture: plan.executable?.architecture,
+                                         among: alternatives) {
+            return issue + " \(ExperimentalEngine.name(other)) passed the matching checks on this Mac. It has its own Windows installation."
+        }
+        return issue
+    }
+
+    // Only suggest an engine tested with the same guest bitness. An offscreen
+    // texture, a device query or a DLL load alone cannot establish presentation.
+    func testedAlternative(renderer: GameRenderer, architecture: WindowsExecutable.Architecture?,
+                           among reports: [EngineCheckReport]) -> String? {
+        guard architecture == .x86 || architecture == .x64 else { return nil }
+        let x86 = architecture == .x86
+        let required: [EngineCheckProbe]
+        switch renderer {
+        case .dx8 where x86: required = [.wow64, .dx8]
+        case .dx9: required = x86 ? [.wow64, .dx9] : [.platform, .dx9x64]
+        case .dx11: required = x86 ? [.wow64, .readback11x86, .present11x86] : [.platform, .readback11, .present11]
+        default: return nil
+        }
+        return reports.first { other in
+            guard other.provider != provider, other.macOS == macOS, other.schemaVersion == schemaVersion,
+                  !other.gameplayVerified, other.metalDeviceAvailable else { return false }
+            let selected = EngineCheckProbe.selected(for: other.provider)
+            return required.allSatisfy { probe in
+                selected.contains(probe) && other.checks.first { $0.id == probe.rawValue }?.state == .passed
+            }
+        }?.provider
     }
 
     func warning(renderer: GameRenderer, architecture: WindowsExecutable.Architecture?) -> String? {
@@ -98,8 +126,6 @@ enum EngineCheckProbe: String, CaseIterable {
     static func selected(for provider: String) -> [Self] {
         switch provider {
         case ExperimentalEngine.legacyID: return allCases
-        case ExperimentalEngine.rosettaDXMTID:
-            return allCases.filter { ![.modules, .modules32, .readback12].contains($0) }
         case ExperimentalEngine.metalID: return [.platform, .modules, .dx10, .readback11, .present11, .readback12]
         case ExperimentalEngine.compatID: return [.platform, .dx10, .readback11, .present11]
         default: return []
@@ -154,7 +180,7 @@ enum EngineCheckProbe: String, CaseIterable {
     /// Return fixed text or a validated Windows result code, never log fragments.
     func failure(_ log: String, exitCode: Int32?) -> EngineCheckReport.Entry {
         if log.contains("setMeshBytes:length:atIndex:") && log.contains("unrecognized selector") {
-            return result(.failed, "The Metal driver lacks mesh commands. Try " + (is32 ? "Rosetta" : "FEX") + " + DXMT.")
+            return result(.failed, "The Metal driver lacks mesh commands. " + (is32 ? "32-bit windowed rendering needs a supported GPU." : "Try FEX + DXMT."))
         }
         if self == .readback12 && log.contains("Failed to create MTLResidencySet") {
             return result(.failed, "Metal could not allocate a residency set. Try DirectX 11 if the game supports it.")
@@ -254,7 +280,7 @@ extension BridgeService {
                 }
                 if manifest.usesMullion, probe == .present11 || probe == .present11x86,
                    let device, !EngineCheckProbe.supportsMeshBytes(device) {
-                    let suggestion = manifest.rosettaRequired ? "Try Rosetta + DXMT." : "Try FEX + DXMT."
+                    let suggestion = probe.is32 ? "32-bit windowed rendering needs a supported GPU." : "Try FEX + DXMT."
                     entries.append(probe.result(.skipped, "Metal mesh support is limited. " + suggestion))
                     continue
                 }
@@ -283,6 +309,10 @@ extension BridgeService {
         }
         await isolated.finishDiagnostic()
         try Task.checkCancellation()
+        progress(.init(phase: "Rechecking engine files…"))
+        guard try requireReadyRuntime() == manifest else {
+            throw BridgeError("The engine changed during the check. Inspect the engine before launching a game.")
+        }
         return EngineCheckReport(schemaVersion: 1, provider: manifest.id,
             version: EngineProviderManifest.validIdentifier(manifest.version) ? manifest.version : "custom",
             macOS: EngineHost.current.osVersion, metalDeviceAvailable: device != nil, gameplayVerified: false, checks: entries)

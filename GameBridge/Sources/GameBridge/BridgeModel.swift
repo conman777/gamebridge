@@ -37,6 +37,13 @@ import GameBridgeCore
     @Published var runtimeIssues: [String] = []
     @Published var runtimeInspectionDate: Date?
     @Published private(set) var engineCheck: EngineCheckReport?
+    // Reports stay on this Mac and expire when the app closes. Only restore the
+    // active report after the selected provider has passed integrity checks.
+    private var sessionChecks: [String: EngineCheckReport] = [:]
+    func lastCheck(for id: String) -> EngineCheckReport? { sessionChecks[id] }
+    func checkWarning(for plan: GameCompatibilityPlan) -> String? {
+        engineCheck?.warning(for: plan, alternatives: ExperimentalEngine.choices.compactMap { sessionChecks[$0] })
+    }
     @Published var runtimeInspecting = false
     @Published var prefixReady = false
     @Published private(set) var prefixOwnershipIssue: String?
@@ -179,15 +186,16 @@ import GameBridgeCore
             try self.requireLaunchPermission()
             let generation = self.operationGeneration
             let worker = Task.detached(priority: .utility) { [weak self] in
-                try PoE2Setup.prepare(paths: current, source: source) { [weak self] count in
+                return try PoE2Setup.prepare(paths: current, source: source) { [weak self] count in
                     Task { @MainActor [weak self] in
                         self?.updateProgress(.init(phase: "Cloned " + String(count) + " shared files…"), generation: generation)
                     }
                 }
             }
-            try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+            let staged = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
             self.poe2Staged = true
-            self.record("Shared files prepared. Choose Install in Steam and keep the default C: library.", operation: "Path of Exile 2")
+            let size = ByteCountFormatter.string(fromByteCount: staged.bytes, countStyle: .file)
+            self.record("Prepared \(staged.files) files (\(size)). Choose Install in Windows Steam and keep the default C: library. Steam will check what it can reuse.", operation: "Path of Exile 2")
         }
     }
 
@@ -525,6 +533,7 @@ import GameBridgeCore
         inspectionTask?.cancel()
         let generation = UUID(); inspectionGeneration = generation
         let currentService = service
+        engineCheck = nil
         readiness = false; runtimeVersion = nil; runtimeState = "Inspecting files"; runtimeInspecting = true
         inspectionTask = Task {
             let worker = Task.detached(priority: .utility) { currentService.runtimeInspection() }
@@ -538,6 +547,14 @@ import GameBridgeCore
             self.runtimeState = inspection.state.rawValue.capitalized
             self.runtimeIssues = inspection.issues
             self.readiness = inspection.canLaunch(allowExperimentalProviders: currentService.policy.allowExperimentalProviders)
+            if self.usesManagedEngine, let previous = self.sessionChecks[self.settings.providerID] {
+                if self.readiness, let manifest = inspection.manifest, previous.provider == manifest.id,
+                   previous.version == manifest.version, previous.macOS == EngineHost.current.osVersion {
+                    self.engineCheck = previous
+                } else {
+                    self.sessionChecks[self.settings.providerID] = nil
+                }
+            }
             self.runtimeInspectionDate = Date(); self.runtimeInspecting = false; self.inspectionTask = nil
             if recordResult { self.record("Runtime files inspected. No runtime was started.", operation: "Inspect runtime") }
         }
@@ -555,6 +572,7 @@ import GameBridgeCore
         }
         let activeService = service
         engineCheck = nil
+        sessionChecks[settings.providerID] = nil
         perform("Checking Windows support…") {
             try self.requireLaunchPermission()
             let generation = self.operationGeneration
@@ -562,6 +580,7 @@ import GameBridgeCore
                 Task { @MainActor [weak self] in self?.updateProgress(progress, generation: generation) }
             }
             try Task.checkCancellation()
+            self.sessionChecks[result.provider] = result
             self.engineCheck = result
             self.record(result.summary, operation: "Windows support check",
                         severity: result.checks.allSatisfy { $0.state == .passed } ? .info : .warning)
@@ -918,7 +937,7 @@ import GameBridgeCore
         }
         try settingsStore.save(proposed)
         settings = proposed; art.removeAll(); refresh()
-        if providerChanged { engineCheck = nil; requestRuntimeInspection() }
+        if providerChanged { requestRuntimeInspection() }
         record("Settings saved.", operation: "Settings")
     }
     private func providerSettingsChanged(from previous: BridgeSettings, to proposed: BridgeSettings) -> Bool {

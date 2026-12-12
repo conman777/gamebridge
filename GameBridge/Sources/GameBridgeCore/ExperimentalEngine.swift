@@ -8,9 +8,7 @@ public enum ExperimentalEngine {
     public static let compatID = "native-wine-fex-compat"
     public static let metalID = "native-wine-fex-mullion"
     public static let legacyID = "wine-rosetta-mullion"
-    public static let rosettaDXMTID = "wine-rosetta-dxmt"
-    public static let choices = [metalID, compatID, rosettaDXMTID, legacyID, id]
-    static func usesRosetta(_ providerID: String) -> Bool { providerID == legacyID || providerID == rosettaDXMTID }
+    public static let choices = [metalID, compatID, legacyID, id]
     private static let archive = URL(string: "https://github.com/conman777/gamebridge/releases/download/v0.3.0-alpha.1/GameBridge-0.3.0-alpha.1-arm64.zip")!
     private static let digest = "9f32e5021e1cfe1e2b468fbd1b2c0d5ef6e7793bc9e8899b9644d0f73544ddf3"
     private static let original = "68a705a29f7b869b6023222bb988bdfb4cb69cb2bf09b2844c070b7892ae4bdc"
@@ -27,7 +25,6 @@ public enum ExperimentalEngine {
         case compatID: return "FEX + DXMT"
         case metalID: return "FEX + Mullion"
         case legacyID: return "Rosetta + Mullion"
-        case rosettaDXMTID: return "Rosetta + DXMT"
         case id: return "Original alpha"
         default: return providerID
         }
@@ -37,7 +34,6 @@ public enum ExperimentalEngine {
         switch providerID {
         case compatID: return "64-bit · DirectX 10–11 · macOS 14+ · 516 MB"
         case metalID: return "64-bit · DirectX 10–12 · macOS 15+ · 558 MB"
-        case rosettaDXMTID: return "32-bit DirectX 8–11 and 64-bit DirectX 9–11 · macOS 15–27 · 247 MB"
         case legacyID: return "32-bit DirectX 8–11 and 64-bit DirectX 9–12 · macOS 15–27 · 255 MB"
         case id: return "Original DXMT and Vulkan engine · macOS 27.2+ · 516 MB"
         default: return ""
@@ -46,8 +42,7 @@ public enum ExperimentalEngine {
 
     public static func graphicsWarning(_ providerID: String, on host: EngineHost = .current) -> String? {
         guard [metalID, legacyID].contains(providerID), host.appleFamily7 == false else { return nil }
-        let suggestion = providerID == legacyID ? name(rosettaDXMTID) : name(compatID)
-        return "This GPU may lack Metal mesh commands. For DirectX 10 or 11, try " + suggestion + "."
+        return "This GPU may lack Metal mesh commands. For 64-bit DirectX 10 or 11, try FEX + DXMT."
     }
 
     public static func installationIssue(_ providerID: String, on host: EngineHost = .current) -> String? {
@@ -58,10 +53,10 @@ public enum ExperimentalEngine {
         if providerID == id && version.lexicographicallyPrecedes([27, 2, 0]) {
             return "The original alpha targets macOS 27.2. Choose " + name(recommended(on: host)) + " in Settings."
         }
-        if (usesRosetta(providerID) || providerID == metalID) && version[0] < 15 {
+        if (providerID == legacyID || providerID == metalID) && version[0] < 15 {
             return "This engine requires macOS 15 or newer. Choose FEX + DXMT in Settings."
         }
-        if usesRosetta(providerID) {
+        if providerID == legacyID {
             if version[0] >= 28 { return "GameBridge's Rosetta engine requires macOS 15 through 27." }
             if !host.rosettaInstalled { return "Rosetta is missing. Install it using Apple's macOS prompt for Intel apps." }
         }
@@ -94,7 +89,7 @@ public enum ExperimentalEngine {
         try fm.createDirectory(at: stage, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: stage) }
         let provider = stage.appendingPathComponent("provider")
-        let legacy = usesRosetta(providerID)
+        let legacy = providerID == legacyID
         if legacy {
             let support = try RosettaSupport(contents: contents)
             let wine = stage.appendingPathComponent("staging")
@@ -104,7 +99,7 @@ public enum ExperimentalEngine {
             try fm.createDirectory(at: provider, withIntermediateDirectories: false)
             try fm.moveItem(at: wine.appendingPathComponent(RuntimeSpec.bundleName + "/Contents/Resources/wine"),
                             to: provider.appendingPathComponent("wine"))
-            try await support.install(at: stage, provider: provider, dxmt: providerID == rosettaDXMTID, progress: progress)
+            try await support.install(at: stage, provider: provider, progress: progress)
         } else {
             let host = providerID == id ? nil : try verifiedHost(at: hostFiles)
             let original = try await alpha(in: stage, root: root, progress: progress)
@@ -116,8 +111,7 @@ public enum ExperimentalEngine {
             }
         }
         if providerID == metalID || legacy {
-            try await DirectMetal.install(at: stage, provider: provider, rosetta: legacy,
-                                          dxmt: providerID == rosettaDXMTID, progress: progress)
+            try await DirectMetal.install(at: stage, provider: provider, rosetta: legacy, progress: progress)
         }
         progress(.init(phase: "Verifying engine files…"))
         if providerID != id {
@@ -208,7 +202,7 @@ public enum ExperimentalEngine {
 
     static func makeManifest(for providerID: String, at directory: URL) throws -> EngineProviderManifest {
         let engine = EngineProvider(root: directory)
-        let legacy = usesRosetta(providerID)
+        let legacy = providerID == legacyID
         let dxmt = providerID == compatID
         let components = try engine.inventoriedFiles().map { path -> EngineComponent in
             try Task.checkCancellation()
@@ -236,11 +230,10 @@ public enum ExperimentalEngine {
             prefix += DirectMetal.common.map { .init(sourcePath: "dxmt/aarch64-windows/" + $0,
                                                        targetPath: "drive_c/windows/system32/" + $0) }
         } else {
-            prefix += DirectMetal.libraries(rosetta: legacy, dxmt: providerID == rosettaDXMTID)
+            prefix += DirectMetal.libraries(rosetta: legacy)
         }
         let version: String
         switch providerID {
-        case rosettaDXMTID: version = "11.18-dxmt.0.81"
         case legacyID: version = "11.18-mullion.0.5"
         case compatID: version = "0.3.19-compat.dxmt"
         case metalID: version = "0.3.19-mullion.0.5"
@@ -251,7 +244,7 @@ public enum ExperimentalEngine {
             rosettaRequired: legacy, wineRelativePath: "wine/bin/wine", wineserverRelativePath: "wine/bin/wineserver",
             components: components, sourceURL: "https://github.com/conman777/gamebridge/tree/development/windows-compatibility",
             licenseRelativePaths: licenses, experimental: true, environment: environment, relativeEnvironment: relatives,
-            graphicsCapabilities: dxmt ? ["dxmt-d3d10-metal", "dxmt-d3d11-metal"] : DirectMetal.capabilities(rosetta: legacy, dxmt: providerID == rosettaDXMTID),
+            graphicsCapabilities: dxmt ? ["dxmt-d3d10-metal", "dxmt-d3d11-metal"] : DirectMetal.capabilities(rosetta: legacy),
             prefixComponents: prefix, registryEntries: registry).validated()
     }
 }

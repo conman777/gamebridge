@@ -49,7 +49,7 @@ class ReleaseTests(unittest.TestCase):
             archive.assert_not_called()
             child.assert_not_called()
 
-    def test_window_driver_and_decoder_have_distinct_required_architectures(self):
+    def test_decoder_requires_a_signed_arm64_executable_with_a_known_digest(self):
         def fixture(name, cpu, kind):
             file = self.root / 'Contents' / name
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -57,17 +57,16 @@ class ReleaseTests(unittest.TestCase):
             file.write_bytes(data)
             file.chmod(0o755)
             return hashlib.sha256(data).hexdigest()
-        driver = 'Resources/WineHost/winemac-x86_64.so'
         decoder = 'MacOS/gamebridge-unpack'
-        receipt = {'zstdSourceSHA256': ZSTD_SHA256, 'windowSHA256': fixture(driver, 0x01000007, 6),
+        receipt = {'zstdSourceSHA256': ZSTD_SHA256,
                    'decoderSHA256': fixture(decoder, 0x0100000c, 2)}
         with patch('subprocess.run') as codesign:
-            self.assertEqual(len(validate_rosetta_tools(self.root, {'rosettaTools': receipt})), 2)
-            self.assertEqual(codesign.call_count, 2)
-            wrong = fixture(driver, 0x0100000c, 6)
+            self.assertEqual(len(validate_rosetta_tools(self.root, {'rosettaTools': receipt})), 1)
+            self.assertEqual(codesign.call_count, 1)
+            wrong = fixture(decoder, 0x01000007, 2)
             with self.assertRaisesRegex(ReleaseError, 'Invalid optional'):
                 validate_rosetta_tools(self.root, {'rosettaTools': receipt})
-            receipt['windowSHA256'] = wrong
+            receipt['decoderSHA256'] = wrong
             with self.assertRaisesRegex(ReleaseError, 'Incompatible'):
                 validate_rosetta_tools(self.root, {'rosettaTools': receipt})
 

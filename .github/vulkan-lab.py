@@ -21,7 +21,7 @@ def main():
     variants = {
         'wined3d': ['wine-vulkan', 'wine-vulkan-x86'] + common,
         'dxvk': ['dx8', 'dx9', 'dx9-x64'] + common,
-        'vkd3d-proton': ['readback12'],
+        'vkd3d-proton': ['readback12', 'present12'],
     }
     observations = {'gameplayVerified': False, 'engines': {}}
     receipt = root / 'observations.json'

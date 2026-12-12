@@ -40,43 +40,13 @@ jobs:
           path: ${{ runner.temp }}/Interface/*.png
           retention-days: 3
           if-no-files-found: error
-  window-driver:
-    runs-on: macos-15
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - name: Verify Rosetta and fetch the compiler
-        run: |
-          /usr/bin/arch -x86_64 /usr/bin/uname -m
-          curl -fLsS --retry 3 --max-time 180 -o "$RUNNER_TEMP/llvm-mingw.tar.xz" https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/llvm-mingw-20261202-ucrt-macos-universal.tar.xz
-          echo "cbf33e0d169989c45f250c01e22f6db85471def1c53474a9b408419de2f2e4fa  $RUNNER_TEMP/llvm-mingw.tar.xz" | shasum -a 256 -c -
-          mkdir "$RUNNER_TEMP/mingw"
-          tar -xf "$RUNNER_TEMP/llvm-mingw.tar.xz" --strip-components=1 -C "$RUNNER_TEMP/mingw"
-      - name: Rebuild the Wine 11.18 window bridge for DXMT
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_INSTALL_CLEANUP: '1'
-        run: |
-          curl -fLsS --max-time 180 --retry 3 -o "$RUNNER_TEMP/wine.tar.gz" https://codeload.github.com/wine-mirror/wine/tar.gz/7b3fff76fa5178f6ce0141b2c776afa2a822f101
-          test -x "$(brew --prefix bison)/bin/bison" || brew install bison
-          python3 EnginePrototype/wine-fex/build-compat-host.py --rosetta --archive "$RUNNER_TEMP/wine.tar.gz" \
-            --mingw "$RUNNER_TEMP/mingw/bin" --bison "$(brew --prefix bison)/bin" \
-            --freetype "$(brew --prefix freetype)" --output "$RUNNER_TEMP/intel"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: wine-window
-          path: ${{ runner.temp }}/intel/winemac.so
-          if-no-files-found: error
-          retention-days: 1
   packaged-macos-15:
     needs: windows
     runs-on: macos-15
     strategy:
       fail-fast: false
       matrix:
-        engine: [wine-rosetta-mullion, wine-rosetta-dxmt, native-wine-fex-compat, native-wine-fex-mullion]
+        engine: [wine-rosetta-mullion, native-wine-fex-compat, native-wine-fex-mullion]
     env:
       ENGINE_ID: ${{ matrix.engine }}
     timeout-minutes: 18
@@ -128,17 +98,12 @@ jobs:
                   raise SystemExit('Wrong launch plan for ' + name + ': ' + str(plan))
           PY
   windows:
-    needs: window-driver
     runs-on: macos-26
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: wine-window
-          path: ${{ runner.temp }}/intel
       - name: Host and diagnostic
         run: |
           sw_vers
@@ -174,8 +139,7 @@ jobs:
       - name: Validate the experimental app, source archive and installed engine
         run: |
           curl -fLsS --retry 3 --max-time 90 --max-filesize 2600000 -o "$RUNNER_TEMP/zstd.tar.gz" https://github.com/meta/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz
-          codesign --verify --strict "$RUNNER_TEMP/intel/winemac.so"
-          python3 Release/package_experimental.py --rosetta-build "$RUNNER_TEMP/intel" --zstd-archive "$RUNNER_TEMP/zstd.tar.gz" \
+          python3 Release/package_experimental.py --zstd-archive "$RUNNER_TEMP/zstd.tar.gz" \
             --host-build "$RUNNER_TEMP/compat" --toolchain "$RUNNER_TEMP/mingw/bin" --wine-archive "$RUNNER_TEMP/wine.tar.gz"
           cd dist/experimental
           shasum -a 256 -c GameBridge-*.zip.sha256
