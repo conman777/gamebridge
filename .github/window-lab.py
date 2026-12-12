@@ -53,50 +53,40 @@ env.update(WINEPREFIX=str(prefix), PATH='/usr/bin:/bin:/usr/sbin:/sbin', WINEDEB
            FEX_HALFBARRIERTSOENABLED='1', FEX_X87REDUCEDPRECISION='1')
 # Keep the shipped test unchanged. A pass still needs all four signatures.
 
-# Instrument the fixture's vertex constant table. It has exactly one float4
-# binding and a single table entry. These copies only apply to that fixture.
-for index, mode in enumerate(('inspect', 'bytes', 'copy-constant', 'snapshot-table', 'bind-copy', 'managed-constant')):
+
+for index, mode in enumerate(('reference', 'rebind', 'double', 'bytes', 'whole')):
     print('VARIANT', mode, flush=True)
-    candidate = '#define MODE ' + str(index) + '\n' + code
+    candidate = '#import <objc/runtime.h>\n#define MODE ' + str(index) + '\nstatic char gbTableKey;\n' + code
     candidate = candidate.replace('struct unixcall_mtldevice_newbuffer *params = obj;',
         'static int printed; if (!printed++) fprintf(stderr, "TEST_DRIVER ' + mode + '\\n");\n  struct unixcall_mtldevice_newbuffer *params = obj;', 1)
-    start = '    switch ((enum WMTRenderCommandType)next->type) {'
-    candidate = candidate.replace(start, '''    static _Thread_local id<MTLBuffer> table, data;
-''' + start)
     bind = '      [encoder setVertexBuffer:(id<MTLBuffer>)body->buffer offset:body->offset atIndex:body->index];'
-    candidate = candidate.replace(bind, '''      if (body->index == 29) table = (id<MTLBuffer>)body->buffer;
-''' + bind)
-    marker = '      [encoder useResource:(id<MTLResource>)body->resource\n'
-    candidate = candidate.replace(marker, r'''      if ([(id)body->resource respondsToSelector:@selector(contents)] && (body->stages & MTLRenderStageVertex)) {
-        data = (id<MTLBuffer>)body->resource;
-        fprintf(stderr, "DATA length=%lu mode=%lu read=%d\n", data.length, data.storageMode, (int)body->usage);
+    candidate = candidate.replace(bind, '''      if (body->index == 29) {
+        objc_setAssociatedObject(encoder, &gbTableKey, (id)body->buffer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
       }
-''' + marker)
+''' + bind)
     offset = '      [encoder setVertexBufferOffset:body->offset atIndex:body->index];'
-    candidate = candidate.replace(offset, r'''      if (body->index == 29 && table && table.contents && body->offset+8 <= table.length) {
-        uint64_t address = *(uint64_t *)((char *)table.contents + body->offset);
-        BOOL matched = data && data.contents && address >= data.gpuAddress &&
-                       address-data.gpuAddress+16 <= data.length;
-        void *cpu = matched ? (char *)data.contents + (address-data.gpuAddress) : NULL;
-        fprintf(stderr, "TABLE %lu matched=%d offset=%llu clock=%.2f\n", (unsigned long)body->offset,
-                matched, matched ? address-data.gpuAddress : 0ull, matched ? *(float *)cpu : -1.0f);
-        if (MODE != 0 && matched) {
-          id<MTLBuffer> fresh = nil;
-          if (MODE == 2 || MODE == 4 || MODE == 5) {
-            fresh = [encoder.device newBufferWithBytes:cpu length:16
-                  options:MODE == 5 ? MTLResourceStorageModeManaged : MTLResourceStorageModeShared];
-            [encoder useResource:fresh usage:MTLResourceUsageRead stages:MTLRenderStageVertex];
-            address = fresh.gpuAddress;
+    candidate = candidate.replace(offset, r'''      if (body->index == 29) {
+        id<MTLBuffer> table = objc_getAssociatedObject(encoder, &gbTableKey);
+        if (table && table.contents && body->offset < table.length) {
+          NSUInteger length = MIN(table.length - body->offset, 14 * sizeof(uint64_t));
+          fprintf(stderr, "TABLE offset=%lu size=%lu\n", (unsigned long)body->offset, (unsigned long)length);
+          if (MODE == 1) {
+            [encoder setVertexBuffer:table offset:body->offset atIndex:body->index];
+            break;
           }
-          if (MODE == 3 || MODE == 4) {
-            id<MTLBuffer> temp = [encoder.device newBufferWithBytes:&address length:8 options:MTLResourceStorageModeShared];
-            [encoder setVertexBuffer:temp offset:0 atIndex:29];
-            [temp release];
-          } else {
-            [encoder setVertexBytes:&address length:8 atIndex:29];
+          if (MODE == 2)
+            [encoder setVertexBufferOffset:body->offset atIndex:body->index];
+          if (MODE == 3) {
+            [encoder setVertexBytes:(char *)table.contents+body->offset length:length atIndex:body->index];
+            break;
           }
-          [fresh release];
-          break;
+          if (MODE == 4) {
+            id<MTLBuffer> snapshot = [encoder.device newBufferWithBytes:(char *)table.contents+body->offset
+                                                length:length options:MTLResourceStorageModeShared];
+            [encoder setVertexBuffer:snapshot offset:0 atIndex:body->index];
+            [snapshot release];
+            break;
+          }
         }
       }
 ''' + offset)
@@ -114,7 +104,7 @@ for index, mode in enumerate(('inspect', 'bytes', 'copy-constant', 'snapshot-tab
                     '-change', '@loader_path/ntdll.so', '@loader_path/../../wine/lib/wine/aarch64-unix/ntdll.so',
                     binary], check=True)
     subprocess.run(['codesign', '--force', '--sign', '-', '--timestamp=none', binary], check=True)
-    if mode == 'inspect':
+    if mode == 'reference':
         subprocess.run(['otool', '-L', binary], check=True)
     try:
         proc = subprocess.run([env['WINELOADER'], fixtures/'present11.exe'], env=env, cwd=scratch,
