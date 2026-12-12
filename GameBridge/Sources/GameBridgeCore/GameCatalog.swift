@@ -24,9 +24,9 @@ public struct GameCatalogEntry: Identifiable, Equatable {
 public enum GameCatalog {
     public static let starterGames: [GameCatalogEntry] = [
         entry("730", "Counter-Strike 2", genre: "Competitive shooter", tags: ["Multiplayer", "DirectX 11", "VAC"],
-              note: "Steam lists DirectX 11 and VAC. Native-engine browser rendering and official online play await testing. The CS2 profile keeps its 120 FPS cap."),
-        entry("2694490", "Path of Exile 2", genre: "Action RPG", tags: ["DirectX 11 or Vulkan"],
-              note: "Select DirectX 11 or Vulkan in the game settings."),
+              note: "The DirectX 11 profile uses a 120 FPS cap. Official online play has been recorded on M5."),
+        entry("2694490", "Path of Exile 2", genre: "Action RPG", tags: ["DirectX 12", "DirectX 11", "Vulkan"],
+              note: "The M5 gameplay report used DirectX 12. Match the graphics preference to the renderer selected in the game."),
         entry("578080", "PUBG: BATTLEGROUNDS", genre: "Battle royale", tags: ["Multiplayer", "Kernel anti-cheat"],
               note: "Steam lists kernel-level KRAFTON Security Services anti-cheat. GameBridge has no verified compatible multiplayer path; publisher requirements must be reviewed before testing."),
         entry("1245620", "ELDEN RING", genre: "Action RPG", tags: ["DirectX 12", "Easy Anti-Cheat"],
@@ -118,15 +118,15 @@ public enum GameCatalog {
         case "271590":
             return ["dxmt-d3d10-metal", "dxmt-d3d11-metal"]
         case "1245620", "3240220", "2246340", "990080", "1091500":
-            return ["dxmt-d3d12-metal"]
+            return ["vkd3d-d3d12-metal"]
         case "582010":
-            return ["dxmt-d3d11-metal", "dxmt-d3d12-metal"]
+            return ["dxmt-d3d11-metal", "vkd3d-d3d12-metal"]
         case "1174180":
-            return ["dxmt-d3d12-metal", "vulkan-metal"]
+            return ["vkd3d-d3d12-metal", "vulkan-metal"]
         case "2694490":
-            return ["dxmt-d3d11-metal", "vulkan-metal"]
+            return ["vkd3d-d3d12-metal", "dxmt-d3d11-metal", "vulkan-metal"]
         case "526870":
-            return ["dxmt-d3d11-metal", "dxmt-d3d12-metal", "vulkan-metal"]
+            return ["dxmt-d3d11-metal", "vkd3d-d3d12-metal", "vulkan-metal"]
         default:
             // An unspecified API must stay unknown rather than inherit another game's renderer.
             return []

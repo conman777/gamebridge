@@ -48,9 +48,9 @@ struct PreferencesView: View {
                     if !model.steamInstalled {
                         Button(model.steamActionTitle) { model.runSteamAction() }.disabled(!model.canRunSteamAction).help(model.steamActionBlocker ?? "")
                     }
-                    Button(model.runtimeDetected ? "Inspect files" : "Install runtime") {
+                    Button(model.runtimeDetected ? "Inspect files" : (model.usesAlphaEngine ? "Install engine (516 MB)" : "Install runtime")) {
                         if model.runtimeDetected { Task { await model.checkRuntime() } } else { model.installRuntime() }
-                    }.disabled(model.busy || model.demoMode || model.runtimeInspecting)
+                    }.disabled(model.busy || model.demoMode || model.runtimeInspecting || (model.usesAlphaEngine && !model.runtimeDetected && model.safeMode))
                 }.buttonStyle(SecondaryButtonStyle(height: 32))
                 if let issue = model.prefixOwnershipIssue { issueText(issue) }
                 if let issue = model.selectedGame.flatMap(model.graphicsIssue) { issueText(issue) }
@@ -121,7 +121,7 @@ struct PreferencesView: View {
                     HStack(spacing: 10) {
                         Button("Repair runtime") { model.installRuntime(repair: true) }.disabled(model.busy || model.demoMode || model.libraryRefreshing)
                         Button("Restore previous runtime") { model.rollbackRuntime() }.disabled(model.busy || model.demoMode || model.libraryRefreshing)
-                    }.buttonStyle(SecondaryButtonStyle(height: 32))
+                    }.buttonStyle(SecondaryButtonStyle(height: 32)).disabled(model.usesAlphaEngine)
                     if model.runtimeProviderID == "wine-staging-11.17" && !model.prefixReady && model.steamInstalled {
                         Button("Migrate legacy environment receipt") { model.migrateLegacyEnvironment() }
                             .buttonStyle(.link).disabled(model.busy || model.demoMode || model.libraryRefreshing)

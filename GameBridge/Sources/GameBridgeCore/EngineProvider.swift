@@ -186,10 +186,15 @@ public struct EngineProviderManifest: Codable, Equatable, Sendable, Identifiable
         var prefixTargets = Set<String>()
         for component in prefixComponents {
             try Self.validateRelativePath(component.sourcePath); try Self.validateRelativePath(component.targetPath)
-            guard paths.contains(component.sourcePath), component.targetPath.hasPrefix("drive_c/windows/system32/"),
+            let name = String(component.targetPath.split(separator: "/").last ?? "")
+            let graphics32 = component.targetPath == "drive_c/windows/syswow64/" + name &&
+                ((["d3d8.dll", "d3d9.dll"].contains(name) && component.sourcePath == "vkd3d/i386-windows/" + name) ||
+                 (["d3d11.dll", "d3d10core.dll", "dxgi.dll", "winemetal.dll"].contains(name)
+                    && component.sourcePath == "dxmt/i386-windows/" + name))
+            guard paths.contains(component.sourcePath), graphics32 || component.targetPath.hasPrefix("drive_c/windows/system32/"),
                   component.targetPath.split(separator: "/").count == 4,
                   component.targetPath.lowercased().hasSuffix(".dll"), prefixTargets.insert(component.targetPath.lowercased()).inserted else {
-                throw BridgeError("Provider prefix components must identify unique inventoried system32 DLLs.")
+                throw BridgeError("Provider prefix components must identify unique inventoried Windows DLLs.")
             }
         }
         let translators = [
@@ -204,8 +209,21 @@ public struct EngineProviderManifest: Codable, Equatable, Sendable, Identifiable
                 throw BridgeError("The provider registry entry is outside the supported translator configuration.")
             }
         }
+        if id == "native-wine-fex-dxmt" {
+            for (capability, names) in Self.graphics32Requirements where graphicsCapabilities.contains(capability) {
+                guard registryEntries.contains(where: { $0.value == "libwow64fex.dll" }),
+                      names.allSatisfy({ prefixTargets.contains("drive_c/windows/syswow64/" + $0) }) else {
+                    throw BridgeError("The provider is missing 32-bit components for " + capability + ".")
+                }
+            }
+        }
         return self
     }
+    private static let dxmt32 = ["d3d11.dll", "dxgi.dll", "d3d10core.dll", "winemetal.dll"]
+    private static let graphics32Requirements = [
+        "dxmt-d3d10-metal-x86": dxmt32, "dxmt-d3d11-metal-x86": dxmt32,
+        "dxvk-d3d8-metal-x86": ["d3d8.dll", "d3d9.dll"], "dxvk-d3d9-metal-x86": ["d3d9.dll"]
+    ]
     public static func validIdentifier(_ value: String) -> Bool {
         !value.isEmpty && value.count <= 100 && value.utf8.allSatisfy {
             (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [45, 46, 95].contains($0)

@@ -5,7 +5,7 @@ import GameBridgeCore
 @main struct GameBridgeApp: App {
     @StateObject private var model = BridgeModel()
     var body: some Scene {
-        Window("GameBridge", id: "main") {
+        Window(BridgeModel.appName, id: "main") {
             if let issue = model.dataAccessIssue {
                 VStack(alignment: .leading, spacing: 16) {
                     Text("GameBridge data is unavailable").font(.headline)
@@ -25,12 +25,14 @@ import GameBridgeCore
         .commands {
             CommandGroup(after: .newItem) {
                 if model.dataAccessIssue == nil {
+                    Button("Open Windows program…") { model.chooseProgram() }
+                        .keyboardShortcut("o").disabled(model.demoMode || model.busy)
                     Button("Add Steam game…") { model.showAddGame = true }.keyboardShortcut("n", modifiers: [.command, .shift])
                     Button("Refresh library") { model.refresh() }.keyboardShortcut("r")
                     Divider()
                     Button("Show library") { model.selection = "Library" }.keyboardShortcut("1")
                     Button("Search library") { model.selection = "Library"; model.searchFocusRequest += 1 }
-                        .keyboardShortcut("f").disabled(model.games.isEmpty)
+                        .keyboardShortcut("f").disabled(model.games.isEmpty && model.programs.isEmpty)
                 }
             }
             CommandGroup(replacing: .appSettings) {
@@ -53,7 +55,7 @@ struct BridgeView: View {
     private var showingSettings: Bool { model.selection == "Preferences" }
     /// First launch before Steam exists: the welcome state is centred in the window.
     private var isFirstRun: Bool {
-        !showingSettings && model.games.isEmpty && !model.steamInstalled && !model.libraryLoadFailed
+        !showingSettings && model.games.isEmpty && model.programs.isEmpty && !model.steamInstalled && !model.libraryLoadFailed
     }
     var body: some View {
         VStack(spacing: 0) {
@@ -81,6 +83,7 @@ struct BridgeView: View {
             }
         }.background(Color.bridgeBase).tint(.bridgeAccent)
             .sheet(isPresented: $model.showAddGame) { AddGameSheet() }
+            .sheet(item: $model.selectedProgram) { ProgramSheet(program: $0) }
             .sheet(item: $model.editingGame) { ProfileEditor(game: $0) }
             .onAppear {
                 // Keep macOS from auto-focusing the search field at launch; ⌘F focuses it explicitly.
@@ -106,7 +109,10 @@ struct BridgeView: View {
             HStack(spacing: 9) {
                 Image(systemName: "square.stack.3d.up.fill").font(.system(size: 18, weight: .medium)).foregroundStyle(Color.bridgeAccent)
                 Text("gamebridge").font(.system(size: 16, weight: .bold)).tracking(-0.6)
-            }.accessibilityElement(children: .combine).accessibilityLabel("GameBridge")
+                if BridgeModel.experimentalBuild {
+                    Text("Experimental").font(.caption.bold()).foregroundStyle(.orange)
+                }
+            }.accessibilityElement(children: .combine).accessibilityLabel(BridgeModel.appName)
             if showStatusPill {
                 Button { model.selection = "Preferences" } label: {
                     HStack(spacing: 6) {
@@ -122,19 +128,22 @@ struct BridgeView: View {
             }
             Spacer(minLength: 12)
             if !showingSettings {
-                if !model.games.isEmpty {
+                if !model.games.isEmpty || !model.programs.isEmpty {
                     HStack(spacing: 7) {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                         TextField("Search", text: $model.search).textFieldStyle(.plain).focused($searchFocused).accessibilityLabel("Search games")
                     }.font(.system(size: 12)).padding(.horizontal, 10).frame(width: 190, height: 32)
                         .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
                 }
-                if !(model.games.isEmpty && !model.steamInstalled) {
+                if !model.games.isEmpty || !model.programs.isEmpty || model.steamInstalled {
                     Button { model.runSteamAction() } label: {
                         Label(model.steamActionTitle, systemImage: model.steamInstalled ? "arrow.up.forward.app" : "arrow.down.circle")
                     }.buttonStyle(SecondaryButtonStyle(height: 32)).disabled(!model.canRunSteamAction).help(model.steamActionBlocker ?? "")
                 }
-                if !(!model.steamInstalled && model.games.isEmpty) {
+                if !model.demoMode {
+                    iconButton("folder", label: "Open Windows program…") { model.chooseProgram() }.disabled(model.busy)
+                }
+                if model.steamInstalled || !model.games.isEmpty || !model.programs.isEmpty {
                     iconButton("plus", label: "Add Steam game") { model.showAddGame = true }
                 }
             }

@@ -13,13 +13,14 @@ from package_app import app_manifest
 from release_common import ReleaseError, regular_files, sha256
 
 
-def validate(app, mode='release', manifest=None):
+def validate(app, mode='release', manifest=None, *, experimental=False):
     app = Path(app).resolve(strict=True)
     files = regular_files(app)
     if any(file.is_symlink() for file in files):
         raise ReleaseError('Application bundle cannot contain symlinks')
     info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
-    if info.get('CFBundleIdentifier') != 'org.gamebridge.GameBridge':
+    identity = 'org.gamebridge.GameBridge' + ('.experimental' if experimental else '')
+    if info.get('CFBundleIdentifier') != identity:
         raise ReleaseError('Unexpected application identity')
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', str(info.get('CFBundleShortVersionString', ''))):
         raise ReleaseError('Application needs a three-part numeric version')
@@ -84,9 +85,10 @@ def main():
     parser.add_argument('app', type=Path)
     parser.add_argument('--mode', choices=('release', 'development'), default='release')
     parser.add_argument('--manifest', type=Path)
+    parser.add_argument('--experimental', action='store_true')
     parser.add_argument('--verify-signature', action='store_true')
     args = parser.parse_args()
-    report = validate(args.app, args.mode, args.manifest)
+    report = validate(args.app, args.mode, args.manifest, experimental=args.experimental)
     if args.verify_signature:
         for path in (args.app / 'Contents/MacOS/gamebridge-check', args.app):
             subprocess.run(['/usr/bin/codesign', '--verify', '--strict', str(path)], check=True, timeout=60)

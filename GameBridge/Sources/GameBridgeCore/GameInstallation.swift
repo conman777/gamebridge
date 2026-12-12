@@ -283,6 +283,42 @@ public enum GameInstallationDiscovery {
             && isDirectory.boolValue && FileManager.default.isReadableFile(atPath: url.path)
     }
 
+    /// Summarize common Steam first-run requests without interpreting script
+    /// commands, following includes, exporting registry values or trusting paths.
+    static func firstRunSummary(in folder: URL) -> String? {
+        let file = folder.appendingPathComponent("installscript.vdf")
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        do {
+            let data = try EngineProviderManifest.boundedData(at: file, maxBytes: 1_048_576)
+            guard let text = String(data: data, encoding: .utf8) else { throw BridgeError("Invalid script encoding.") }
+            var reader = KeyValuesParser(text)
+            guard let script = try reader.parse().object("InstallScript") else { throw BridgeError("Unknown script layout.") }
+            var requests = Set<String>()
+            for (key, value) in script.entries {
+                if key.lowercased() == "registry" { requests.insert("registry settings") }
+                if key.lowercased() == "run process", case .object(let entries) = value {
+                    for (title, child) in entries.entries {
+                        var labels = [title.lowercased()]
+                        if case .object(let details) = child {
+                            for (name, field) in details.entries where name.lowercased().hasPrefix("process ") {
+                                if case .string(let path) = field { labels.append(path.lowercased()) }
+                            }
+                        }
+                        if labels.contains(where: { $0.contains("dxsetup") || $0.contains("directx") }) {
+                            requests.insert("DirectX")
+                        } else if labels.contains(where: { $0.contains("vcredist") || $0.contains("vc_redist") }) {
+                            requests.insert("Visual C++")
+                        } else { requests.insert("publisher setup") }
+                    }
+                }
+            }
+            return requests.isEmpty ? "Steam first-run script detected." :
+                "Steam handles first-run setup for " + requests.sorted().joined(separator: ", ") + "."
+        } catch {
+            return "An unrecognized first-run script will be left to Steam."
+        }
+    }
+
     private static func readKeyValues(_ url: URL) throws -> KeyValuesObject {
         let metadataDirectory = url.deletingLastPathComponent().resolvingSymlinksInPath().path
         let metadataPath = url.resolvingSymlinksInPath().path

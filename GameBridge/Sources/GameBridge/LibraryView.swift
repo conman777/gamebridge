@@ -10,7 +10,7 @@ struct LibraryView: View {
     @State private var pendingRemoval: GameProfile?
     @State private var hoveredID: String?
     private var isWelcome: Bool {
-        model.search.isEmpty && !model.installedOnly && !model.steamInstalled && model.games.isEmpty
+        model.search.isEmpty && !model.installedOnly && !model.steamInstalled && model.games.isEmpty && model.programs.isEmpty
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
@@ -20,6 +20,18 @@ struct LibraryView: View {
             if model.safeMode {
                 Label("Safe preview — Steam and game launches are disabled.", systemImage: "lock.shield")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+            if model.usesAlphaEngine && !model.safeMode && !model.runtimeDetected && !model.runtimeInspecting && !model.busy {
+                HStack(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Set up the experimental engine").font(.headline)
+                        Text("Download the GameBridge alpha from GitHub and verify its engine. Steam and games install separately.")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    Button("Install engine (516 MB)") { model.installRuntime() }
+                        .buttonStyle(PrimaryButtonStyle()).disabled(model.libraryRefreshing)
+                }.padding(18).background(Color.bridgePanel, in: RoundedRectangle(cornerRadius: 12))
             }
             if model.busy {
                 VStack(alignment: .leading, spacing: 12) {
@@ -40,18 +52,21 @@ struct LibraryView: View {
             }
             if !model.games.isEmpty {
                 HStack(spacing: 8) {
-                    filter("All games", installed: false, count: model.games.count)
-                    filter("Installed", installed: true, count: model.installedCount)
+                    filter(model.programs.isEmpty ? "All games" : "All Steam games", installed: false, count: model.games.count)
+                    filter(model.programs.isEmpty ? "Installed" : "Installed in Steam", installed: true, count: model.installedCount)
                     if model.libraryRefreshing { ProgressView().controlSize(.small).scaleEffect(0.7).accessibilityLabel("Refreshing library") }
                     Spacer()
                 }.padding(.top, 4)
             }
-            if model.visibleGames.isEmpty {
+            if model.visibleGames.isEmpty && model.visiblePrograms.isEmpty {
                 emptyState
-            } else {
+            } else if !model.visibleGames.isEmpty {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 230, maximum: 340), spacing: 16)], alignment: .leading, spacing: 18) {
                     ForEach(model.visibleGames) { game in gameCard(game) }
                 }
+            }
+            if !model.visiblePrograms.isEmpty {
+                WindowsProgramList(programs: model.visiblePrograms)
             }
         }
         .confirmationDialog("Remove \(pendingRemoval?.title ?? "game") from your library?", isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }), titleVisibility: .visible) {
@@ -83,7 +98,7 @@ struct LibraryView: View {
                     : "Open Steam to download a game")
                  : "No games match “\(model.search)”")
                 .font(.system(size: isWelcome ? 26 : 19, weight: .semibold)).tracking(isWelcome ? -0.6 : 0)
-            Text(isWelcome ? "Play your Windows Steam games natively on Apple Silicon. Start by installing Steam."
+            Text(isWelcome ? "Install Steam or open an existing Windows game, installer or store manifest."
                  : model.search.isEmpty
                  ? (!model.steamInstalled
                     ? "Install Steam and sign in. Games you download appear here automatically."
@@ -101,6 +116,9 @@ struct LibraryView: View {
                         Button { model.runSteamAction() } label: {
                             Label(model.steamActionTitle, systemImage: model.steamInstalled ? "arrow.up.forward.app" : "arrow.down.circle.fill")
                         }.buttonStyle(PrimaryButtonStyle()).disabled(!model.canRunSteamAction)
+                        if !model.demoMode {
+                            Button("Open Windows program…") { model.chooseProgram() }.buttonStyle(SecondaryButtonStyle())
+                        }
                         if !model.canRunSteamAction {
                             Button("Open Settings") { model.selection = "Preferences" }.buttonStyle(SecondaryButtonStyle())
                         }

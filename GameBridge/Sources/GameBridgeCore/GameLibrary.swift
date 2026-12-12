@@ -34,12 +34,17 @@ public struct GameProfile: Codable, Identifiable, Equatable {
     public let compatibility: GameCompatibility
     /// Alternative provider backends. A matching declaration is necessary, not proof of playability.
     public let requiredGraphicsCapabilities: [String]
+    public let renderer: GameRenderer
+    public let conservativeCPU: Bool
+    public let recordFrames: Bool
+    public let useGameRules: Bool
     public var id: String { steamID }
 
     public init(steamID: String, title: String, installDirectory: String? = nil,
                 launchArguments: [String]? = nil, engineID: String? = nil,
                 genre: String? = nil, compatibility: GameCompatibility = .untested,
-                requiredGraphicsCapabilities: [String] = []) throws {
+                requiredGraphicsCapabilities: [String] = [], renderer: GameRenderer = .automatic,
+                conservativeCPU: Bool = false, recordFrames: Bool = false, useGameRules: Bool = true) throws {
         let normalizedID = try Self.normalizedSteamID(steamID)
         let normalizedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedTitle.isEmpty else { throw BridgeError("Enter a game title.") }
@@ -47,7 +52,8 @@ public struct GameProfile: Codable, Identifiable, Equatable {
               !normalizedTitle.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
             throw BridgeError("The game title must be at most 512 bytes and cannot contain control characters.")
         }
-        let arguments = launchArguments ?? (normalizedID == "730" ? ["+fps_max", "120"] : [])
+        let defaults = GameRule.bundled[normalizedID]?.defaultFPSLimit.map { ["+fps_max", String($0)] }
+        let arguments = launchArguments ?? (useGameRules ? defaults : nil) ?? []
         guard arguments.count <= 64 else { throw BridgeError("Use at most 64 launch arguments.") }
         for argument in arguments {
             guard !argument.isEmpty, argument.utf8.count <= 4096,
@@ -83,6 +89,10 @@ public struct GameProfile: Codable, Identifiable, Equatable {
         self.genre = genre
         self.compatibility = compatibility
         self.requiredGraphicsCapabilities = requiredGraphicsCapabilities
+        self.renderer = renderer
+        self.conservativeCPU = conservativeCPU
+        self.recordFrames = recordFrames
+        self.useGameRules = useGameRules
     }
 
     // These metadata identifiers are deliberately ASCII. Checking bytes avoids
@@ -106,7 +116,7 @@ public struct GameProfile: Codable, Identifiable, Equatable {
         requiredGraphicsCapabilities: ["dxmt-d3d11-metal"])
 
     private enum CodingKeys: String, CodingKey {
-        case steamID, title, installDirectory, launchArguments, engineID, genre, compatibility, requiredGraphicsCapabilities
+        case steamID, title, installDirectory, launchArguments, engineID, genre, compatibility, requiredGraphicsCapabilities, renderer, conservativeCPU, recordFrames, useGameRules
     }
 
     public init(from decoder: Decoder) throws {
@@ -118,7 +128,11 @@ public struct GameProfile: Codable, Identifiable, Equatable {
                       engineID: values.decodeIfPresent(String.self, forKey: .engineID),
                       genre: values.decodeIfPresent(String.self, forKey: .genre),
                       compatibility: values.decodeIfPresent(GameCompatibility.self, forKey: .compatibility) ?? .untested,
-                      requiredGraphicsCapabilities: values.decodeIfPresent([String].self, forKey: .requiredGraphicsCapabilities) ?? [])
+                      requiredGraphicsCapabilities: values.decodeIfPresent([String].self, forKey: .requiredGraphicsCapabilities) ?? [],
+                      renderer: values.decodeIfPresent(GameRenderer.self, forKey: .renderer) ?? .automatic,
+                      conservativeCPU: values.decodeIfPresent(Bool.self, forKey: .conservativeCPU) ?? false,
+                      recordFrames: values.decodeIfPresent(Bool.self, forKey: .recordFrames) ?? false,
+                      useGameRules: values.decodeIfPresent(Bool.self, forKey: .useGameRules) ?? true)
     }
 }
 

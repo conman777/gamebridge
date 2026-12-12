@@ -219,7 +219,7 @@ final class RuntimeTests: XCTestCase {
         XCTAssertEqual(plan.environment["DXMT_SHADER_CACHE_PATH"], cache.path)
         let mesaCache = cache.appendingPathComponent("mesa", isDirectory: true)
         XCTAssertEqual(plan.environment["MESA_SHADER_CACHE_DIR"], mesaCache.path)
-        XCTAssertEqual(try mesaCache.resourceValues(forKeys: [.isDirectoryKey]).isDirectory, true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cache.path), "Planning must not create shader caches.")
         XCTAssertEqual(plan.environment["DXMT_LOG_LEVEL"], "error")
         XCTAssertNil(plan.environment["DYLD_INSERT_LIBRARIES"])
         XCTAssertEqual(plan.environment["ROSETTA_ADVERTISE_AVX"], "1")
@@ -280,8 +280,10 @@ final class RuntimeTests: XCTestCase {
     func testSafeModeRejectsEveryActiveServiceActionBeforeRuntimeAccess() async throws {
         let paths = try temporaryPaths()
         let service = BridgeService(paths: paths)
-        XCTAssertThrowsError(try service.launch(.open)) { XCTAssertTrue($0.localizedDescription.contains("Safe mode")) }
-        XCTAssertThrowsError(try service.launchGame(.cs2)) { XCTAssertTrue($0.localizedDescription.contains("Safe mode")) }
+        do { _ = try await service.launch(.open); XCTFail("Steam should be blocked") }
+        catch { XCTAssertTrue(error.localizedDescription.contains("Safe mode")) }
+        do { _ = try await service.launchGame(.cs2); XCTFail("Games should be blocked") }
+        catch { XCTAssertTrue(error.localizedDescription.contains("Safe mode")) }
         do { try await service.preparePrefix(); XCTFail("Safe mode must reject prefix execution") }
         catch { XCTAssertTrue(error.localizedDescription.contains("Safe mode")) }
         do { _ = try await service.installSteam(); XCTFail("Safe mode must reject Steam installation") }
@@ -311,13 +313,15 @@ final class RuntimeTests: XCTestCase {
             XCTAssertThrowsError(try CommandPlan.game(paths, profile: .cs2))
         }
     }
-    func testUnsupportedProfileIsRejectedBeforeAnyExecutionOrRuntimeAccess() throws {
+    func testUnsupportedProfileIsRejectedBeforeAnyExecutionOrRuntimeAccess() async throws {
         let paths = try temporaryPaths()
         let game = try GameProfile(steamID: "1234", title: "Unsupported fixture",
                                    compatibility: GameCompatibility(status: .unsupported, evidence: "Publisher requirement unavailable."))
         let service = BridgeService(paths: paths)
-        XCTAssertThrowsError(try service.launchGame(game)) { XCTAssertTrue($0.localizedDescription.contains("marked unsupported")) }
-        XCTAssertThrowsError(try service.launchGame(game, install: true)) { XCTAssertTrue($0.localizedDescription.contains("marked unsupported")) }
+        for install in [true, false] {
+            do { _ = try await service.launchGame(game, install: install); XCTFail("Expected an unsupported profile error") }
+            catch { XCTAssertTrue(error.localizedDescription.contains("marked unsupported")) }
+        }
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: paths.logs.path).isEmpty)
     }
     func testPrefixUpdateRequiresSuccessfulServerWait() async throws {

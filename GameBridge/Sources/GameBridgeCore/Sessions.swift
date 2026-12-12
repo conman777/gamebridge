@@ -55,6 +55,7 @@ public enum SteamOpenRequest {
 /// Tracks exact Foundation child handles. Persisted PIDs are never adopted or signalled.
 /// Steam's successful handoff is deliberately not interpreted as a running game.
 public final class SessionManager {
+    public static let programTitle = "Standalone program"
     public let url: URL
     private var records: [GameSession] = []
     private var launches: [UUID: ManagedLaunch] = [:]
@@ -204,7 +205,9 @@ public final class SessionManager {
         records[index].launcherPID = launch.process.processIdentifier
         records[index].state = launch.process.isRunning ? .launcherActive : .launchRequested
         records[index].updatedAt = Date()
-        records[index].message = "Owned launcher recorded. Steam or installation completion remains unconfirmed."
+        records[index].message = records[index].title == Self.programTitle
+            ? "Windows program launcher recorded."
+            : "Owned launcher recorded. Steam or installation completion remains unconfirmed."
         launches[reservationID] = launch
         try persist()
         return records[index]
@@ -291,6 +294,10 @@ public final class SessionManager {
                ProcessRunner.logTail(launch.log, maxBytes: 256 * 1024).contains("Update complete, launching Steam...") {
                 records[index].state = .handoffPending
                 records[index].message = "Steam completed its update and restarted. Client readiness is unconfirmed."
+            } else if !records[index].isGameSession, records[index].title == Self.programTitle,
+                      launch.process.terminationStatus == 0 {
+                records[index].state = .ended
+                records[index].message = "The Windows program launcher exited successfully."
             } else if launch.process.terminationStatus == 0 {
                 records[index].state = .handoffPending
                 records[index].message = records[index].isGameSession

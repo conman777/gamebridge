@@ -159,7 +159,9 @@ public struct CommandPlan {
     public let arguments: [String]
     public let environment: [String: String]
     public let activity: CommandActivity
-    public init(executable: URL, arguments: [String], environment: [String: String], activity: CommandActivity = .system) {
+    public let workingDirectory: URL?
+    public init(executable: URL, arguments: [String], environment: [String: String], activity: CommandActivity = .system, workingDirectory: URL? = nil) {
+        self.workingDirectory = workingDirectory
         self.executable = executable; self.arguments = arguments; self.environment = environment
         self.activity = activity == .system && (environment["WINEPREFIX"] != nil || RuntimePolicy.isRuntimeExecutable(executable))
             ? .runtime : activity
@@ -206,8 +208,6 @@ public struct CommandPlan {
         if let cache = paths.shaderCache {
             let mesaCache = cache.appendingPathComponent("mesa", isDirectory: true)
             let vkd3dCache = cache.appendingPathComponent("vkd3d", isDirectory: true)
-            try? FileManager.default.createDirectory(at: mesaCache, withIntermediateDirectories: true)
-            try? FileManager.default.createDirectory(at: vkd3dCache, withIntermediateDirectories: true)
             env["DXMT_SHADER_CACHE_PATH"] = cache.path
             env["MESA_SHADER_CACHE_DIR"] = mesaCache.path
             env["VKD3D_SHADER_CACHE_PATH"] = vkd3dCache.path
@@ -215,6 +215,18 @@ public struct CommandPlan {
         if let manifest = paths.providerManifest {
             for (key, value) in manifest.environment {
                 env[key] = key == "WINEDLLOVERRIDES" ? mergeDLLOverrides(env[key] ?? "", with: value) : value
+            }
+            if manifest.dualDXGI {
+                // Older native packages suppressed .NET and HTML globally. Only
+                // suppress Wine's setup prompts during wineboot.
+                if arguments.first != "wineboot" {
+                    env["WINEDLLOVERRIDES"] = env["WINEDLLOVERRIDES"]?.split(separator: ";")
+                        .filter { $0 != "mscoree,mshtml=" }.joined(separator: ";")
+                }
+                // A fully named environment override wins over every AppDefaults
+                // entry. A wildcard is lower priority than an exact per-exe key.
+                let settings = mergeDLLOverrides(env["WINEDLLOVERRIDES"] ?? "", with: "dxgi=;*dxgi=b,n")
+                env["WINEDLLOVERRIDES"] = settings.split(separator: ";").filter { $0 != "dxgi=" }.joined(separator: ";")
             }
             for (key, relatives) in manifest.relativeEnvironment {
                 env[key] = relatives.map { paths.runtime.appendingPathComponent($0).path }.joined(separator: ":")
@@ -230,6 +242,9 @@ public struct CommandPlan {
                 env["FEX_HALFBARRIERTSOENABLED"] = "1"
                 env["FEX_X87REDUCEDPRECISION"] = "1"
             }
+        }
+        if arguments.first == "wineboot" {
+            env["WINEDLLOVERRIDES"] = mergeDLLOverrides(env["WINEDLLOVERRIDES"] ?? "", with: "mscoree,mshtml=")
         }
         for key in vulkanEnvironmentKeys {
             if let value = ProcessInfo.processInfo.environment[key] { env[key] = value }
@@ -270,47 +285,63 @@ public struct CommandPlan {
     public static func game(_ paths: BridgePaths, profile: GameProfile, install: Bool = false,
                             metalFX: MetalFXUpscalingConfig? = nil) throws -> CommandPlan {
         guard paths.prefixReady, paths.steamInstalled else { throw BridgeError("Set up Steam before launching a game.") }
-        var args = [paths.steam.path]
-        if install {
-            args += steamBaseFlags
-            args.append("steam://install/\(profile.steamID)")
-        } else {
-            args += steamGameFlags
-            args += ["-applaunch", profile.steamID]
-            args += profile.launchArguments
-            if profile.steamID == "2694490", !profile.launchArguments.contains("--enable-dx12-pso-cache") {
-                args.append("--enable-dx12-pso-cache")
-            }
-            // Source 2's lock-free CTSQueue crashes under FEX-Emu with default high worker counts;
-            // capping to 3 threads avoids the multi-consumer race while keeping ~96-114 FPS on M5.
-            if profile.steamID == "730",
-               paths.providerManifest?.rosettaRequired == false,
-               !profile.launchArguments.contains("-threads") {
-                args += ["-threads", "3"]
-            }
-        }
-        let plan = wine(paths, arguments: args, metalFX: install ? nil : metalFX)
-        var environment = plan.environment
-        if !install && profile.steamID == "730" && paths.providerManifest?.rosettaRequired == false {
-            // Steam Audio (phonon.dll) Embree Cylinder::verify() asserts if ARM64 AFP is disabled.
-            if environment["FEX_HOSTFEATURES"] == "disableafp" {
-                environment.removeValue(forKey: "FEX_HOSTFEATURES")
-            }
-        }
-        if !install && profile.steamID == "2694490" {
-            let overrides = ProcessInfo.processInfo.environment
-            environment["WINE_VULKAN_MASK_UNSUPPORTED_GEOMETRY_SHADER"] =
-                overrides["WINE_VULKAN_MASK_UNSUPPORTED_GEOMETRY_SHADER"] ?? "1"
-            if let caps = paths.providerManifest?.graphicsCapabilities, caps.contains("vkd3d-d3d12-metal") {
-                environment["WINEDLLOVERRIDES"] = mergeDLLOverrides(
-                    environment["WINEDLLOVERRIDES"] ?? "",
-                    with: "d3d12,d3d12core,dxgi,libxess=n,b"
-                )
-            }
-        }
-        return CommandPlan(executable: plan.executable, arguments: plan.arguments, environment: environment,
-                           activity: install ? .steam : .game)
+        let plan = try GameCompatibilityPlan.steam(profile, paths: paths, inspectFiles: !install)
+        return plannedGame(paths, profile: profile, plan: plan, install: install, metalFX: metalFX)
     }
+
+    /// Also used by the passive CLI. No cache or prefix is created here.
+    public static func plannedGame(_ paths: BridgePaths, profile: GameProfile, plan: GameCompatibilityPlan,
+                                   install: Bool = false, metalFX: MetalFXUpscalingConfig? = nil,
+                                   log: URL? = nil) -> CommandPlan {
+        if install {
+            let args = [paths.steam.path] + steamBaseFlags + ["steam://install/\(profile.steamID)"]
+            let command = wine(paths, arguments: args)
+            return CommandPlan(executable: command.executable, arguments: args, environment: command.environment, activity: .steam)
+        }
+        let args = [paths.steam.path] + steamGameFlags + ["-applaunch", profile.steamID] + plan.arguments
+        let command = configured(paths, arguments: args, plan: plan, metalFX: metalFX)
+        var env = command.environment
+        if profile.conservativeCPU && env["FEX_VECTORTSOENABLED"] != nil {
+            // Keep full guest precision and ordering for games sensitive to the
+            // faster native provider defaults. Do not change the game's quality.
+            env["FEX_TSOENABLED"] = "1"
+            env["FEX_VECTORTSOENABLED"] = "1"
+            env["FEX_MEMCPYSETTSOENABLED"] = "1"
+            env["FEX_HALFBARRIERTSOENABLED"] = "0"
+            env["FEX_X87REDUCEDPRECISION"] = "0"
+            env.removeValue(forKey: "FEX_HOSTFEATURES")
+        }
+        if let log, profile.recordFrames, !plan.backend.isEmpty, [GameRenderer.dx10, .dx11].contains(plan.renderer) {
+            env["DXMT_FRAME_TELEMETRY_PATH"] = log.appendingPathExtension("csv").path
+        }
+        return CommandPlan(executable: command.executable, arguments: args, environment: env, activity: .game)
+    }
+
+    static func configured(_ paths: BridgePaths, arguments: [String], plan: GameCompatibilityPlan,
+                           metalFX: MetalFXUpscalingConfig? = nil, directory: URL? = nil) -> CommandPlan {
+        let base = wine(paths, arguments: arguments)
+        var env = base.environment
+        if plan.rule.keepAFP == true && env["FEX_HOSTFEATURES"] == "disableafp" {
+            env.removeValue(forKey: "FEX_HOSTFEATURES")
+        }
+        if plan.rule.maskGeometryShader == true && env["WINE_VULKAN_MASK_UNSUPPORTED_GEOMETRY_SHADER"] == nil {
+            env["WINE_VULKAN_MASK_UNSUPPORTED_GEOMETRY_SHADER"] = "1"
+        }
+        // A standalone launch owns the entire process tree. Select its DXGI
+        // directly, including for filenames that cannot be registry keys.
+        if plan.standaloneProgram && plan.renderer == .dx12 && paths.providerManifest?.dualDXGI == true {
+            env["WINEDLLOVERRIDES"] = mergeDLLOverrides(env["WINEDLLOVERRIDES"] ?? "", with: "dxgi=n")
+        }
+        if [GameRenderer.dx10, .dx11, .automatic].contains(plan.renderer) { metalFX?.apply(to: &env) }
+        let root = paths.shaderCache ?? paths.root.appendingPathComponent("shader-cache")
+        let cache = root.appendingPathComponent(plan.cacheKey)
+        env["DXMT_SHADER_CACHE_PATH"] = cache.appendingPathComponent("dxmt").path
+        env["MESA_SHADER_CACHE_DIR"] = cache.appendingPathComponent("mesa").path
+        env["VKD3D_SHADER_CACHE_PATH"] = cache.appendingPathComponent("vkd3d").path
+        return CommandPlan(executable: base.executable, arguments: arguments, environment: env,
+                           activity: .game, workingDirectory: directory)
+    }
+
     public static func steam(_ paths: BridgePaths, action: SteamAction) throws -> CommandPlan {
         guard paths.prefixReady, paths.steamInstalled else { throw BridgeError("Set up Steam before launching a game.") }
         switch action {
@@ -375,6 +406,13 @@ public enum ProcessRunner {
         guard command.activity == .system || !RuntimePolicy.environmentSafeMode else {
             throw BridgeError("GAMEBRIDGE_SAFE_MODE blocks runtime, Steam, and game execution.")
         }
+        if command.activity != .system {
+            for key in ["DXMT_SHADER_CACHE_PATH", "MESA_SHADER_CACHE_DIR", "VKD3D_SHADER_CACHE_PATH"] {
+                if let path = command.environment[key] {
+                    try FileManager.default.createDirectory(at: URL(fileURLWithPath: path), withIntermediateDirectories: true)
+                }
+            }
+        }
         try FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: log.path, contents: nil)
         let handle: FileHandle
@@ -382,6 +420,7 @@ public enum ProcessRunner {
         catch { throw LoggedProcessError(message: error.localizedDescription, log: log) }
         let process = Process()
         process.executableURL = command.executable
+        process.currentDirectoryURL = command.workingDirectory
         process.arguments = command.arguments
         process.environment = command.environment
         process.standardInput = FileHandle.nullDevice
@@ -462,7 +501,8 @@ public struct ManagedLaunch {
         let output = ProcessRunner.logTail(log, maxBytes: 8192)
         let reason = process.terminationReason == .exit
             ? "exited with code \(process.terminationStatus)" : "was terminated by signal \(process.terminationStatus)"
-        return "The launcher \(reason). Log: \(log.lastPathComponent)\n\(output.suffix(1600))"
+        let hint = LaunchDiagnosis.hint(for: output).map { " " + $0 } ?? ""
+        return "The launcher \(reason).\(hint) Log: \(log.lastPathComponent)\n\(output.suffix(1600))"
     }
     public init(process: Process, log: URL) { self.process = process; self.log = log }
 }
@@ -690,7 +730,7 @@ public struct BridgeService {
         }
         return try await installProvider(spec, progress: progress)
     }
-    private func requireReadyRuntime() throws -> EngineProviderManifest {
+    func requireReadyRuntime() throws -> EngineProviderManifest {
         try policy.requireExecutionPermission()
         let inspection = runtimeInspection()
         guard inspection.canLaunch(allowExperimentalProviders: policy.allowExperimentalProviders), let manifest = inspection.manifest else {
@@ -699,7 +739,10 @@ public struct BridgeService {
         return manifest
     }
     public func preparePrefix(stopExistingServer: Bool = true) async throws {
-        let manifest = try requireReadyRuntime()
+        try await preparePrefix(using: requireReadyRuntime(), stopExistingServer: stopExistingServer)
+    }
+    func preparePrefix(using manifest: EngineProviderManifest, stopExistingServer: Bool) async throws {
+        try policy.requireExecutionPermission()
         try validatePrefixDirectories()
         if paths.prefixReady, (try? verifyPrefixComponents(manifest)) != nil { return }
         try Task.checkCancellation()
@@ -732,27 +775,9 @@ public struct BridgeService {
             arguments += ["/t", entry.type, "/d", entry.value, "/f"]
             _ = try await ProcessRunner.run(.wine(paths, arguments: arguments), log: log("translator-registry"), timeout: 60)
         }
-        if !manifest.rosettaRequired {
-            // SteamService.exe fails to start under native Wine on 16KB Apple Silicon pages,
-            // causing Steam to hang on RunningInstallScript. Pre-seed CommonRedist and CS2
-            // installpath keys so Steam spawns games directly (required for CS2 Trusted Mode / VAC).
-            let steamInstallScriptEntries: [(key: String, name: String, type: String, value: String)] = [
-                (#"HKLM\Software\Valve\Steam\Apps\CommonRedist\DirectX\Jun2010"#, "dxsetup", "REG_DWORD", "1"),
-                (#"HKLM\Software\Wow6432Node\Valve\Steam\Apps\CommonRedist\DirectX\Jun2010"#, "dxsetup", "REG_DWORD", "1"),
-                (#"HKLM\Software\Valve\Steam\Apps\CommonRedist\vcredist\2019"#, "x86 14.28.29334.0", "REG_DWORD", "1"),
-                (#"HKLM\Software\Valve\Steam\Apps\CommonRedist\vcredist\2019"#, "x64 14.28.29334.0", "REG_DWORD", "1"),
-                (#"HKLM\Software\Wow6432Node\Valve\Steam\Apps\CommonRedist\vcredist\2019"#, "x86 14.28.29334.0", "REG_DWORD", "1"),
-                (#"HKLM\Software\Wow6432Node\Valve\Steam\Apps\CommonRedist\vcredist\2019"#, "x64 14.28.29334.0", "REG_DWORD", "1"),
-                (#"HKLM\Software\Valve\cs2"#, "installpath", "REG_SZ", #"C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive"#),
-                (#"HKLM\Software\Wow6432Node\Valve\cs2"#, "installpath", "REG_SZ", #"C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive"#),
-            ]
-            for entry in steamInstallScriptEntries {
-                try Task.checkCancellation()
-                let arguments = ["reg", "add", entry.key, "/v", entry.name, "/t", entry.type, "/d", entry.value, "/f"]
-                _ = try? await ProcessRunner.run(.wine(paths, arguments: arguments), log: log("steam-redist-registry"), timeout: 60)
-            }
-        }
-        if !manifest.registryEntries.isEmpty || !manifest.rosettaRequired {
+        // Never manufacture CommonRedist success markers. Only Steam or the
+        // real redistributable installer can establish completion.
+        if !manifest.registryEntries.isEmpty {
             _ = try await ProcessRunner.run(CommandPlan(executable: paths.wineserver, arguments: ["-w"], environment: environment,
                                                        activity: .runtime), log: log("translator-flush"), timeout: 120)
         }
@@ -794,7 +819,7 @@ public struct BridgeService {
                                         log: log("prefix-wait"), timeout: timeout)
     }
     private func validatePrefixDirectories() throws {
-        for relative in ["", "drive_c", "drive_c/windows", "drive_c/windows/system32"] {
+        for relative in ["", "drive_c", "drive_c/windows", "drive_c/windows/system32", "drive_c/windows/syswow64"] {
             let directory = relative.isEmpty ? paths.prefix : paths.prefix.appendingPathComponent(relative)
             let values = try? directory.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
             guard values?.isSymbolicLink != true, values?.isDirectory != false else {
@@ -806,7 +831,7 @@ public struct BridgeService {
         try validatePrefixDirectories()
         let provider = EngineProvider(root: paths.runtime)
         let fm = FileManager.default
-        for component in manifest.prefixComponents {
+        for component in manifest.installedComponents {
             try Task.checkCancellation()
             let source = try provider.containedFile(component.sourcePath)
             let target = paths.prefix.appendingPathComponent(component.targetPath)
@@ -834,7 +859,7 @@ public struct BridgeService {
         }
     }
     private func verifyPrefixComponents(_ manifest: EngineProviderManifest) throws {
-        for component in manifest.prefixComponents {
+        for component in manifest.installedComponents {
             let target = paths.prefix.appendingPathComponent(component.targetPath)
             let expected = manifest.components.first { $0.path == component.sourcePath }!.sha256
             guard (try? target.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true,
@@ -986,10 +1011,10 @@ public struct BridgeService {
         try install(staging.appendingPathComponent("steam.exe"), at: executable)
     }
 
-    public func launch(_ action: SteamAction) throws -> ManagedLaunch {
+    public func launch(_ action: SteamAction) async throws -> ManagedLaunch {
         switch action {
-        case .installCS2: return try launchGame(.cs2, install: true)
-        case .playCS2: return try launchGame(.cs2)
+        case .installCS2: return try await launchGame(.cs2, install: true)
+        case .playCS2: return try await launchGame(.cs2)
         case .open: break
         }
         let manifest = try requireReadyRuntime()
@@ -1006,46 +1031,30 @@ public struct BridgeService {
             return "\(profile.title) requests provider \(selected). Select that provider before launching."
         }
         if !install, let graphicsCapabilities {
-            if graphicsCapabilities.isEmpty {
-                return "This provider has no provisioned graphics translator. Select a verified graphics provider before launching a game."
-            }
-            let required = profile.requiredGraphicsCapabilities.isEmpty
-                ? (GameCatalog.entry(steamID: profile.id)?.profile.requiredGraphicsCapabilities ?? [])
-                : profile.requiredGraphicsCapabilities
-            if !required.isEmpty, Set(required).isDisjoint(with: graphicsCapabilities) {
-                return "\(profile.title) requires a graphics API this provider does not provision. Game compatibility remains untested."
-            }
+            return GameCompatibilityPlan.requirementIssue(profile, capabilities: graphicsCapabilities)
         }
         return nil
     }
 
     public func launchGame(_ profile: GameProfile, install: Bool = false,
-                           metalFX: MetalFXUpscalingConfig? = nil) throws -> ManagedLaunch {
+                           metalFX: MetalFXUpscalingConfig? = nil, directory: URL? = nil) async throws -> ManagedLaunch {
         if let issue = Self.gameLaunchIssue(profile, install: install, providerID: nil, graphicsCapabilities: nil) {
             throw BridgeError(issue)
         }
         let manifest = try requireReadyRuntime()
         try requirePreparedPrefix(manifest)
+        guard paths.steamInstalled else { throw BridgeError("Set up Steam before launching a game.") }
         if let issue = Self.gameLaunchIssue(profile, install: install, providerID: manifest.id, graphicsCapabilities: manifest.graphicsCapabilities) {
             throw BridgeError(issue)
         }
-        let validatedMetalFX = try metalFX?.validated()
-        if !install && profile.steamID == "730" && !manifest.rosettaRequired {
-            // CS2's installscript.vdf only sets HKLM\Software\Valve\cs2\installpath (already seeded
-            // during prefix prep). Moving it aside avoids Steam hanging in RunningInstallScript.
-            let cs2Root = paths.prefix.appendingPathComponent("drive_c/Program Files (x86)/Steam/steamapps/common/Counter-Strike Global Offensive")
-            let script = cs2Root.appendingPathComponent("installscript.vdf")
-            let done = cs2Root.appendingPathComponent("installscript.vdf.done")
-            let fm = FileManager.default
-            if fm.fileExists(atPath: script.path),
-               (try? script.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]))?.isSymbolicLink != true {
-                if fm.fileExists(atPath: done.path) { try? fm.removeItem(at: done) }
-                try? fm.moveItem(at: script, to: done)
-            }
-        }
+        let plan = try GameCompatibilityPlan.steam(profile, paths: paths, directory: directory, inspectFiles: !install)
         let output = log("game-\(profile.steamID)")
-        return ManagedLaunch(process: try ProcessRunner.start(CommandPlan.game(paths, profile: profile, install: install, metalFX: validatedMetalFX), log: output), log: output)
+        let command = CommandPlan.plannedGame(paths, profile: profile, plan: plan, install: install,
+                                              metalFX: try metalFX?.validated(), log: output)
+        if !install { try await prepareGame(plan, provider: manifest) }
+        return ManagedLaunch(process: try ProcessRunner.start(command, log: output), log: output)
     }
+
     /// Passive receipt, directory, translator-file and registry validation.
     /// This does not create or repair a prefix, or start external processes.
     public func verifyPreparedPrefix() throws {

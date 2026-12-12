@@ -4,12 +4,20 @@ import UniformTypeIdentifiers
 import GameBridgeCore
 
 @MainActor final class BridgeModel: ObservableObject {
+    static let experimentalBuild = Bundle.main.bundleIdentifier == "org.gamebridge.GameBridge.experimental"
+    static let appName = experimentalBuild ? "GameBridge Experimental" : "GameBridge"
+    var usesAlphaEngine: Bool {
+        Self.experimentalBuild && settings.providerID == ExperimentalEngine.id && settings.runtimeRootPath == nil
+    }
     @Published var selection = "Library"
     @Published var selectedID = ""
     @Published var search = ""
     @Published var catalogSearch = ""
     @Published var installedOnly = false
     @Published var showAddGame = false
+    @Published var selectedProgram: WindowsProgram?
+    @Published private(set) var programs: [WindowsProgram] = []
+    @Published private(set) var programLoadFailed = false
     @Published var editingGame: GameProfile?
     @Published var games: [GameProfile] = []
     @Published var busy = false
@@ -76,13 +84,13 @@ import GameBridgeCore
         demoMode = args.contains("--demo") || ProcessInfo.processInfo.environment["GAMEBRIDGE_DEMO"] == "1"
         experimentalLaunchFlag = args.contains("--allow-experimental")
         safeMode = demoMode || args.contains("--safe-mode")
-            || ProcessInfo.processInfo.environment["GAMEBRIDGE_SAFE_MODE"] == "1"
+            || RuntimePolicy.environmentSafeMode
         let config = demoMode ? [:] : Bundle.main.url(forResource: "Development", withExtension: "plist")
             .flatMap { NSDictionary(contentsOf: $0) as? [String: String] } ?? [:]
         let requestedRoot = demoMode
             ? FileManager.default.temporaryDirectory.appendingPathComponent("GameBridge-Preview-\(UUID().uuidString)")
             : (option("--data-dir") ?? config["dataDirectory"]).map { URL(fileURLWithPath: $0) }
-                ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("GameBridge")
+                ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(Self.appName)
         let lock: DataRootLock?
         do {
             lock = demoMode ? nil : try DataRootLock(root: requestedRoot)
@@ -107,14 +115,18 @@ import GameBridgeCore
         catch { initialProblems.append("Settings: \(error.localizedDescription)"); settingsLoadFailed = true }
         if !demoMode, loadedSettings.runtimeRootPath == nil,
            loadedSettings.providerID == "wine-staging-11.17",
-           Self.bundledProviderRoot(id: "native-wine-fex-dxmt") != nil {
-            loadedSettings.providerID = "native-wine-fex-dxmt"
+           Self.experimentalBuild || Self.bundledProviderRoot(id: ExperimentalEngine.id) != nil {
+            loadedSettings.providerID = ExperimentalEngine.id
             loadedSettings.allowExperimentalProviders = true
         }
         loadedSettings.safeMode = safeMode
         settings = loadedSettings
         do { games = try libraryStore.load() }
         catch { initialProblems.append("Library: \(error.localizedDescription)"); libraryLoadFailed = true }
+        if !demoMode {
+            do { programs = try WindowsProgramStore(root: dataRoot).load() }
+            catch { initialProblems.append("Could not load Windows shortcuts. " + error.localizedDescription); programLoadFailed = true }
+        }
         do { events = try activityStore.load() }
         catch { initialProblems.append("Activity: \(error.localizedDescription)") }
         selectedID = games.first(where: { $0.id == loadedSettings.selectedGameID })?.id ?? games.first?.id ?? ""
@@ -198,7 +210,8 @@ import GameBridgeCore
         if safeMode { return "Safe preview · launches disabled" }
         if runtimeInspecting { return "Checking engine…" }
         if !runtimeDetected { return "Runtime needs setup" }
-        if !steamInstalled { return "Next: install Steam" }
+        if !programs.isEmpty && readiness && (!steamInstalled || games.isEmpty) { return "Windows engine ready" }
+        if !steamInstalled { return "Install Steam or open a program" }
         if !prefixReady { return "Steam needs setup" }
         if installedCount == 0 { return "Download a game in Steam" }
         return "Ready to play"
@@ -244,12 +257,7 @@ import GameBridgeCore
     }
     func graphicsIssue(_ game: GameProfile) -> String? {
         guard runtimeDetected && !runtimeInspecting else { return nil }
-        let required = game.requiredGraphicsCapabilities.isEmpty ? GameCatalog.entry(steamID: game.id)?.profile.requiredGraphicsCapabilities ?? [] : game.requiredGraphicsCapabilities
-        if runtimeGraphicsCapabilities.isEmpty { return "The selected provider has no provisioned graphics translator. Choose a verified graphics provider before live game testing." }
-        if !required.isEmpty && Set(required).isDisjoint(with: runtimeGraphicsCapabilities) {
-            return "This profile requires a graphics API the selected provider does not provision. Choose a compatible engine package; playability remains untested."
-        }
-        return nil
+        return GameCompatibilityPlan.requirementIssue(game, capabilities: runtimeGraphicsCapabilities)
     }
     /// Most recent game session for this title (stale history entries never win over newer ones).
     func session(for game: GameProfile) -> GameSession? {
@@ -498,13 +506,21 @@ import GameBridgeCore
             problem = "Resolve active launchers in Activity before replacing runtime files."; return
         }
         guard !demoMode else { record("Runtime setup is disabled in safe preview.", severity: .warning); return }
+        if usesAlphaEngine && (safeMode || repair || runtimeDetected || runtimeInspecting) {
+            problem = "This download only installs a missing engine outside safe mode."
+            return
+        }
         let activeService = service
         perform(repair ? "Repairing runtime…" : "Preparing runtime…") { [self] in
             let generation = self.operationGeneration
             let progress: @Sendable (RuntimeInstallProgress) -> Void = { [weak self] update in
                 Task { @MainActor [weak self] in self?.updateProgress(update, generation: generation) }
             }
-            self.runtimeVersion = try await (repair ? activeService.repairRuntime(progress: progress) : activeService.installRuntime(progress: progress))
+            if self.usesAlphaEngine {
+                self.runtimeVersion = try await ExperimentalEngine.install(in: self.dataRoot, progress: progress)
+            } else {
+                self.runtimeVersion = try await (repair ? activeService.repairRuntime(progress: progress) : activeService.installRuntime(progress: progress))
+            }
             self.requestRuntimeInspection()
             self.record("Runtime files are ready. Live runtime and gameplay checks remain pending.", operation: "Runtime setup")
         }
@@ -597,7 +613,7 @@ import GameBridgeCore
             do {
                 try await self.reconcilePrefixForLaunch(using: activeService, reservation: reservation)
                 self.operationPhase = "Opening Steam…"
-                let worker = Task.detached(priority: .utility) { try activeService.launch(.open) }
+                let worker = Task.detached(priority: .utility) { try await activeService.launch(.open) }
                 let launch = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
                 _ = try self.sessionManager.registerAuxiliary(launch: launch, reservationID: reservation.id)
                 self.sessions = self.sessionManager.sessions
@@ -621,6 +637,92 @@ import GameBridgeCore
         try await activeService.preparePrefix(stopExistingServer: false)
         prefixReady = true
     }
+    var visiblePrograms: [WindowsProgram] {
+        programs.filter { program in
+            search.isEmpty || program.title.localizedCaseInsensitiveContains(search)
+                || program.executable.lastPathComponent.localizedCaseInsensitiveContains(search)
+                || program.source?.localizedCaseInsensitiveContains(search) == true
+        }
+    }
+
+    func chooseProgram(inEnvironmentOf related: WindowsProgram? = nil) {
+        guard !demoMode, !busy, dataAccessIssue == nil else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = ["exe", "info", "item"].compactMap { UTType(filenameExtension: $0) }
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Inspect"
+        panel.message = "Choose a Windows .exe, GOG goggame-*.info or Epic .item file."
+        if let related {
+            let drive = paths.standalone(related.environmentAnchor).prefix.appendingPathComponent("drive_c")
+            if FileManager.default.fileExists(atPath: drive.path) { panel.directoryURL = drive }
+        }
+        guard panel.runModal() == .OK, let file = panel.url else { return }
+        var folder: URL?
+        if file.pathExtension.lowercased() == "item" {
+            let game = NSOpenPanel()
+            game.canChooseDirectories = true
+            game.canChooseFiles = false
+            game.allowsMultipleSelection = false
+            game.message = "Select the installed Epic game’s folder on this Mac."
+            guard game.runModal() == .OK, let url = game.url else { return }
+            folder = url
+        }
+        do {
+            var program = try LocalGameImport.read(file, epicGameDirectory: folder)
+            if let related { program.environmentAnchor = related.environmentAnchor }
+            if let existing = programs.first(where: {
+                $0.executable.path == program.executable.path && (related == nil || $0.environmentKey == program.environmentKey)
+            }) { program = existing }
+            selectedProgram = program
+        } catch { problem = error.localizedDescription }
+    }
+
+    func saveProgram(_ program: WindowsProgram) throws {
+        var next = programs.filter { $0.id != program.id }
+        next.insert(program, at: 0)
+        try replacePrograms(next)
+        selection = "Library"
+        search = ""
+    }
+
+    func forgetProgram(_ program: WindowsProgram) {
+        do { try replacePrograms(programs.filter { $0.id != program.id }) }
+        catch { problem = error.localizedDescription }
+    }
+
+    private func replacePrograms(_ next: [WindowsProgram]) throws {
+        guard !demoMode, !programLoadFailed, !busy, dataAccessIssue == nil else {
+            throw BridgeError("Windows shortcuts are currently read-only.")
+        }
+        try WindowsProgramStore(root: dataRoot).replace(programs, with: next)
+        programs = next
+    }
+
+    func launchStandalone(_ program: WindowsProgram) {
+        guard canPrepareSteam else { return }
+        perform("Preparing Windows program…") {
+            try self.requireLaunchPermission()
+            let paths = self.paths.standalone(program.environmentAnchor)
+            let service = BridgeService(paths: paths, policy: self.service.policy)
+            let reservation = try self.sessionManager.reserveAuxiliary(title: SessionManager.programTitle,
+                providerID: self.runtimeProviderID, prefix: paths.prefix)
+            do {
+                let scaling = self.settings.metalFXUpscaling
+                let worker = Task.detached(priority: .utility) {
+                    try await service.launchProgram(program, metalFX: scaling)
+                }
+                let launch = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+                try self.sessionManager.registerAuxiliary(launch: launch, reservationID: reservation.id)
+                self.sessions = self.sessionManager.sessions
+                self.record("Windows program launch requested.", operation: "Run program")
+            } catch {
+                try? self.sessionManager.recordLaunchFailure(sessionID: reservation.id, error: error)
+                throw error
+            }
+        }
+    }
+
     func launchGame(_ game: GameProfile, install: Bool = false) {
         let title = install ? "Opening installation in Steam…" : "Requesting \(game.title)…"
         perform(title) {
@@ -640,7 +742,11 @@ import GameBridgeCore
             do {
                 try await self.reconcilePrefixForLaunch(using: activeService, reservation: reservation)
                 self.operationPhase = title
-                let worker = Task.detached(priority: .utility) { try activeService.launchGame(game, install: install) }
+                let folder = self.installations[game.id]?.directory.map { URL(fileURLWithPath: $0) }
+                let scaling = self.settings.metalFXUpscaling
+                let worker = Task.detached(priority: .utility) {
+                    try await activeService.launchGame(game, install: install, metalFX: scaling, directory: folder)
+                }
                 let launch = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
                 if install {
                     _ = try self.sessionManager.registerAuxiliary(launch: launch, reservationID: reservation.id)

@@ -34,13 +34,15 @@ class PassiveCLITests(unittest.TestCase):
         return {str(path.relative_to(self.root)): hashlib.sha256(path.read_bytes()).hexdigest()
                 for path in self.root.rglob("*") if path.is_file()}
 
-    def test_catalog_has_unique_untested_entries_and_native_alternatives(self):
+    def test_catalog_has_unique_entries_and_records_only_documented_gameplay(self):
         result = self.invoke("catalog")
         self.assertEqual(result.returncode, 0, result.stderr)
         entries = json.loads(result.stdout)
-        self.assertEqual(len(entries), 24)
-        self.assertEqual(len({entry["steamID"] for entry in entries}), 24)
-        self.assertTrue(all(entry["compatibility"] == "untested" for entry in entries))
+        self.assertEqual(len(entries), 25)
+        self.assertEqual(len({entry["steamID"] for entry in entries}), 25)
+        self.assertEqual({entry["steamID"] for entry in entries if entry["compatibility"] == "verified"},
+                         {"730", "2694490"})
+        self.assertEqual(sum(entry["compatibility"] == "untested" for entry in entries), 23)
         self.assertEqual(sum(entry["nativeMacAvailable"] for entry in entries), 4)
         self.assertFalse(self.data.exists())
 
@@ -54,8 +56,20 @@ class PassiveCLITests(unittest.TestCase):
         self.assertEqual(plan.returncode, 0, plan.stderr)
         report = json.loads(plan.stdout)
         self.assertFalse(report["executed"])
-        self.assertEqual(report["arguments"][1:], ["-applaunch", "730", "+fps_max", "120"])
+        self.assertEqual(report["arguments"][1:], ["-silent", "-nochatui", "-nofriendsui", "-nobigpicture", "-skipstreamingdrivers",
+                                                   "-applaunch", "730", "+fps_max", "120"])
         self.assertTrue(report["launchBlockers"])
+        self.assertFalse(self.data.exists())
+
+    def test_report_excludes_local_details_and_rejects_execution(self):
+        summary = self.invoke("plan", "730", self.data, "--report")
+        self.assertEqual(summary.returncode, 0, summary.stderr)
+        report = json.loads(summary.stdout)
+        self.assertEqual(report["gameKey"], "steam-730")
+        self.assertFalse(report["gameplayVerified"])
+        self.assertNotIn("arguments", report)
+        self.assertNotIn(str(self.root), summary.stdout)
+        self.assertNotEqual(self.invoke("plan", "730", self.data, "--report", "--execute").returncode, 0)
         self.assertFalse(self.data.exists())
 
     def test_forced_safe_mode_rejects_all_active_commands_before_mutation(self):
@@ -88,6 +102,15 @@ class PassiveCLITests(unittest.TestCase):
             manifest["registryEntries"] = [{"key": r"HKLM\Software\Microsoft\Wow64\amd64", "type": "REG_SZ", "value": "libarm64ecfex.dll"}]
         (provider / "provider.json").write_text(json.dumps(manifest))
         return provider, manifest
+
+    def test_standalone_run_is_blocked_before_prefix_or_receipt_creation(self):
+        provider, _ = self.fixture_provider()
+        before = self.snapshot()
+        result = self.invoke("run-exe", self.root / "missing.exe", self.data, "--provider-root", provider, "--execute")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Safe mode", result.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(self.data.exists())
 
     def test_ready_provider_information_is_not_a_launch_blocker(self):
         provider, _ = self.fixture_provider()

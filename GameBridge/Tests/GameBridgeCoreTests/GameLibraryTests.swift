@@ -144,7 +144,7 @@ final class GameLibraryTests: XCTestCase {
         XCTAssertEqual(Set(entries.map(\.id)).count, entries.count)
         XCTAssertEqual(entries.filter(\.nativeMacAvailable).count, 4)
         XCTAssertEqual(Set(entries.flatMap { $0.profile.requiredGraphicsCapabilities }),
-                       ["dxmt-d3d10-metal", "dxmt-d3d11-metal", "dxmt-d3d12-metal", "vulkan-metal"])
+                       ["dxmt-d3d10-metal", "dxmt-d3d11-metal", "vkd3d-d3d12-metal", "vulkan-metal"])
         for entry in entries {
             let expectedStatus: GameCompatibilityStatus = ["730", "2694490"].contains(entry.id) ? .verified : .untested
             XCTAssertEqual(entry.profile.compatibility.status, expectedStatus, entry.id)
@@ -153,10 +153,10 @@ final class GameLibraryTests: XCTestCase {
         }
         XCTAssertEqual(GameCatalog.entry(steamID: "730")?.profile.requiredGraphicsCapabilities, ["dxmt-d3d11-metal"])
         XCTAssertEqual(GameCatalog.entry(steamID: "2694490")?.profile.requiredGraphicsCapabilities,
-                       ["dxmt-d3d11-metal", "vulkan-metal"])
-        XCTAssertEqual(GameCatalog.entry(steamID: "3240220")?.profile.requiredGraphicsCapabilities, ["dxmt-d3d12-metal"])
+                       ["vkd3d-d3d12-metal", "dxmt-d3d11-metal", "vulkan-metal"])
+        XCTAssertEqual(GameCatalog.entry(steamID: "3240220")?.profile.requiredGraphicsCapabilities, ["vkd3d-d3d12-metal"])
         XCTAssertEqual(GameCatalog.entry(steamID: "526870")?.profile.requiredGraphicsCapabilities,
-                       ["dxmt-d3d11-metal", "dxmt-d3d12-metal", "vulkan-metal"])
+                       ["dxmt-d3d11-metal", "vkd3d-d3d12-metal", "vulkan-metal"])
         XCTAssertEqual(GameCatalog.entry(steamID: "292030")?.profile.requiredGraphicsCapabilities, [])
     }
 

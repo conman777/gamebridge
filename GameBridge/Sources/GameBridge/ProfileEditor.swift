@@ -10,12 +10,24 @@ struct ProfileEditor: View {
     @State private var directory: String
     @State private var arguments: String
     @State private var engineID: String
+    @State private var renderer: GameRenderer
+    @State private var preview: GameCompatibilityPlan?
+    @State private var inspecting = false
+    @State private var conservativeCPU: Bool
+    @State private var recordFrames: Bool
+    @State private var useGameRules: Bool
+    @State private var frameSummary: String?
+    @State private var readingFrames = false
     @State private var compatibility: GameCompatibilityStatus
     @State private var evidence: String
     @State private var error: String?
 
     init(game: GameProfile) {
         self.game = game
+        _renderer = State(initialValue: game.renderer)
+        _conservativeCPU = State(initialValue: game.conservativeCPU)
+        _recordFrames = State(initialValue: game.recordFrames)
+        _useGameRules = State(initialValue: game.useGameRules)
         _title = State(initialValue: game.title)
         _directory = State(initialValue: game.installDirectory ?? "")
         _arguments = State(initialValue: game.launchArguments.joined(separator: "\n"))
@@ -46,6 +58,36 @@ struct ProfileEditor: View {
                         Text("Choose the game’s folder when it lives outside a known library. This does not verify compatibility.")
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
+                    field("Graphics") {
+                        Toggle("Use game-specific launch rules", isOn: $useGameRules)
+                        Text("Turning this off keeps the launch arguments entered below.").font(.caption).foregroundStyle(.secondary)
+                        RendererPicker(selection: $renderer)
+                        Text("Match the renderer selected in the game. Explicit launch arguments take priority. Restart Steam to apply changes to the environment.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        if !model.demoMode {
+                            Button(inspecting ? "Inspecting…" : "Preview launch settings") { inspect() }
+                                .disabled(inspecting)
+                            if let preview {
+                                LaunchPreview(plan: preview)
+                                if let flag = preview.suggestedRendererArgument {
+                                    Button("Add \(flag) to request this renderer in the game") {
+                                        arguments += arguments.isEmpty || arguments.hasSuffix("\n") ? flag : "\n" + flag
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    field("Performance") {
+                        Toggle("Use stricter CPU emulation", isOn: $conservativeCPU)
+                        Text("Try this for crashes or incorrect physics on the native engine. It can reduce performance.").font(.caption).foregroundStyle(.secondary)
+                        Toggle("Record DXMT frame times", isOn: $recordFrames)
+                        Text("For DX10 and DX11 engines with telemetry support. Recording uses disk space until you exit the game.").font(.caption).foregroundStyle(.secondary)
+                        if !model.demoMode, let log = model.session(for: game)?.logBasename,
+                           let name = SessionManager.safeLogBasename(log) {
+                            Button("Read last frame report") { loadFrames(name) }.disabled(readingFrames)
+                            if let frameSummary { Text(frameSummary).font(.callout).textSelection(.enabled) }
+                        }
+                    }
                     field("Launch arguments") {
                         TextEditor(text: $arguments).font(.system(size: 12, design: .monospaced)).frame(height: 94)
                             .padding(5).background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
@@ -70,6 +112,7 @@ struct ProfileEditor: View {
                     }
                     if let error { Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.orange).font(.system(size: 12)) }
                 }.textFieldStyle(.roundedBorder)
+                    .onChange(of: [directory, renderer.rawValue, arguments, String(useGameRules)]) { _, _ in preview = nil }
             }
             HStack {
                 Button("Cancel") { dismiss() }.buttonStyle(SecondaryButtonStyle()).keyboardShortcut(.cancelAction)
@@ -88,16 +131,49 @@ struct ProfileEditor: View {
         panel.message = "Choose the installation folder for \(game.title)."
         if panel.runModal() == .OK, let url = panel.url { directory = url.path }
     }
-    private func save() {
-        do {
-            let profile = try GameProfile(steamID: game.steamID, title: title,
+    private func edited() throws -> GameProfile {
+        try GameProfile(steamID: game.steamID, title: title,
                 installDirectory: directory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : directory,
                 launchArguments: arguments.components(separatedBy: .newlines).filter { !$0.isEmpty },
                 engineID: engineID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : engineID.trimmingCharacters(in: .whitespacesAndNewlines), genre: game.genre,
                 compatibility: GameCompatibility(status: compatibility, evidence: evidence,
                     sourceURL: game.compatibility.sourceURL, checkedAt: game.compatibility.checkedAt),
-                requiredGraphicsCapabilities: game.requiredGraphicsCapabilities)
-            try model.updateGame(profile)
+                requiredGraphicsCapabilities: game.requiredGraphicsCapabilities, renderer: renderer,
+                conservativeCPU: conservativeCPU, recordFrames: recordFrames, useGameRules: useGameRules)
+    }
+    private func loadFrames(_ name: String) {
+        readingFrames = true
+        let file = model.paths.logs.appendingPathComponent(name).appendingPathExtension("csv")
+        Task {
+            defer { readingFrames = false }
+            do {
+                let report = try await Task.detached(priority: .utility) { try FrameTelemetryReport.parse(fileAt: file) }.value
+                frameSummary = String(format: "%.1f FPS · 1%% low %.1f FPS · p99 %.1f ms · %@",
+                                      report.averageFPS, report.onePercentLowFPS, report.p99FrameMs, report.bottleneck.label)
+            } catch {
+                frameSummary = "No readable frame report for the last launch. Enable recording and restart Steam before playing."
+            }
+        }
+    }
+    private func inspect() {
+        let paths = model.paths
+        let detected = model.installations[game.id]?.directory
+        inspecting = true; preview = nil; error = nil
+        Task {
+            defer { inspecting = false }
+            do {
+                let profile = try edited()
+                let folder = (profile.installDirectory ?? detected).flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil }
+                let result = try await Task.detached(priority: .utility) {
+                    try GameCompatibilityPlan.steam(profile, paths: paths, directory: folder)
+                }.value
+                if try edited() == profile { preview = result }
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+    private func save() {
+        do {
+            try model.updateGame(edited())
             dismiss()
         } catch { self.error = error.localizedDescription }
     }

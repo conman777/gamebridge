@@ -39,6 +39,26 @@ final class BridgeModelTests: XCTestCase {
         XCTAssertNotEqual(model.runtimeInspectionDate, initialInspection)
     }
 
+    @MainActor func testSavedProgramIsIndependentOfSteamAndNeverLaunchesInSafeMode() async throws {
+        let model = BridgeModel(arguments: ["GameBridge", "--safe-mode", "--data-dir", temporaryRoot().path])
+        try await waitUntil { !model.runtimeInspecting && !model.libraryRefreshing }
+        let file = model.dataRoot.appendingPathComponent("OfflineGame.exe")
+        try Data("unexecuted fixture".utf8).write(to: file)
+        var program = WindowsProgram(file: file)
+        program.source = "GOG"
+        try model.saveProgram(program)
+        XCTAssertTrue(model.games.isEmpty)
+        model.search = "gog"
+        XCTAssertEqual(model.visiblePrograms, [program])
+        model.launchStandalone(program)
+        XCTAssertFalse(model.busy)
+        XCTAssertTrue(model.sessions.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: model.paths.standalone(file).prefix.path))
+        model.forgetProgram(program)
+        XCTAssertTrue(try WindowsProgramStore(root: model.dataRoot).load().isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+    }
+
     @MainActor func testCatalogNavigationClearsLibraryFilters() throws {
         let model = BridgeModel(arguments: ["GameBridge", "--demo"])
         defer { try? FileManager.default.removeItem(at: model.dataRoot) }
