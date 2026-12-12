@@ -21,6 +21,39 @@ public struct GameInstallation: Codable, Equatable {
 /// Passive installation inspection. Callers supply selected library roots explicitly.
 /// It never opens Steam, inspects account data, or changes an installation.
 public enum GameInstallationDiscovery {
+    /// A Mac and Windows depot can use the same app ID and directory name.
+    /// Keep ordinary metadata inspection available for finding shared Mac assets.
+    public static func inspectWindows(profile: GameProfile, libraryRoots: [URL]) -> GameInstallation {
+        if profile.id == PoE2Setup.profile.id && profile.installDirectory == nil {
+            return PoE2Setup.windowsInstallation(roots: libraryRoots)
+        }
+        let first = inspect(profile: profile, libraryRoots: libraryRoots)
+        guard first.isInstalled, let folder = first.directory, isMacOnly(URL(fileURLWithPath: folder)) else { return first }
+        if profile.installDirectory == nil {
+            for root in libraryRoots {
+                let next = inspect(profile: profile, libraryRoots: [root])
+                if next.isInstalled, let path = next.directory, path != folder, !isMacOnly(URL(fileURLWithPath: path)) {
+                    return next
+                }
+            }
+        }
+        return GameInstallation(state: .notInstalled, directory: folder,
+            reason: "This is a Mac application. Use Mac Steam or install the Windows version in a separate Steam library.")
+    }
+
+    static func isMacOnly(_ folder: URL) -> Bool {
+        guard let entries = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsSubdirectoryDescendants, .skipsHiddenFiles]) else { return false }
+        for _ in 0..<1024 {
+            guard let item = entries.nextObject() as? URL else { break }
+            if item.pathExtension.lowercased() == "app",
+               (try? item.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                return WindowsExecutable.discover(in: folder, preferred: []) == nil
+            }
+        }
+        return false
+    }
+
     public static func inspect(profile: GameProfile, libraryRoots: [URL]) -> GameInstallation {
         if let selectedDirectory = profile.installDirectory {
             let directory = URL(fileURLWithPath: selectedDirectory).standardizedFileURL

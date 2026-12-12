@@ -225,8 +225,9 @@ public struct GameCompatibilityPlan: Codable, Sendable {
         let requirements = profile.requiredGraphicsCapabilities.isEmpty
             ? GameCatalog.entry(steamID: profile.id)?.profile.requiredGraphicsCapabilities ?? [] : profile.requiredGraphicsCapabilities
         let script = inspectFiles ? root.flatMap { GameInstallationDiscovery.firstRunSummary(in: $0) } : nil
+        let macOnly = inspectFiles && found == nil && (root.map(GameInstallationDiscovery.isMacOnly) ?? false)
         return build(paths: paths, key: "steam-\(profile.id)", rule: rule, found: found, preference: profile.renderer,
-                     requirements: requirements, arguments: arguments, script: script)
+                     requirements: requirements, arguments: arguments, script: script, macOnly: macOnly)
     }
 
     public static func standalone(_ file: URL, paths: BridgePaths, renderer: GameRenderer = .automatic,
@@ -255,7 +256,7 @@ public struct GameCompatibilityPlan: Codable, Sendable {
 
     private static func build(paths: BridgePaths, key: String, rule: GameRule, found: (URL, WindowsExecutable)?,
                               preference: GameRenderer, requirements: [String], arguments: [String], script: String?,
-                              standaloneProgram: Bool = false, storeKey: String? = nil) -> Self {
+                              standaloneProgram: Bool = false, storeKey: String? = nil, macOnly: Bool = false) -> Self {
         let provider = paths.providerManifest
         let image = found?.1
         let native = provider?.rosettaRequired == false
@@ -305,7 +306,9 @@ public struct GameCompatibilityPlan: Codable, Sendable {
                 warnings.append("Mullion exposes DirectX 12 feature level 11_1 on this Mac. Games requiring 12_0 or higher need macOS 26.4 or later.")
             }
         } else { warnings.append("No valid engine manifest is selected. The graphics route is provisional.") }
-        if image == nil { warnings.append("No entry point identified. Steam controls executable selection.") }
+        if macOnly {
+            blockers.append("Only a Mac app was found here. Install the Windows build in a separate Steam library.")
+        } else if image == nil { warnings.append("No entry point identified. Steam controls executable selection.") }
         if let image, selected == .automatic, imported.isEmpty {
             if image.imports.contains("ddraw.dll") {
                 warnings.append("DirectDraw detected. This provider has no dedicated DirectDraw route. Check older games for display and palette issues.")

@@ -18,6 +18,9 @@ CASES = {
     "wow64": ("i686", PROBE, "automatic", ["-DGB_PLATFORM", "-lwinmm"], "PASS platform"),
     "modules": ("x86_64", PROBE, "dx12", ["-DGB_METAL_MODULES"], "PASS metal modules 64"),
     "modules-x86": ("i686", PROBE, "dx11", ["-DGB_METAL_MODULES"], "PASS metal modules 32"),
+    "readback11": ("x86_64", "metal-readback.c", "dx11", ["-DGB_READBACK_11", "-ld3d11"], "PASS readback dx11 bits=64 pixels=153"),
+    "readback11-x86": ("i686", "metal-readback.c", "dx11", ["-DGB_READBACK_11", "-ld3d11"], "PASS readback dx11 bits=32 pixels=153"),
+    "readback12": ("x86_64", "metal-readback.c", "dx12", ["-DGB_READBACK_12", "-ld3d12", "-ldxguid"], "PASS readback dx12 bits=64 pixels=153"),
     "dx8": ("i686", PROBE, "automatic", ["-DGB_DX8", "-ld3d8"], "PASS dx8 adapter"),
     "dx9": ("i686", PROBE, "automatic", ["-DGB_DX9", "-ld3d9", "-luser32"], "PASS dx9 readback"),
     "dx9-x64": ("x86_64", PROBE, "automatic", ["-DGB_DX9", "-ld3d9", "-luser32"], "PASS dx9 readback"),
@@ -101,7 +104,7 @@ def run_case(name, opts, work, env, result):
         raise ValueError("The compiled guest architecture differs from the fixture target")
     if name in ("modules", "modules-x86") and not preview["backend"].startswith("mullion-"):
         raise ValueError("This module probe requires a direct Metal engine")
-    if name in ("dx10-x86", "dx11-x86", "modules-x86") and not preview["backend"].endswith("-x86"):
+    if name in ("dx10-x86", "dx11-x86", "modules-x86", "readback11-x86") and not preview["backend"].endswith("-x86"):
         raise ValueError("The selected provider does not declare the 32-bit graphics backend")
     result["samples"] = []
     for index in range(opts.passes):
@@ -129,6 +132,7 @@ def main():
     mode.add_argument("--build-only", action="store_true")
     mode.add_argument("--execute", action="store_true")
     parser.add_argument("--toolchain", type=Path, help="LLVM-MinGW bin directory")
+    parser.add_argument("--trace-loader", action="store_true", help="Log Wine module and virtual memory errors in the isolated fixture logs")
     parser.add_argument("--share-prefix", action="store_true",
                         help="Reuse one private Windows environment across the selected synthetic cases")
     parser.add_argument("--check", type=Path, help="Built gamebridge-check executable")
@@ -158,6 +162,8 @@ def main():
     env = {k: v for k, v in os.environ.items() if k in
            ("HOME", "PATH", "TMPDIR", "LANG", "LC_ALL", "GAMEBRIDGE_SAFE_MODE")}
     env["GAMEBRIDGE_METALFX_FRAME_GEN"] = "0"
+    if opts.trace_loader:
+        env["GAMEBRIDGE_WINEDEBUG"] = "-all,err+virtual,err+module"
     report = {"version": 1, "gameplayVerified": False, "executionRequested": opts.execute,
               "cases": {}, "complete": False}
     if opts.execute:

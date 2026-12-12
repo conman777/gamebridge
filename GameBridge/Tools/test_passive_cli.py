@@ -80,6 +80,14 @@ class PassiveCLITests(unittest.TestCase):
                 self.assertIn("Safe mode", result.stderr)
                 self.assertFalse(self.data.exists())
 
+    def test_experimental_installer_is_explicit_and_safe_mode_wins(self):
+        for flags in ([], ["--execute"], ["--execute", "--allow-experimental"]):
+            result = self.invoke("install-engine", "native-wine-fex-mullion", self.data, *flags)
+            self.assertNotEqual(result.returncode, 0)
+            if "--allow-experimental" in flags:
+                self.assertIn("Safe mode", result.stderr)
+            self.assertFalse(self.data.exists())
+
     def fixture_provider(self, with_translator=False):
         provider = self.root / "fixture provider"
         components = []

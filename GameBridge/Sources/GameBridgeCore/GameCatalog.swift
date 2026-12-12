@@ -25,7 +25,7 @@ public enum GameCatalog {
     public static let starterGames: [GameCatalogEntry] = [
         entry("730", "Counter-Strike 2", genre: "Competitive shooter", tags: ["Multiplayer", "DirectX 11", "VAC"],
               note: "The DirectX 11 profile uses a 120 FPS cap. Official online play has been recorded on M5."),
-        entry("2694490", "Path of Exile 2", genre: "Action RPG", tags: ["DirectX 12", "DirectX 11", "Vulkan"],
+        entry("2694490", "Path of Exile 2", genre: "Action RPG", tags: ["Native Mac available", "DirectX 12", "DirectX 11", "Vulkan"], nativeMac: true,
               note: "The M5 gameplay report used DirectX 12. Match the graphics preference to the renderer selected in the game."),
         entry("578080", "PUBG: BATTLEGROUNDS", genre: "Battle royale", tags: ["Multiplayer", "Kernel anti-cheat"],
               note: "Steam lists kernel-level KRAFTON Security Services anti-cheat. GameBridge has no verified compatible multiplayer path; publisher requirements must be reviewed before testing."),

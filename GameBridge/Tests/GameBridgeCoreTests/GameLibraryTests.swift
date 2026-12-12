@@ -142,7 +142,8 @@ final class GameLibraryTests: XCTestCase {
         let entries = GameCatalog.starterGames
         XCTAssertEqual(entries.count, 25)
         XCTAssertEqual(Set(entries.map(\.id)).count, entries.count)
-        XCTAssertEqual(entries.filter(\.nativeMacAvailable).count, 4)
+        XCTAssertEqual(entries.filter(\.nativeMacAvailable).count, 5)
+        XCTAssertEqual(GameCatalog.entry(steamID: "2694490")?.nativeMacAvailable, true)
         XCTAssertEqual(Set(entries.flatMap { $0.profile.requiredGraphicsCapabilities }),
                        ["dxmt-d3d10-metal", "dxmt-d3d11-metal", "vkd3d-d3d12-metal", "vulkan-metal"])
         for entry in entries {

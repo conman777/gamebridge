@@ -213,7 +213,7 @@ import GameBridgeCore
             if !install && directory == nil {
                 let settings = try BridgeSettingsStore(url: paths.root.appendingPathComponent("settings.json")).load()
                 let roots = settings.libraryRoots.map { URL(fileURLWithPath: $0) } + [paths.steam.deletingLastPathComponent()]
-                let game = GameInstallationDiscovery.inspect(profile: profile, libraryRoots: roots)
+                let game = GameInstallationDiscovery.inspectWindows(profile: profile, libraryRoots: roots)
                 if game.isInstalled, let path = game.directory { directory = URL(fileURLWithPath: path) }
             }
             let compatibility = try GameCompatibilityPlan.steam(profile, paths: paths, directory: directory, inspectFiles: !install)

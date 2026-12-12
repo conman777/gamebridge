@@ -48,6 +48,53 @@ final class CompatibilityPlanTests: XCTestCase {
         return BridgePaths(root: root, providerRoot: provider)
     }
 
+    func testWindowsSteamIgnoresNativePoE2UntilA64BitWindowsBuildIsPresent() throws {
+        let root = try workspace()
+        let native = root.appendingPathComponent("Mac/steamapps")
+        let windows = root.appendingPathComponent("Windows/steamapps")
+        let mac = native.appendingPathComponent("common/Path of Exile 2")
+        let win = windows.appendingPathComponent("common/Path of Exile 2")
+        let fm = FileManager.default
+        for folder in [mac.appendingPathComponent("PathOfExileClient.app"), mac.appendingPathComponent("Bundles2"), win] {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let receipt = Data(#""AppState" { "appid" "2694490" "installdir" "Path of Exile 2" "StateFlags" "4" }"#.utf8)
+        try receipt.write(to: native.appendingPathComponent(PoE2Setup.manifest))
+        XCTAssertEqual(PoE2Setup.macGame(in: native)?.lastPathComponent, "Path of Exile 2")
+        XCTAssertEqual(PoE2Setup.windowsInstallation(roots: [native, windows]).state, .notInstalled)
+        let paths = BridgePaths(root: root)
+        let nativePlan = try GameCompatibilityPlan.steam(PoE2Setup.profile, paths: paths, directory: mac)
+        XCTAssertTrue(nativePlan.blockers.contains { $0.contains("Mac app") })
+        try receipt.write(to: windows.appendingPathComponent(PoE2Setup.manifest))
+        let executable = win.appendingPathComponent("PathOfExile_x64Steam.exe")
+        try pe("d3d11.dll", x86: true).write(to: executable)
+        XCTAssertEqual(PoE2Setup.windowsInstallation(roots: [windows]).state, .unavailable)
+        try pe("d3d12.dll").write(to: executable)
+        let detected = GameInstallationDiscovery.inspectWindows(profile: PoE2Setup.profile, libraryRoots: [native, windows])
+        XCTAssertEqual(detected.state, .installed)
+        let plan = try GameCompatibilityPlan.steam(PoE2Setup.profile, paths: paths, directory: win)
+        XCTAssertEqual(plan.executable?.name, executable.lastPathComponent)
+        XCTAssertEqual(plan.targets, [executable.lastPathComponent])
+    }
+
+    func testMacOnlyAppDoesNotHideASeparateWindowsLibrary() throws {
+        let root = try workspace()
+        let profile = try GameProfile(steamID: "11111", title: "Toy")
+        let native = root.appendingPathComponent("Native/steamapps")
+        let windows = root.appendingPathComponent("Windows/steamapps")
+        for apps in [native, windows] {
+            try FileManager.default.createDirectory(at: apps.appendingPathComponent("common/Toy/Toy.app"),
+                                                    withIntermediateDirectories: true)
+            try Data(#""AppState" { "appid" "11111" "installdir" "Toy" "StateFlags" "4" }"#.utf8)
+                .write(to: apps.appendingPathComponent("appmanifest_11111.acf"))
+        }
+        XCTAssertFalse(GameInstallationDiscovery.inspectWindows(profile: profile, libraryRoots: [native]).isInstalled)
+        try pe("d3d11.dll").write(to: windows.appendingPathComponent("common/Toy/Toy.exe"))
+        let result = GameInstallationDiscovery.inspectWindows(profile: profile, libraryRoots: [native, windows])
+        XCTAssertTrue(result.isInstalled)
+        XCTAssertTrue(result.directory?.contains("/Windows/") == true)
+    }
+
     func testBoundedPEInspectionHandlesOrdinaryAndDelayedImportsWithoutExecuting() throws {
         let root = try workspace()
         let file = root.appendingPathComponent("Example.exe")

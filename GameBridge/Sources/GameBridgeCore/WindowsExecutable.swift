@@ -34,8 +34,15 @@ public struct WindowsExecutable: Codable, Equatable, Sendable {
     /// Never run a discovered file. Steam retains control of the actual entry point.
     static func discover(in folder: URL, preferred: [String]) -> (URL, Self)? {
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
-        guard folder.isFileURL, folder.standardizedFileURL.path != "/",
-              let walk = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys),
+        guard folder.isFileURL, folder.standardizedFileURL.path != "/" else { return nil }
+        // Large games can have thousands of assets before the first .exe in
+        // directory enumeration order. Check known root-level names first.
+        for name in preferred.prefix(32) where GameRule.validExecutable(name) {
+            let candidate = folder.appendingPathComponent(name)
+            guard !Task.isCancelled else { return nil }
+            if let image = try? inspect(candidate) { return (candidate, image) }
+        }
+        guard let walk = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys),
                   options: [.skipsHiddenFiles, .skipsPackageDescendants], errorHandler: { _, _ in true }) else { return nil }
         let names = Set(preferred.map { $0.lowercased() })
         var candidates = [(URL, Int)]()

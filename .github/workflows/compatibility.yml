@@ -33,6 +33,7 @@ jobs:
       - name: Check Rosetta and build the launcher
         run: |
           sw_vers
+          xcrun swift -e 'import Metal; print("Metal device:", MTLCreateSystemDefaultDevice()?.name ?? "unavailable")'
           /usr/bin/arch -x86_64 /usr/bin/uname -m
           swift build --product gamebridge-check
       - name: Install the pinned Wine package into a fresh directory
@@ -66,6 +67,7 @@ jobs:
       - name: Host and diagnostic
         run: |
           sw_vers
+          xcrun swift -e 'import Metal; print("Metal device:", MTLCreateSystemDefaultDevice()?.name ?? "unavailable")'
           uname -m
           sysctl -n hw.pagesize
           bash build.sh --release
@@ -116,7 +118,7 @@ jobs:
           python3 Tools/compatibility-lab.py --execute --allow-experimental --share-prefix \
             --check "$CHECK" --provider "$PROVIDER" \
             --toolchain "$RUNNER_TEMP/mingw/bin" --output "$RUNNER_TEMP/guest" \
-            --case platform --case modules --passes 1
+            --case platform --case modules --passes 1 --trace-loader
       - name: Show only synthetic diagnostic results
         if: always()
         run: |

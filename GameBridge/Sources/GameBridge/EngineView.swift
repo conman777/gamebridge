@@ -3,6 +3,12 @@ import GameBridgeCore
 
 struct EngineView: View {
     @EnvironmentObject private var model: BridgeModel
+    private var engineDetail: String {
+        if model.safeMode { return "This session is running in safe preview mode with launches disabled." }
+        if model.usesManagedEngine { return ExperimentalEngine.name(model.settings.providerID) + " · " + ExperimentalEngine.details(model.settings.providerID) }
+        return "The selected runtime determines CPU translation and graphics support. Check its requirements before starting a game."
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             HStack(spacing: 18) {
@@ -13,7 +19,7 @@ struct EngineView: View {
                     Text("\(model.runtimeState) · Passive file inspection").font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text(model.safeMode ? "SAFE PREVIEW" : "NATIVE ARM64").font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary)
+                Text(model.safeMode ? "SAFE PREVIEW" : (model.usesRosetta ? "ROSETTA" : "APPLE SILICON")).font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary)
             }.padding(24).background(Color.bridgePanel, in: RoundedRectangle(cornerRadius: 13))
             if let date = model.runtimeInspectionDate { Text("Runtime files inspected \(date.formatted(date: .abbreviated, time: .shortened)). The launch service validates them again before execution.").font(.system(size: 11)).foregroundStyle(.secondary) }
             if model.demoMode {
@@ -25,9 +31,7 @@ struct EngineView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Label("macOS compatibility", systemImage: "desktopcomputer").font(.system(size: 13, weight: .medium))
                 Text("This Mac · macOS \(macOSVersion)").font(.system(size: 11)).foregroundStyle(.secondary)
-                Text(model.safeMode
-                     ? "This session is running in safe preview mode with launches disabled."
-                     : "GameBridge runs Windows games on Apple Silicon using its bundled native ARM64 engine (Wine, FEX, DXMT, and VKD3D) without Rosetta.")
+                Text(engineDetail)
                     .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }.padding(20).background(Color.bridgePanel, in: RoundedRectangle(cornerRadius: 12))
             if !model.runtimeIssues.isEmpty {
@@ -39,10 +43,11 @@ struct EngineView: View {
                 }.padding(20).frame(maxWidth: .infinity, alignment: .leading).background(Color.orange.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
             }
             VStack(spacing: 1) {
-                step("01", title: "Game runtime", detail: "Manifest, component integrity and system requirements", done: model.runtimeDetected) {
+                step("01", title: "Game runtime", detail: "Manifest, component integrity and system requirements", done: model.runtimeVersion != nil) {
                     Button(model.runtimeDetected ? "Inspect files" : "Install runtime") {
                         if model.runtimeDetected { Task { await model.checkRuntime() } } else { model.installRuntime() }
-                    }.disabled(model.busy || model.demoMode || model.runtimeInspecting)
+                    }.disabled(model.busy || model.demoMode || model.runtimeInspecting ||
+                        (!model.runtimeDetected && (model.safeMode || model.engineInstallIssue != nil)))
                 }
                 step("02", title: "Steam environment", detail: model.safeMode ? "Disabled in safe preview mode." : "Installation and sign-in stay in genuine Steam.", done: model.steamInstalled && model.prefixReady) {
                     Button(model.steamActionTitle) {
@@ -56,8 +61,8 @@ struct EngineView: View {
             }.clipShape(RoundedRectangle(cornerRadius: 12))
             HStack(spacing: 10) {
                 Button("Choose runtime…") { model.selection = "Preferences" }
-                Button("Repair runtime") { model.installRuntime(repair: true) }.disabled(model.busy || model.demoMode || model.libraryRefreshing)
-                Button("Restore previous runtime") { model.rollbackRuntime() }.disabled(model.busy || model.demoMode || model.libraryRefreshing)
+                Button("Repair runtime") { model.installRuntime(repair: true) }.disabled(model.busy || model.demoMode || model.libraryRefreshing || model.usesManagedEngine)
+                Button("Restore previous runtime") { model.rollbackRuntime() }.disabled(model.busy || model.demoMode || model.libraryRefreshing || model.usesManagedEngine)
             }.buttonStyle(SecondaryButtonStyle())
             if let issue = model.prefixOwnershipIssue {
                 Text(issue).font(.system(size: 11)).foregroundStyle(.secondary)
