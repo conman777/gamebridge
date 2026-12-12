@@ -2,7 +2,7 @@ name: Legacy Windows presentation candidates
 on:
   push:
     branches: [development/windows-compatibility]
-    paths: ['.github/workflows/fex-vulkan.yml', '.github/fex-vulkan.py']
+    paths: ['.github/workflows/fex-vulkan.yml', '.github/fex-vulkan.py', '.github/ddraw-window.c']
 permissions:
   contents: read
   actions: read

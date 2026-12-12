@@ -10,7 +10,7 @@
 #define CHECK(expr) do { HRESULT status = (expr); if (status != DD_OK) { \
     fprintf(stderr, "CHECK_FAILED line=%d hr=0x%08lx\n", __LINE__, (unsigned long)status); return 1; } } while (0)
 
-enum { WIDTH = 96, HEIGHT = 64, SIZE = 24, FRAMES = 4 };
+enum { WIDTH = 96, HEIGHT = 64, SPRITE_SIZE = 24, FRAMES = 4 };
 
 static HRESULT canvas(IDirectDraw7 *api, int width, int height, IDirectDrawSurface7 **surface) {
     DDSURFACEDESC2 d = {0};
@@ -48,17 +48,17 @@ int main(void) {
     CHECK(IDirectDrawClipper_SetHWnd(clip, 0, window));
     CHECK(IDirectDrawSurface7_SetClipper(screen, clip));
     CHECK(canvas(api, WIDTH, HEIGHT, &back));
-    CHECK(canvas(api, SIZE, SIZE, &sprite));
+    CHECK(canvas(api, SPRITE_SIZE, SPRITE_SIZE, &sprite));
     DDCOLORKEY key = {0xff00ff, 0xff00ff};
     CHECK(IDirectDrawSurface7_SetColorKey(sprite, DDCKEY_SRCBLT, &key));
     const DWORD ink = 0xe09020;
     DDSURFACEDESC2 lock = {0};
     lock.dwSize = sizeof(lock);
     CHECK(IDirectDrawSurface7_Lock(sprite, NULL, &lock, DDLOCK_WAIT | DDLOCK_WRITEONLY, NULL));
-    if (!lock.lpSurface || lock.lPitch < SIZE * 4) return 1;
-    for (int row = 0; row < SIZE; ++row) {
+    if (!lock.lpSurface || lock.lPitch < SPRITE_SIZE * 4) return 1;
+    for (int row = 0; row < SPRITE_SIZE; ++row) {
         DWORD *pixels = (DWORD *)((BYTE *)lock.lpSurface + row * lock.lPitch);
-        for (int x = 0; x < SIZE; ++x) pixels[x] = x < row ? ink : key.dwColorSpaceLowValue;
+        for (int x = 0; x < SPRITE_SIZE; ++x) pixels[x] = x < row ? ink : key.dwColorSpaceLowValue;
     }
     CHECK(IDirectDrawSurface7_Unlock(sprite, NULL));
     for (int frame = 0; frame < FRAMES; ++frame) {
@@ -70,7 +70,7 @@ int main(void) {
         }
         if (!IsWindow(window)) return 1;
         int left = 8 + frame * 18;
-        RECT dest = {left, 18, left + SIZE, 18 + SIZE};
+        RECT dest = {left, 18, left + SPRITE_SIZE, 18 + SPRITE_SIZE};
         DDBLTFX fill = {0};
         fill.dwSize = sizeof(fill);
         fill.dwFillColor = 0x123456 + frame * 0x1000;
@@ -83,7 +83,7 @@ int main(void) {
         for (int row = 0; row < HEIGHT; ++row) {
             const DWORD *pixels = (const DWORD *)((BYTE *)lock.lpSurface + row * lock.lPitch);
             for (int x = 0; x < WIDTH; ++x) {
-                int inside = row >= 18 && row < 18 + SIZE && x >= left && x - left < row - 18;
+                int inside = row >= 18 && row < 18 + SPRITE_SIZE && x >= left && x - left < row - 18;
                 DWORD expected = inside ? ink : fill.dwFillColor;
                 if ((pixels[x] & 0xffffff) != expected) {
                     fprintf(stderr, "SCENE_MISMATCH frame=%d x=%d y=%d expected=%08lx actual=%08lx\n",
