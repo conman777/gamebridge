@@ -1,0 +1,56 @@
+name: Windows graphics reference
+on:
+  push:
+    branches: [development/windows-compatibility]
+    paths:
+      - '.github/workflows/windows-reference.yml'
+      - 'GameBridge/EnginePrototype/wine-fex/d3d11-stress.c'
+      - 'GameBridge/EnginePrototype/wine-fex/d3d12-window.c'
+permissions:
+  contents: read
+jobs:
+  warp:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check the pixel tests on Microsoft's Windows software renderer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $source = Join-Path $env:GITHUB_WORKSPACE 'GameBridge/EnginePrototype/wine-fex'
+          Set-Location $env:RUNNER_TEMP
+          $name = 'llvm-mingw-20261202-ucrt-x86_64'
+          curl.exe -fsSL --retry 3 --max-filesize 191000000 --max-time 180 "https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/$name.zip" -o compiler.zip
+          if ($LASTEXITCODE -or (Get-FileHash .\compiler.zip).Hash -ne '89853ceeae5863c9e69b13576d0da910b586aff5b250a3a4c2951cd71b497158') { throw "Invalid compiler archive" }
+          tar.exe -xf compiler.zip
+          if ($LASTEXITCODE) { throw "Compiler extraction failed" }
+          # Only the reference copies use WARP. The shipped programs always
+          # request hardware rendering. No artifact from this job is packaged.
+          $eleven = Get-Content -Raw "$source/d3d11-stress.c"
+          if (-not $eleven.Contains('D3D_DRIVER_TYPE_HARDWARE')) { throw "Missing DX11 hardware selector" }
+          $eleven.Replace('D3D_DRIVER_TYPE_HARDWARE','D3D_DRIVER_TYPE_WARP') | Set-Content -Encoding utf8NoBOM dx11.c
+          $twelve = Get-Content -Raw "$source/d3d12-window.c"
+          if (-not $twelve.Contains('CHECK(D3D12CreateDevice(NULL,')) { throw "Missing DX12 device selector" }
+          $adapter = @'
+          IDXGIAdapter *warp = NULL;
+          CHECK(IDXGIFactory4_EnumWarpAdapter(factory, &IID_IDXGIAdapter, (void **)&warp));
+          CHECK(D3D12CreateDevice((IUnknown *)warp,
+          '@
+          $twelve.Replace('CHECK(D3D12CreateDevice(NULL,', $adapter).Replace('IDXGIFactory4_Release(factory);', 'IDXGIAdapter_Release(warp); IDXGIFactory4_Release(factory);') | Set-Content -Encoding utf8NoBOM dx12.c
+          foreach ($target in 'x86_64', 'i686') {
+            & ".\$name\bin\$target-w64-mingw32-clang.exe" -O2 -DGB_PRESENT_CHECK dx11.c -ld3d11 -ld3dcompiler -ldxguid -luser32 -o "dx11-$target.exe"
+            if ($LASTEXITCODE) { throw "DX11 build failed" }
+          }
+          & ".\$name\bin\x86_64-w64-mingw32-clang.exe" -O2 dx12.c -ld3d12 -ldxgi -ld3dcompiler -ldxguid -luser32 -o dx12.exe
+          if ($LASTEXITCODE) { throw "DX12 build failed" }
+          $failed = 0
+          foreach ($test in @('dx11-x86_64','dx11-i686','dx12')) {
+            $exe = ".\$test.exe"
+            Write-Output "Windows WARP $exe"
+            & $exe
+            if ($LASTEXITCODE) { $failed += 1 }
+          }
+          if ($failed) { throw "$failed Windows reference tests failed" }
