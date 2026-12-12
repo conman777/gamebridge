@@ -11,11 +11,17 @@
 
 [**Download Alpha (v0.3.0-alpha.1)**](https://github.com/conman777/gamebridge/releases/tag/v0.3.0-alpha.1) · [**Verified Games**](#verified-gameplay) · [**How It Works**](#architecture) · [**Quickstart**](#quickstart) · [**Build from Source**](#build-from-source)
 
+**Experimental · optional test build**
+
+[**Download GameBridge Experimental for Apple Silicon (ZIP, 1.7 MB)**](https://github.com/conman777/gamebridge/releases/download/v0.3.1-experimental.1/GameBridge-0.3.1-experimental.1-arm64.zip) · [Setup, checksum and feedback](https://github.com/conman777/gamebridge/releases/tag/v0.3.1-experimental.1)
+
+Requires macOS 14 or newer. Choose **Install engine (516 MB)** on first launch. This app uses a separate library by default. It is ad-hoc signed and has no Apple notarization. Gameplay reports below cover earlier builds.
+
 </div>
 
 ---
 
-GameBridge is an open-source, native macOS SwiftUI launcher powered by a self-contained **ARM64 Wine + FEX-Emu + DXMT + VKD3D-Proton + KosmicKrisp** engine. Install genuine Windows Steam in one click, download any Windows game from your Steam library, and play with native Apple Metal performance.
+GameBridge is an open-source, native macOS SwiftUI launcher powered by a self-contained **ARM64 Wine + FEX-Emu + DXMT + VKD3D-Proton + KosmicKrisp** engine. Use Windows Steam to install games from your library. Compatibility and performance vary by game, engine and Mac.
 
 ![GameBridge Library UI](docs/assets/gamebridge-ui.jpg)
 
@@ -70,6 +76,8 @@ No cluttered developer tabs, no manual Wine prefixes, and no Homebrew setup. Gam
 
 ## Quickstart
 
+These steps cover the original alpha. For the separate test app, follow the [experimental setup instructions](https://github.com/conman777/gamebridge/releases/tag/v0.3.1-experimental.1).
+
 ### Requirements
 - **Mac:** Apple Silicon (`M1` / `M2` / `M3` / `M4` / `M5`)
 - **macOS:** macOS 14+ for DirectX 11 games (Counter-Strike 2); macOS 27.2 for DirectX 12 / KosmicKrisp titles (Path of Exile 2)
@@ -77,11 +85,7 @@ No cluttered developer tabs, no manual Wine prefixes, and no Homebrew setup. Gam
 
 ### Install (4 Steps)
 1. Download **`GameBridge-0.3.0-alpha.1-arm64.zip`** from [**Releases**](https://github.com/conman777/gamebridge/releases/tag/v0.3.0-alpha.1) and drag **`GameBridge.app`** into **Applications**.
-2. Because the alpha build is ad-hoc signed (not yet Apple notarized), clear Gatekeeper once in Terminal:
-   ```sh
-   xattr -cr /Applications/GameBridge.app
-   ```
-   *(Or open once and click **Open Anyway** in System Settings → Privacy & Security.)*
+2. The alpha is ad-hoc signed and has no Apple notarization. If macOS blocks it, review [Apple’s safety guidance](https://support.apple.com/en-us/102445) and stop if unsure.
 3. Open **GameBridge**, click **Install Steam**, and sign in with your own Steam account.
 4. Download **Counter-Strike 2**, **Path of Exile 2**, or any Windows Steam game — it appears in your GameBridge Library automatically.
 
