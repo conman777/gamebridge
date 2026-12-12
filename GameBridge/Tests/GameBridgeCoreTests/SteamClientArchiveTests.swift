@@ -67,6 +67,36 @@ final class SteamClientArchiveTests: XCTestCase {
         XCTAssertThrowsError(try SteamWin64Manifest.validateAndExtractZip(source, to: other))
     }
 
+    func testStageClientRefusesExistingFilesBeforeDownloading() async throws {
+        let root = try workspace()
+        let cache = root.appendingPathComponent("downloads")
+        let existing = root.appendingPathComponent("game.dat")
+        try Data("existing game".utf8).write(to: existing)
+        do {
+            _ = try await SteamWin64Manifest.stageClient(in: root, cacheDir: cache, progress: { _ in })
+            XCTFail("Expected staging to stop")
+        } catch let error as BridgeError {
+            XCTAssertTrue(error.message.contains("empty folder"))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cache.path))
+        XCTAssertEqual(try Data(contentsOf: existing), Data("existing game".utf8))
+    }
+
+    /// Explicit network integration check. It runs the installer's staging code
+    /// without Wine, client launch, account access or any Steam library paths.
+    func testOptionalWindowsClientStaging() async throws {
+        guard ProcessInfo.processInfo.environment["GAMEBRIDGE_VERIFY_STEAM_ARCHIVES"] == "1" else {
+            throw XCTSkip("Enable the full Valve package download explicitly.")
+        }
+        let stage = try workspace()
+        let cache = try workspace()
+        let manifest = try await SteamWin64Manifest.stageClient(in: stage, cacheDir: cache, progress: { _ in })
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stage.appendingPathComponent("package/steam_client_win64.manifest").path))
+        XCTAssertEqual(try WindowsExecutable.inspect(stage.appendingPathComponent("steam.exe")).architecture, .x64)
+        print("Verified Valve client \(manifest.version), \(manifest.packages.count) packages, " +
+              "\(manifest.packages.reduce(Int64(0)) { $0 + $1.size }) bytes. Client not started.")
+    }
+
     func testOptionalPinnedValveResourceArchive() throws {
         guard let path = ProcessInfo.processInfo.environment["GAMEBRIDGE_VALVE_FIXTURE"] else {
             throw XCTSkip("No optional public Valve resource fixture supplied.")

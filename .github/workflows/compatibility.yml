@@ -30,6 +30,9 @@ jobs:
           echo "GAMEBRIDGE_VALVE_FIXTURE=$RUNNER_TEMP/resources.zip" >> "$GITHUB_ENV"
       - name: Swift, Python and passive CLI checks
         run: GAMEBRIDGE_UI_OUTPUT="$RUNNER_TEMP/Interface" python3 Tools/verify-offline.py --run
+      - name: Verify current Windows Steam client packages without running the client
+        if: contains(github.event.head_commit.message, '[verify-steam]')
+        run: GAMEBRIDGE_VERIFY_STEAM_ARCHIVES=1 swift test --filter SteamClientArchiveTests.testOptionalWindowsClientStaging
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -64,6 +67,17 @@ jobs:
           echo "cbf33e0d169989c45f250c01e22f6db85471def1c53474a9b408419de2f2e4fa  $RUNNER_TEMP/llvm-mingw.tar.xz" | shasum -a 256 -c -
           mkdir "$RUNNER_TEMP/mingw"
           tar -xf "$RUNNER_TEMP/llvm-mingw.tar.xz" --strip-components=1 -C "$RUNNER_TEMP/mingw"
+      - name: Rebuild the Wine 11.18 window bridge for DXMT
+        if: matrix.engine == 'wine-rosetta-dxmt'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          curl -fLsS --max-time 180 --retry 3 -o "$RUNNER_TEMP/wine.tar.gz" https://codeload.github.com/wine-mirror/wine/tar.gz/7b3fff76fa5178f6ce0141b2c776afa2a822f101
+          test -x "$(brew --prefix bison)/bin/bison" || brew install bison
+          python3 EnginePrototype/wine-fex/build-compat-host.py --rosetta --archive "$RUNNER_TEMP/wine.tar.gz" \
+            --mingw "$RUNNER_TEMP/mingw/bin" --bison "$(brew --prefix bison)/bin" \
+            --freetype "$(brew --prefix freetype)" --output "$RUNNER_TEMP/intel"
       - name: Trial the pinned placed-memory driver on the disposable test image
         run: |
           cd "$RUNNER_TEMP"
@@ -73,10 +87,10 @@ jobs:
           zstd -d driver.tar.zst -o driver.tar
           tar -xf driver.tar moltenvk-v12.0-universal/libMoltenVK.dylib
           echo '1282f6fd8566468fd7dd00fea104f5b4f27bc2355be2aecfd95a72b33ca92caf  moltenvk-v12.0-universal/libMoltenVK.dylib' | shasum -a256 -c -
-          find "legacy/runtimes/$ENGINE_ID" -iname '*vulkan*' -o -iname '*moltenvk*'
+          find "legacy/runtimes/$ENGINE_ID" -iname '*vulkan*' -o -iname '*moltenvk*' -o -name d3d8.dll -o -name d3d9.dll -o -name wined3d.dll
           python3 - <<'PY'
           from pathlib import Path
-          import json, os, shutil
+          import json, os, shutil, hashlib
           provider = Path("legacy/runtimes") / os.environ["ENGINE_ID"]
           manifest = provider / "provider.json"
           metadata = json.loads(manifest.read_text())
@@ -84,6 +98,10 @@ jobs:
           print("Replacing",target["path"])
           shutil.copyfile("moltenvk-v12.0-universal/libMoltenVK.dylib", provider / target["path"])
           target["sha256"] = "1282f6fd8566468fd7dd00fea104f5b4f27bc2355be2aecfd95a72b33ca92caf"
+          if os.environ["ENGINE_ID"] == "wine-rosetta-dxmt":
+              target, = [c for c in metadata["components"] if c["path"] == "wine/lib/wine/x86_64-unix/winemac.so"]
+              shutil.copyfile("intel/winemac.so", provider / target["path"])
+              target["sha256"] = hashlib.sha256(Path("intel/winemac.so").read_bytes()).hexdigest()
           manifest.write_text(json.dumps(metadata))
           PY
       - name: Run 32-bit and 64-bit Windows fixtures without Steam
@@ -113,7 +131,7 @@ jobs:
           python3 Tools/compatibility-lab.py --execute --allow-experimental --share-prefix --check .build/debug/gamebridge-check \
             --provider "$RUNNER_TEMP/legacy/runtimes/$ENGINE_ID" \
             --toolchain "$RUNNER_TEMP/mingw/bin" --output "$RUNNER_TEMP/wine-guest" \
-            "${cases[@]}" --case dx8 --case dx9 --case dx9-x64 --case wine-vulkan --passes 1 --trace-loader
+            "${cases[@]}" --case dx8 --case dx9 --case dx9-x64 --case wine-vulkan --case wine-vulkan-x86 --passes 1 --trace-loader
       - name: Show synthetic results
         if: always()
         run: |

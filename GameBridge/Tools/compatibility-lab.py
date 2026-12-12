@@ -25,9 +25,9 @@ CASES = {
                   ["-DGB_PRESENT_CHECK", "-ld3d11", "-ld3dcompiler", "-ldxguid", "-luser32"], "PASS present dx11 bits=64 frames=4"),
     "present11-x86": ("i686", "d3d11-stress.c", "dx11",
                       ["-DGB_PRESENT_CHECK", "-ld3d11", "-ld3dcompiler", "-ldxguid", "-luser32"], "PASS present dx11 bits=32 frames=4"),
-    "dx8": ("i686", PROBE, "automatic", ["-DGB_DX8", "-ld3d8"], "PASS dx8 adapter"),
-    "dx9": ("i686", PROBE, "automatic", ["-DGB_DX9", "-ld3d9", "-luser32"], "PASS dx9 readback"),
-    "dx9-x64": ("x86_64", PROBE, "automatic", ["-DGB_DX9", "-ld3d9", "-luser32"], "PASS dx9 readback"),
+    "dx8": ("i686", PROBE, "automatic", ["-DGB_DX8", "-ld3d8", "-luser32"], "PASS dx8 readback bits=32 pixels=4096"),
+    "dx9": ("i686", PROBE, "automatic", ["-DGB_DX9", "-ld3d9", "-luser32"], "PASS dx9 readback bits=32 pixels=4096"),
+    "dx9-x64": ("x86_64", PROBE, "automatic", ["-DGB_DX9", "-ld3d9", "-luser32"], "PASS dx9 readback bits=64 pixels=4096"),
     "dx10-x86": ("i686", PROBE, "dx10", ["-DGB_DX10", "-ld3d10"], "PASS dx10 device"),
     "dx11-x86": ("i686", "d3d11-stress.c", "dx11",
                  ["-ld3d11", "-ld3dcompiler", "-ldxguid", "-luser32"], "STRESS frames="),
@@ -38,8 +38,9 @@ CASES = {
              ["-DGB_BASELINE", "-ld3d12", "-ldxgi", "-ld3dcompiler", "-ldxguid", "-luser32"], "xess=OFF"),
     "metalfx": ("x86_64", "d3d12-metalfx-scene.c", "dx12",
                 ["-ld3d12", "-ldxgi", "-ld3dcompiler", "-ldxguid", "-luser32"], "xess=ON (MetalFX4)"),
-    "wine-vulkan": ("x86_64", PROBE, "automatic", ["-DGB_VULKAN"], "PASS vulkan devices="),
-    "vulkan": ("x86_64", PROBE, "vulkan", ["-DGB_VULKAN"], "PASS vulkan devices="),
+    "wine-vulkan": ("x86_64", PROBE, "automatic", ["-DGB_VULKAN"], "PASS vulkan bits=64 devices="),
+    "wine-vulkan-x86": ("i686", PROBE, "automatic", ["-DGB_VULKAN"], "PASS vulkan bits=32 devices="),
+    "vulkan": ("x86_64", PROBE, "vulkan", ["-DGB_VULKAN"], "PASS vulkan bits=64 devices="),
 }
 
 

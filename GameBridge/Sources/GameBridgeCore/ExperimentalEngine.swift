@@ -98,7 +98,7 @@ public enum ExperimentalEngine {
             let wine = stage.appendingPathComponent("staging")
             let installer = RuntimeInstaller(destination: wine, downloads: stage.appendingPathComponent("downloads"),
                                              logs: stage.appendingPathComponent("logs"))
-            _ = try await installer.install(progress: progress)
+            _ = try await installer.install(.rosetta, progress: progress)
             try fm.createDirectory(at: provider, withIntermediateDirectories: false)
             try fm.moveItem(at: wine.appendingPathComponent(RuntimeSpec.bundleName + "/Contents/Resources/wine"),
                             to: provider.appendingPathComponent("wine"))
@@ -237,8 +237,8 @@ public enum ExperimentalEngine {
         }
         let version: String
         switch providerID {
-        case rosettaDXMTID: version = "11.17-dxmt.0.81"
-        case legacyID: version = "11.17-mullion.0.5"
+        case rosettaDXMTID: version = "11.18-dxmt.0.81"
+        case legacyID: version = "11.18-mullion.0.5"
         case compatID: version = "0.3.19-compat.dxmt"
         case metalID: version = "0.3.19-mullion.0.5"
         default: throw BridgeError("Unsupported managed engine.")

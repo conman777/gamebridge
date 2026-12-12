@@ -115,7 +115,7 @@ int main(void) {
     uint32_t count = 0;
     REQUIRE(enumerate(instance, &count, NULL) == 0 && count > 0);
     destroy(instance, NULL);
-    printf("PASS vulkan devices=%u\n", count);
+    printf("PASS vulkan bits=%u devices=%u\n", (unsigned)(8 * sizeof(void *)), count);
     return 0;
 }
 
@@ -126,8 +126,38 @@ int main(void) {
     REQUIRE(api && IDirect3D8_GetAdapterCount(api) > 0);
     D3DCAPS8 caps;
     REQUIRE(SUCCEEDED(IDirect3D8_GetDeviceCaps(api, 0, D3DDEVTYPE_HAL, &caps)));
+    HWND window = CreateWindowA("STATIC", "GameBridge DX8", WS_OVERLAPPEDWINDOW,
+        0, 0, 320, 240, NULL, NULL, GetModuleHandle(NULL), NULL);
+    REQUIRE(window);
+    D3DDISPLAYMODE mode;
+    REQUIRE(SUCCEEDED(IDirect3D8_GetAdapterDisplayMode(api, D3DADAPTER_DEFAULT, &mode)));
+    D3DPRESENT_PARAMETERS p = {0};
+    p.Windowed = TRUE;
+    p.SwapEffect = D3DSWAPEFFECT_DISCARD;
+    p.hDeviceWindow = window;
+    p.BackBufferFormat = mode.Format;
+    IDirect3DDevice8 *device = NULL;
+    REQUIRE(SUCCEEDED(IDirect3D8_CreateDevice(api, 0, D3DDEVTYPE_HAL, window,
+        D3DCREATE_HARDWARE_VERTEXPROCESSING, &p, &device)));
+    IDirect3DSurface8 *target = NULL, *copy = NULL;
+    REQUIRE(SUCCEEDED(IDirect3DDevice8_CreateRenderTarget(device, 64, 64, D3DFMT_A8R8G8B8,
+        D3DMULTISAMPLE_NONE, FALSE, &target)));
+    REQUIRE(SUCCEEDED(IDirect3DDevice8_CreateImageSurface(device, 64, 64, D3DFMT_A8R8G8B8, &copy)));
+    REQUIRE(SUCCEEDED(IDirect3DDevice8_SetRenderTarget(device, target, NULL)));
+    REQUIRE(SUCCEEDED(IDirect3DDevice8_Clear(device, 0, NULL, D3DCLEAR_TARGET, 0xff3377bb, 1.0f, 0)));
+    REQUIRE(SUCCEEDED(IDirect3DDevice8_CopyRects(device, target, NULL, 0, copy, NULL)));
+    D3DLOCKED_RECT rect;
+    REQUIRE(SUCCEEDED(IDirect3DSurface8_LockRect(copy, &rect, NULL, D3DLOCK_READONLY)));
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x)
+            REQUIRE(((DWORD *)((BYTE *)rect.pBits + rect.Pitch * y))[x] == 0xff3377bb);
+    IDirect3DSurface8_UnlockRect(copy);
+    IDirect3DSurface8_Release(copy);
+    IDirect3DSurface8_Release(target);
+    IDirect3DDevice8_Release(device);
+    DestroyWindow(window);
     IDirect3D8_Release(api);
-    puts("PASS dx8 adapter");
+    printf("PASS dx8 readback bits=%u pixels=4096\n", (unsigned)(8 * sizeof(void *)));
     return 0;
 }
 
@@ -164,7 +194,7 @@ int main(void) {
     IDirect3DDevice9_Release(device);
     IDirect3D9_Release(api);
     DestroyWindow(window);
-    puts("PASS dx9 readback");
+    printf("PASS dx9 readback bits=%u pixels=4096\n", (unsigned)(8 * sizeof(void *)));
     return 0;
 }
 

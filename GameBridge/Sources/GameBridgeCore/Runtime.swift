@@ -945,52 +945,14 @@ public struct BridgeService {
     private func installSteamWin64Direct(progress: @escaping @Sendable (RuntimeInstallProgress) -> Void) async throws -> ManagedLaunch {
         let fm = FileManager.default
         let cacheDir = paths.downloads.appendingPathComponent("steam-win64", isDirectory: true)
-        try fm.createDirectory(at: cacheDir, withIntermediateDirectories: true)
-        let manifestFile = cacheDir.appendingPathComponent("steam_client_win64")
-        progress(.init(phase: "Fetching official 64-bit Steam manifest"))
-        try await Download.fetch(SteamWin64Manifest.manifestURL, to: manifestFile, allowedHostSuffixes: ["steamstatic.com"])
-        let manifestData = try EngineProviderManifest.boundedData(at: manifestFile, maxBytes: 2_000_000)
-        let manifest = try SteamWin64Manifest.parse(String(decoding: manifestData, as: UTF8.self))
-        let totalBytes = manifest.packages.reduce(Int64(0)) { $0 + $1.size }
-        var completedBytes: Int64 = 0
-        var downloadedArchives: [(SteamWin64Manifest.Package, URL)] = []
-
-        for (index, pkg) in manifest.packages.enumerated() {
-            try Task.checkCancellation()
-            let destination = cacheDir.appendingPathComponent(pkg.file)
-            let baseCompleted = completedBytes
-            let phase = "Downloading Steam (\(index + 1)/\(manifest.packages.count))"
-            try await Download.fetch(pkg.url, to: destination, expectedHash: pkg.sha256, allowedHostSuffixes: ["steamstatic.com"]) { update in
-                let current = baseCompleted + (update.completedBytes ?? 0)
-                progress(.init(phase: phase, completedBytes: min(current, totalBytes), totalBytes: totalBytes))
-            }
-            completedBytes += pkg.size
-            progress(.init(phase: phase, completedBytes: completedBytes, totalBytes: totalBytes))
-            downloadedArchives.append((pkg, destination))
-        }
-
         let steamDir = paths.steam.deletingLastPathComponent()
         let staging = steamDir.deletingLastPathComponent().appendingPathComponent(".steam-install-\(UUID().uuidString)", isDirectory: true)
-        try fm.createDirectory(at: staging, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try fm.createDirectory(at: staging.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: staging) }
 
-        for (index, (package, archive)) in downloadedArchives.enumerated() {
-            try Task.checkCancellation()
-            progress(.init(phase: "Extracting Steam (\(index + 1)/\(downloadedArchives.count))",
-                           completedBytes: Int64(index), totalBytes: Int64(downloadedArchives.count)))
-            guard try Download.sha256(archive, maxBytes: package.size) == package.sha256 else {
-                throw BridgeError("A Steam package changed before extraction. Retry the installation.")
-            }
-            try SteamWin64Manifest.validateAndExtractZip(archive, to: staging)
-        }
-
-        let packageDir = staging.appendingPathComponent("package", isDirectory: true)
-        try fm.createDirectory(at: packageDir, withIntermediateDirectories: true)
-        try manifestData.write(to: packageDir.appendingPathComponent("steam_client_win64.manifest"), options: .atomic)
-
-        let stagedSteamExe = staging.appendingPathComponent("steam.exe")
-        try SteamInstallerPlan.validateExecutable(at: stagedSteamExe)
-
+        _ = try await SteamWin64Manifest.stageClient(in: staging, cacheDir: cacheDir, progress: progress)
+        try Task.checkCancellation()
         try Self.publishSteamClient(from: staging, into: steamDir)
 
         try Task.checkCancellation()

@@ -2,6 +2,62 @@ import Foundation
 import Darwin
 
 extension SteamWin64Manifest {
+    /// Download and inspect Valve's client in a *new* temporary folder.
+    /// This step never publishes or launches an executable, even on success.
+    static func stageClient(in staging: URL, cacheDir: URL,
+                            progress: @escaping @Sendable (RuntimeInstallProgress) -> Void) async throws -> Self {
+        let fm = FileManager.default
+        let values = try staging.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard values.isDirectory == true, values.isSymbolicLink != true,
+              try fm.contentsOfDirectory(atPath: staging.path).isEmpty else {
+            throw BridgeError("Steam needs a new empty folder to prepare its Windows client.")
+        }
+        try fm.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        let manifestFile = cacheDir.appendingPathComponent("steam_client_win64")
+        progress(.init(phase: "Fetching official 64-bit Steam manifest"))
+        try await Download.fetch(SteamWin64Manifest.manifestURL, to: manifestFile, allowedHostSuffixes: ["steamstatic.com"])
+        let manifestData = try EngineProviderManifest.boundedData(at: manifestFile, maxBytes: 2_000_000)
+        let manifest = try SteamWin64Manifest.parse(String(decoding: manifestData, as: UTF8.self))
+        let totalBytes = manifest.packages.reduce(Int64(0)) { $0 + $1.size }
+        var completedBytes: Int64 = 0
+        var downloadedArchives: [(SteamWin64Manifest.Package, URL)] = []
+
+        for (index, pkg) in manifest.packages.enumerated() {
+            try Task.checkCancellation()
+            let destination = cacheDir.appendingPathComponent(pkg.file)
+            let baseCompleted = completedBytes
+            let phase = "Downloading Steam (\(index + 1)/\(manifest.packages.count))"
+            try await Download.fetch(pkg.url, to: destination, expectedHash: pkg.sha256, allowedHostSuffixes: ["steamstatic.com"]) { update in
+                let current = baseCompleted + (update.completedBytes ?? 0)
+                progress(.init(phase: phase, completedBytes: min(current, totalBytes), totalBytes: totalBytes))
+            }
+            completedBytes += pkg.size
+            progress(.init(phase: phase, completedBytes: completedBytes, totalBytes: totalBytes))
+            downloadedArchives.append((pkg, destination))
+        }
+
+        for (index, (package, archive)) in downloadedArchives.enumerated() {
+            try Task.checkCancellation()
+            progress(.init(phase: "Extracting Steam (\(index + 1)/\(downloadedArchives.count))",
+                           completedBytes: Int64(index), totalBytes: Int64(downloadedArchives.count)))
+            guard try Download.sha256(archive, maxBytes: package.size) == package.sha256 else {
+                throw BridgeError("A Steam package changed before extraction. Retry the installation.")
+            }
+            try SteamWin64Manifest.validateAndExtractZip(archive, to: staging)
+        }
+
+        let packageDir = staging.appendingPathComponent("package", isDirectory: true)
+        try fm.createDirectory(at: packageDir, withIntermediateDirectories: true)
+        try manifestData.write(to: packageDir.appendingPathComponent("steam_client_win64.manifest"), options: .atomic)
+
+        let stagedSteamExe = staging.appendingPathComponent("steam.exe")
+        try SteamInstallerPlan.validateExecutable(at: stagedSteamExe)
+        guard try WindowsExecutable.inspect(stagedSteamExe).architecture == .x64 else {
+            throw BridgeError("Valve’s Windows client did not supply a 64-bit steam.exe.")
+        }
+        return manifest
+    }
+
     /// Use the ZIP reader in macOS bsdtar. The Python command in /usr/bin
     /// needs developer tools on a clean Mac. Valve prepends a 20-byte header
     /// to its ZIPs, so pass a seekable file and let libarchive find the directory.

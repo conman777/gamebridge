@@ -57,12 +57,12 @@ final class ExperimentalInterfaceTests: XCTestCase {
             })
         let results = EngineCheckPanel(unsaved: false, report: sample).frame(maxWidth: 710).padding()
             .environmentObject(model)
-        try await render(results, at: output.appendingPathComponent("checks.png"))
+        try await render(results, at: output.appendingPathComponent("checks.png"), height: 770)
     }
 
-    @MainActor private func render<Content: View>(_ content: Content, at output: URL) async throws {
-        let bounds = NSRect(x: 0, y: 0, width: 860, height: 600)
-        let view = NSHostingView(rootView: content.frame(width: 860, height: 600).background(Color.bridgeBase)
+    @MainActor private func render<Content: View>(_ content: Content, at output: URL, height: CGFloat = 600) async throws {
+        let bounds = NSRect(x: 0, y: 0, width: 860, height: height)
+        let view = NSHostingView(rootView: content.frame(width: 860, height: height).background(Color.bridgeBase)
             .environment(\.colorScheme, .dark))
         let window = NSWindow(contentRect: bounds, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false

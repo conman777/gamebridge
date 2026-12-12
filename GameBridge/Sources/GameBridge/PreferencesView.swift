@@ -240,6 +240,7 @@ struct EngineCheckPanel: View {
                         Image(systemName: check.state == .passed ? "checkmark.circle.fill" :
                             (check.state == .failed ? "exclamationmark.circle" : "minus.circle"))
                             .foregroundStyle(check.state == .passed ? Color.bridgeAccent : .orange)
+                            .accessibilityLabel(Text(check.state.rawValue.capitalized))
                         Text(check.title).fontWeight(.medium)
                         Spacer(minLength: 14)
                         Text(check.detail).multilineTextAlignment(.trailing).foregroundStyle(.secondary)

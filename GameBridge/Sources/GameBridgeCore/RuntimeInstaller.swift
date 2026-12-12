@@ -20,7 +20,7 @@ public struct RuntimeArchiveSpec: Sendable {
     public let sha256: String
     public let manifest: EngineProviderManifest?
     public let issuedAt: Date?
-    /// No manifest is permitted only for the application's pinned legacy archive.
+    /// Only built-in, checksum-pinned Wine archives can omit a signed manifest.
     public init(archiveURL: URL, sha256: String, manifest: EngineProviderManifest, issuedAt: Date? = nil) throws {
         guard archiveURL.scheme == "https", archiveURL.host != nil, archiveURL.user == nil, archiveURL.password == nil,
               EngineProviderManifest.validSHA256(sha256) else {
@@ -29,10 +29,15 @@ public struct RuntimeArchiveSpec: Sendable {
         _ = try manifest.validated()
         self.archiveURL = archiveURL; self.sha256 = sha256; self.manifest = manifest; self.issuedAt = issuedAt
     }
-    private init() {
-        archiveURL = RuntimeSpec.archiveURL; sha256 = RuntimeSpec.sha256; manifest = nil; issuedAt = nil
+    private init(pinned url: URL, hash: String) {
+        archiveURL = url; sha256 = hash; manifest = nil; issuedAt = nil
     }
-    public static let standalone = RuntimeArchiveSpec()
+    public static let standalone = RuntimeArchiveSpec(pinned: RuntimeSpec.archiveURL, hash: RuntimeSpec.sha256)
+    // Matches the exact upstream version used to rebuild the DXMT window driver.
+    static let rosetta = RuntimeArchiveSpec(
+        pinned: URL(string: "https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.18/wine-staging-11.18-macos-x64.tar.xz")!,
+        hash: "b63704b91af269bc026a87f12bd297c4a50caaf570c322e600b6621ef918f127")
+    var wineVersion: String { sha256 == Self.rosetta.sha256 ? "11.18" : "11.17" }
 }
 
 /// Signed metadata is authenticated against explicitly configured public keys.
@@ -105,7 +110,7 @@ public struct RuntimeInstaller {
         try recoverInterruptedReplacement()
         try Task.checkCancellation()
         let selected = EngineProvider(root: destination).inspect().manifest
-        let requestedID = spec.manifest?.id ?? "wine-staging-11.17"
+        let requestedID = spec.manifest?.id ?? "wine-staging-" + spec.wineVersion
         if let selected, selected.id != requestedID {
             throw BridgeError("This package belongs to \(requestedID), but the selected provider is \(selected.id). Install a different provider in its own directory.")
         }
@@ -117,7 +122,7 @@ public struct RuntimeInstaller {
         if !repair, fm.fileExists(atPath: destination.path) {
             let inspection = EngineProvider(root: destination).inspect()
             if let manifest = inspection.manifest,
-               (spec.manifest.map { $0 == manifest } ?? (manifest.id == "wine-staging-11.17" && manifest.version == "11.17")),
+               (spec.manifest.map { $0 == manifest } ?? (manifest.id == requestedID && manifest.version == spec.wineVersion)),
                inspection.state == .ready || inspection.state == .incompatible {
                 progress(.init(phase: "Runtime files already verified"))
                 return manifest
@@ -159,7 +164,7 @@ public struct RuntimeInstaller {
             guard decoded == expected else { throw BridgeError("The downloaded provider does not match its signed manifest.") }
             manifest = try decoded.validated()
         } else {
-            manifest = try standaloneManifest(provider)
+            manifest = try standaloneManifest(provider, version: spec.wineVersion)
             let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(manifest).write(to: staging.appendingPathComponent(EngineProviderManifest.filename), options: .atomic)
         }
@@ -222,7 +227,7 @@ public struct RuntimeInstaller {
         return manifest
     }
 
-    private func standaloneManifest(_ provider: EngineProvider) throws -> EngineProviderManifest {
+    private func standaloneManifest(_ provider: EngineProvider, version: String) throws -> EngineProviderManifest {
         let wine = "\(RuntimeSpec.bundleName)/Contents/Resources/wine/bin/wine"
         let server = "\(RuntimeSpec.bundleName)/Contents/Resources/wine/bin/wineserver"
         let files = try provider.inventoriedFiles()
@@ -232,10 +237,10 @@ public struct RuntimeInstaller {
                                    executable: FileManager.default.isExecutableFile(atPath: file.path))
         }
         let licenses = files.filter { $0.lowercased().hasSuffix("license") || $0.lowercased().hasSuffix("copying") || $0.lowercased().hasSuffix("license.txt") }
-        return try EngineProviderManifest(id: "wine-staging-11.17", name: "Wine Staging", version: "11.17",
+        return try EngineProviderManifest(id: "wine-staging-" + version, name: "Wine Staging", version: version,
                                           architecture: "x86_64", minOS: "14.0", rosettaRequired: true,
                                           wineRelativePath: wine, wineserverRelativePath: server,
-                                          components: components, sourceURL: RuntimeSpec.sourceURL.absoluteString,
+                                          components: components, sourceURL: "https://github.com/Gcenx/macOS_Wine_builds/releases/tag/" + version,
                                           licenseRelativePaths: licenses).validated()
     }
 

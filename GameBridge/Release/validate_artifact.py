@@ -17,8 +17,9 @@ HOST_FILES = {'wine/bin/wineserver', *('wine/lib/wine/aarch64-unix/' + name
               for name in ('ntdll.so', 'win32u.so', 'winemac.so', 'winevulkan.so'))}
 
 
-PROBES = {name + '.exe': (0x14c if name == 'wow64' or name.endswith('-x86') else 0x8664)
-          for name in ('platform', 'wow64', 'modules', 'modules-x86', 'dx10', 'dx10-x86',
+PROBES = {name + '.exe': (0x14c if name in ('wow64', 'dx8', 'dx9') or name.endswith('-x86') else 0x8664)
+          for name in ('platform', 'wow64', 'modules', 'modules-x86', 'wine-vulkan', 'wine-vulkan-x86',
+                       'dx8', 'dx9', 'dx9-x64', 'dx10', 'dx10-x86',
                        'readback11', 'readback11-x86', 'present11', 'present11-x86', 'readback12')}
 
 

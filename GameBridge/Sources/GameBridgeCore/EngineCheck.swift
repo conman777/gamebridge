@@ -39,6 +39,9 @@ public struct EngineCheckReport: Codable, Sendable {
         }
         let probe: EngineCheckProbe
         switch renderer {
+        case .dx8 where x86: probe = .dx8
+        case .dx9 where architecture != nil: probe = x86 ? .dx9 : .dx9x64
+        case .vulkan where architecture != nil: probe = x86 ? .vulkanx86 : .vulkan
         case .dx10 where architecture != nil: probe = x86 ? .dx10x86 : .dx10
         case .dx11 where architecture != nil: probe = x86 ? .readback11x86 : .readback11
         case .dx12 where !x86: probe = .readback12
@@ -63,11 +66,13 @@ public struct EngineCheckReport: Codable, Sendable {
 }
 
 enum EngineCheckProbe: String, CaseIterable {
-    case platform, wow64, modules, modules32 = "modules-x86", dx10, dx10x86 = "dx10-x86"
+    case platform, wow64, modules, modules32 = "modules-x86"
+    case vulkan = "wine-vulkan", vulkanx86 = "wine-vulkan-x86"
+    case dx8, dx9, dx9x64 = "dx9-x64", dx10, dx10x86 = "dx10-x86"
     case readback11, readback11x86 = "readback11-x86", present11, present11x86 = "present11-x86", readback12
 
     var filename: String { rawValue + ".exe" }
-    var is32: Bool { self == .wow64 || rawValue.hasSuffix("-x86") }
+    var is32: Bool { self == .wow64 || self == .dx8 || self == .dx9 || rawValue.hasSuffix("-x86") }
     var requiresGPU: Bool {
         switch self {
         case .platform, .wow64, .modules, .modules32: return false
@@ -80,6 +85,9 @@ enum EngineCheckProbe: String, CaseIterable {
         switch self {
         case .platform, .wow64: return "Windows \(bits)"
         case .modules, .modules32: return "Metal libraries · \(bits)"
+        case .vulkan, .vulkanx86: return "Vulkan device · \(bits)"
+        case .dx8: return "DirectX 8 pixels · \(bits)"
+        case .dx9, .dx9x64: return "DirectX 9 pixels · \(bits)"
         case .dx10, .dx10x86: return "DirectX 10 device · \(bits)"
         case .readback11, .readback11x86: return "DirectX 11 pixels · \(bits)"
         case .present11, .present11x86: return "DirectX 11 window · \(bits)"
@@ -91,7 +99,7 @@ enum EngineCheckProbe: String, CaseIterable {
         switch provider {
         case ExperimentalEngine.legacyID: return allCases
         case ExperimentalEngine.rosettaDXMTID:
-            return [.platform, .wow64, .dx10, .dx10x86, .readback11, .readback11x86, .present11, .present11x86]
+            return allCases.filter { ![.modules, .modules32, .readback12].contains($0) }
         case ExperimentalEngine.metalID: return [.platform, .modules, .dx10, .readback11, .present11, .readback12]
         case ExperimentalEngine.compatID: return [.platform, .dx10, .readback11, .present11]
         default: return []
@@ -113,6 +121,17 @@ enum EngineCheckProbe: String, CaseIterable {
         case .modules, .modules32:
             if lines.contains(Substring("PASS metal modules " + bits)) {
                 return result(.passed, "The graphics libraries and required functions loaded.")
+            }
+        case .vulkan, .vulkanx86:
+            let prefix = "PASS vulkan bits=\(bits) devices="
+            if let line = lines.first(where: { $0.hasPrefix(prefix) }),
+               let count = UInt32(line.dropFirst(prefix.count)), count > 0 {
+                return result(.passed, "Windows found a Vulkan device.")
+            }
+        case .dx8, .dx9, .dx9x64:
+            let api = self == .dx8 ? "dx8" : "dx9"
+            if lines.contains(Substring("PASS \(api) readback bits=\(bits) pixels=4096")) {
+                return result(.passed, "All 4,096 pixels matched.")
             }
         case .dx10, .dx10x86:
             if lines.contains("PASS dx10 device") { return result(.passed, "A hardware render target is supported.") }

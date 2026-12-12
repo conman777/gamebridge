@@ -47,6 +47,18 @@ final class EngineCheckTests: XCTestCase {
         XCTAssertTrue(EngineCheckProbe.present11.failure(log, exitCode: 1).detail.contains("FEX + DXMT"))
     }
 
+    func testLegacyChecksRequireTheRightAPIArchitectureAndPixelCount() {
+        let good = "PASS dx9 readback bits=32 pixels=4096\r\n"
+        XCTAssertEqual(EngineCheckProbe.dx9.evaluate(good).state, .passed)
+        XCTAssertEqual(EngineCheckProbe.dx9x64.evaluate(good).state, .failed)
+        XCTAssertEqual(EngineCheckProbe.dx8.evaluate(good).state, .failed)
+        XCTAssertEqual(EngineCheckProbe.dx8.evaluate("PASS dx8 adapter").state, .failed)
+        XCTAssertEqual(EngineCheckProbe.dx9.evaluate("PASS dx9 readback bits=32 pixels=0").state, .failed)
+        XCTAssertEqual(EngineCheckProbe.vulkan.evaluate("PASS vulkan bits=64 devices=0").state, .failed)
+        XCTAssertEqual(EngineCheckProbe.vulkanx86.evaluate("PASS vulkan bits=64 devices=1").state, .failed)
+        XCTAssertEqual(EngineCheckProbe.vulkanx86.evaluate("PASS vulkan bits=32 devices=1").state, .passed)
+    }
+
     func testReportOnlyExtractsRecognizedGraphicsFailuresAndCodes() {
         let probe = EngineCheckProbe.readback12
         let output = "/private/name/game.exe\nCHECK_FAILED line=67 hr=0x80004005\n"
