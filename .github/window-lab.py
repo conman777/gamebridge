@@ -13,20 +13,17 @@ engine = os.environ['ENGINE']
 provider = base / 'lab/runtimes' / engine
 check = base / 'download/GameBridge Experimental.app/Contents/MacOS/gamebridge-check'
 code = Path('GameBridge/EnginePrototype/wine-fex/d3d11-stress.c').read_text()
-code = code.replace('const float background[]', 'float background[]').replace(
-    'ID3D11DeviceContext_ClearRenderTargetView(context', 'background[0] = (5.0f + count) / 255.0f; ID3D11DeviceContext_ClearRenderTargetView(context'
-).replace('DWORD hash =', 'if (map.pData) fprintf(stderr, "CORNER frame=%u rgba=%08lx pitch=%u\\n", frame, *(DWORD *)map.pData, map.RowPitch); DWORD hash =')
-ring = code.replace('ID3D11Texture2D *readback = NULL;', 'ID3D11Texture2D *readback[SAMPLES] = {0};').replace(
-    'CHECK(ID3D11Device_CreateTexture2D(device, &readback_desc, NULL, &readback));',
-    'for (unsigned j=0; j<SAMPLES; ++j) CHECK(ID3D11Device_CreateTexture2D(device, &readback_desc, NULL, &readback[j]));'
-).replace('back, readback, ready, signatures, count', 'back, readback[count], ready, signatures, count').replace(
-    'RELEASE(ID3D11Texture2D, readback);', 'for (unsigned j=0; j<SAMPLES; ++j) RELEASE(ID3D11Texture2D, readback[j]);')
-def resize(source, x, y):
-    return source.replace('WIDTH = 320, HEIGHT = 180', f'WIDTH = {x}, HEIGHT = {y}')
-cases = {'ring': ring, 'ring-aligned': resize(ring, 256, 192), 'ring-small': resize(ring, 64, 64),
-         'single': code, 'ring-page': resize(ring, 32, 32),
-         'ring-unbind': ring.replace('CHECK(check_scene(', 'ID3D11DeviceContext_OMSetRenderTargets(context, 0, NULL, NULL); CHECK(check_scene(')}
-for bits in (['x86_64', 'i686'] if engine.startswith('wine-rosetta-') else ['x86_64']):
+viewport = code.replace('ID3D11DeviceContext_DrawInstanced(context', '''
+        viewport.Width = WIDTH * 0.75f;
+        viewport.TopLeftX = (WIDTH / 16.0f) * count;
+        ID3D11DeviceContext_RSSetViewports(context, 1, &viewport);
+        ID3D11DeviceContext_DrawInstanced(context''')
+zero = code.replace('elapsed = 0.25 * count;', 'elapsed = 1.0 + 0.25 * count;')
+cases = {'viewport': viewport.replace('clock.x *', '0.25 *'),
+         'first-nonzero': zero,
+         'constant': code.replace('clock.x *', '1.0 *'),
+         'reduced': viewport.replace('clock.x *', '0.25 *').replace('WIDTH = 320, HEIGHT = 180', 'WIDTH = 160, HEIGHT = 96')}
+for bits in ['x86_64']:
     for variant, contents in cases.items():
         name = bits + '-' + variant
         work = base / name
