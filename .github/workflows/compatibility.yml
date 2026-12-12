@@ -23,6 +23,39 @@ jobs:
           persist-credentials: false
       - name: Swift, Python and passive CLI checks
         run: python3 Tools/verify-offline.py --run
+  legacy:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check Rosetta and build the launcher
+        run: |
+          sw_vers
+          /usr/bin/arch -x86_64 /usr/bin/uname -m
+          swift build --product gamebridge-check
+      - name: Install the pinned Wine package into a fresh directory
+        run: |
+          .build/debug/gamebridge-check install-runtime "$RUNNER_TEMP/legacy" --execute
+          .build/debug/gamebridge-check status "$RUNNER_TEMP/legacy"
+          curl -fLsS --retry 3 --max-time 180 -o "$RUNNER_TEMP/llvm-mingw.tar.xz" https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/llvm-mingw-20261202-ucrt-macos-universal.tar.xz
+          echo "cbf33e0d169989c45f250c01e22f6db85471def1c53474a9b408419de2f2e4fa  $RUNNER_TEMP/llvm-mingw.tar.xz" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/mingw"
+          tar -xf "$RUNNER_TEMP/llvm-mingw.tar.xz" --strip-components=1 -C "$RUNNER_TEMP/mingw"
+      - name: Run 32-bit and 64-bit Windows fixtures without Steam
+        run: |
+          python3 Tools/compatibility-lab.py --execute --check .build/debug/gamebridge-check \
+            --provider "$RUNNER_TEMP/legacy/runtimes/wine-staging-11.17" \
+            --toolchain "$RUNNER_TEMP/mingw/bin" --output "$RUNNER_TEMP/wine-guest" \
+            --case wow64 --case platform --passes 2
+      - name: Show synthetic results
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/wine-guest/report.json"; then
+            cat "$RUNNER_TEMP/wine-guest/report.json"
+            find "$RUNNER_TEMP/wine-guest/data/logs" -type f -name '*.log' -exec tail -n 10 {} \; || true
+          fi
   windows:
     runs-on: macos-26
     timeout-minutes: 25
@@ -61,12 +94,12 @@ jobs:
             --provider "$PROVIDER" --mingw "$RUNNER_TEMP/mingw/bin" --bison "$(brew --prefix bison)/bin" \
             --freetype "$(brew --prefix freetype)" --output "$RUNNER_TEMP/compat"
           echo "PROVIDER=$RUNNER_TEMP/compat/provider" >> "$GITHUB_ENV"
-      - name: Windows CPU and system calls without games or Steam
+      - name: Run 64-bit FEX without games or Steam
         run: |
           python3 Tools/compatibility-lab.py --execute --allow-experimental \
             --check .build/debug/gamebridge-check --provider "$PROVIDER" \
             --toolchain "$RUNNER_TEMP/mingw/bin" --output "$RUNNER_TEMP/guest" \
-            --case platform --case wow64 --passes 2
+            --case platform --passes 2
       - name: Show only synthetic diagnostic results
         if: always()
         run: |

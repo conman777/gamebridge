@@ -17,7 +17,7 @@ struct LoggedProcessError: LocalizedError {
 
 public struct RuntimeSpec {
     public static let version = "Wine Staging 11.17"
-    public static let archiveName = "wine-staging-11.17-osx64.tar.xz"
+    public static let archiveName = "wine-staging-11.17-macos-x64.tar.xz"
     public static let archiveURL = URL(string: "https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.17/\(archiveName)")!
     public static let sha256 = "aff31fb4ce1a2d769d7c4525664331cad70a8c3a92b587a374f82517532069e2"
     public static let sourceURL = URL(string: "https://github.com/Gcenx/macOS_Wine_builds/releases/tag/11.17")!
