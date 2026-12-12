@@ -90,6 +90,8 @@ enum EngineCheckProbe: String, CaseIterable {
     static func selected(for provider: String) -> [Self] {
         switch provider {
         case ExperimentalEngine.legacyID: return allCases
+        case ExperimentalEngine.rosettaDXMTID:
+            return [.platform, .wow64, .dx10, .dx10x86, .readback11, .readback11x86, .present11, .present11x86]
         case ExperimentalEngine.metalID: return [.platform, .modules, .dx10, .readback11, .present11, .readback12]
         case ExperimentalEngine.compatID: return [.platform, .dx10, .readback11, .present11]
         default: return []
@@ -132,6 +134,9 @@ enum EngineCheckProbe: String, CaseIterable {
 
     /// Return fixed text or a validated Windows result code, never log fragments.
     func failure(_ log: String, exitCode: Int32?) -> EngineCheckReport.Entry {
+        if log.contains("setMeshBytes:length:atIndex:") && log.contains("unrecognized selector") {
+            return result(.failed, "The Metal driver lacks mesh commands. Try " + (is32 ? "Rosetta" : "FEX") + " + DXMT.")
+        }
         if self == .readback12 && log.contains("Failed to create MTLResidencySet") {
             return result(.failed, "Metal could not allocate a residency set. Try DirectX 11 if the game supports it.")
         }
@@ -150,6 +155,9 @@ enum EngineCheckProbe: String, CaseIterable {
     /// Ask a real encoder about the selector before attempting this path.
     /// No GPU work is submitted.
     static func supportsMeshBytes(_ device: MTLDevice) -> Bool {
+        // Some virtual drivers advertise the selector but fail during encoding.
+        // Mullion targets the Apple 7 GPU family or later.
+        guard device.supportsFamily(.apple7) else { return false }
         let texture = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false)
         texture.usage = .renderTarget
         let pass = MTLRenderPassDescriptor()
@@ -221,10 +229,10 @@ extension BridgeService {
                     entries.append(probe.result(.skipped, "macOS reports no Metal device."))
                     continue
                 }
-                if manifest.usesDirectMetal, probe == .present11 || probe == .present11x86,
+                if manifest.usesMullion, probe == .present11 || probe == .present11x86,
                    let device, !EngineCheckProbe.supportsMeshBytes(device) {
-                    let suggestion = probe.is32 ? "Windowed rendering is unverified." : "Try FEX + DXMT."
-                    entries.append(probe.result(.skipped, "This GPU lacks a Metal mesh command. " + suggestion))
+                    let suggestion = manifest.rosettaRequired ? "Try Rosetta + DXMT." : "Try FEX + DXMT."
+                    entries.append(probe.result(.skipped, "Metal mesh support is limited. " + suggestion))
                     continue
                 }
                 if probe == .readback12, let device, #available(macOS 15, *),

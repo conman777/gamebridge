@@ -192,7 +192,7 @@ public struct EngineProviderManifest: Codable, Equatable, Sendable, Identifiable
                 ((["d3d8.dll", "d3d9.dll"].contains(name) && component.sourcePath == "vkd3d/i386-windows/" + name) ||
                  (["d3d11.dll", "d3d10core.dll", "dxgi.dll", "winemetal.dll"].contains(name)
                     && (component.sourcePath == "dxmt/i386-windows/" + name ||
-                        (id == ExperimentalEngine.legacyID && component.sourcePath == "wine/lib/wine/i386-windows/" + name))))
+                        (ExperimentalEngine.usesRosetta(id) && component.sourcePath == "wine/lib/wine/i386-windows/" + name))))
             guard paths.contains(component.sourcePath), graphics32 || component.targetPath.hasPrefix("drive_c/windows/system32/"),
                   component.targetPath.split(separator: "/").count == 4,
                   component.targetPath.lowercased().hasSuffix(".dll"), prefixTargets.insert(component.targetPath.lowercased()).inserted else {

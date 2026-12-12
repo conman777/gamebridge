@@ -263,7 +263,7 @@ public struct CommandPlan {
             env["WINEDLLOVERRIDES"] = mergeDLLOverrides(env["WINEDLLOVERRIDES"] ?? "", with: "mscoree,mshtml=")
         }
         if provider?.usesDirectMetal == true {
-            if provider?.id == ExperimentalEngine.legacyID {
+            if provider?.rosettaRequired == true {
                 // DirectX 8 and 9 use Wine's own libraries. Prefer the bundled
                 // MoltenVK driver over the deprecated macOS OpenGL stack.
                 env["WINE_D3D_CONFIG"] = "renderer=vulkan"
@@ -271,7 +271,7 @@ public struct CommandPlan {
             // This provider supplies Wine builtins. A DXVK override or a DXMT
             // telemetry path would misrepresent which implementation ran.
             for key in Array(env.keys) where key.hasPrefix("DXMT_") || key.hasPrefix("MESA_")
-                || key.hasPrefix("VKD3D_") || (key.hasPrefix("MVK_") && provider?.id != ExperimentalEngine.legacyID) { env.removeValue(forKey: key) }
+                || key.hasPrefix("VKD3D_") || (key.hasPrefix("MVK_") && provider?.rosettaRequired != true) { env.removeValue(forKey: key) }
         } else {
             for key in vulkanEnvironmentKeys {
                 if let value = ProcessInfo.processInfo.environment[key] { env[key] = value }
@@ -339,7 +339,7 @@ public struct CommandPlan {
             env["FEX_X87REDUCEDPRECISION"] = "0"
             env.removeValue(forKey: "FEX_HOSTFEATURES")
         }
-        if let log, profile.recordFrames, plan.backend.hasPrefix("dxmt-"), [GameRenderer.dx10, .dx11].contains(plan.renderer) {
+        if let log, profile.recordFrames, plan.providerID != ExperimentalEngine.rosettaDXMTID, plan.backend.hasPrefix("dxmt-"), [GameRenderer.dx10, .dx11].contains(plan.renderer) {
             env["DXMT_FRAME_TELEMETRY_PATH"] = log.appendingPathExtension("csv").path
         }
         return CommandPlan(executable: command.executable, arguments: args, environment: env, activity: .game)

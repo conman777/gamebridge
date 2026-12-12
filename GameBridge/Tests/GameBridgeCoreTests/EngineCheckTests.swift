@@ -38,6 +38,15 @@ final class EngineCheckTests: XCTestCase {
         XCTAssertEqual(EngineCheckProbe.platform.evaluate("PASS platform").state, .failed)
     }
 
+    func testMissingMeshSelectorOffersAnAppropriateAlternativeWithoutLogText() {
+        let log = "private-data setMeshBytes:length:atIndex: unrecognized selector sent to instance"
+        let check = EngineCheckProbe.present11x86.failure(log, exitCode: 1)
+        XCTAssertEqual(check.state, .failed)
+        XCTAssertTrue(check.detail.contains("Rosetta + DXMT"))
+        XCTAssertFalse(check.detail.contains("private-data"))
+        XCTAssertTrue(EngineCheckProbe.present11.failure(log, exitCode: 1).detail.contains("FEX + DXMT"))
+    }
+
     func testReportOnlyExtractsRecognizedGraphicsFailuresAndCodes() {
         let probe = EngineCheckProbe.readback12
         let output = "/private/name/game.exe\nCHECK_FAILED line=67 hr=0x80004005\n"

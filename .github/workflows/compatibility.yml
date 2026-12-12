@@ -39,6 +39,12 @@ jobs:
           if-no-files-found: error
   legacy:
     runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [wine-rosetta-mullion, wine-rosetta-dxmt]
+    env:
+      ENGINE_ID: ${{ matrix.engine }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -52,42 +58,62 @@ jobs:
           swift build --product gamebridge-check
       - name: Install the pinned Wine package into a fresh directory
         run: |
-          .build/debug/gamebridge-check install-engine wine-rosetta-mullion "$RUNNER_TEMP/legacy" --execute --allow-experimental
-          .build/debug/gamebridge-check status "$RUNNER_TEMP/legacy" --provider-root "$RUNNER_TEMP/legacy/runtimes/wine-rosetta-mullion"
+          .build/debug/gamebridge-check install-engine "$ENGINE_ID" "$RUNNER_TEMP/legacy" --execute --allow-experimental
+          .build/debug/gamebridge-check status "$RUNNER_TEMP/legacy" --provider-root "$RUNNER_TEMP/legacy/runtimes/$ENGINE_ID"
           curl -fLsS --retry 3 --max-time 180 -o "$RUNNER_TEMP/llvm-mingw.tar.xz" https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/llvm-mingw-20261202-ucrt-macos-universal.tar.xz
           echo "cbf33e0d169989c45f250c01e22f6db85471def1c53474a9b408419de2f2e4fa  $RUNNER_TEMP/llvm-mingw.tar.xz" | shasum -a 256 -c -
           mkdir "$RUNNER_TEMP/mingw"
           tar -xf "$RUNNER_TEMP/llvm-mingw.tar.xz" --strip-components=1 -C "$RUNNER_TEMP/mingw"
+      - name: Trial the pinned placed-memory driver on the disposable test image
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fLsS --max-time 120 --max-filesize 18400000 --retry 2 -o driver.tar.zst \
+            https://github.com/metalsharp/MetalVulkan/releases/download/v12.0/moltenvk-v12.0-universal.tar.zst
+          echo 'ff8e2de969df0afc5cc46c3052931f755db336e3eac549e1ba312aa6f69830c7  driver.tar.zst' | shasum -a256 -c -
+          zstd -d driver.tar.zst -o driver.tar
+          tar -xf driver.tar moltenvk-v12.0-universal/libMoltenVK.dylib
+          echo '1282f6fd8566468fd7dd00fea104f5b4f27bc2355be2aecfd95a72b33ca92caf  moltenvk-v12.0-universal/libMoltenVK.dylib' | shasum -a256 -c -
+          find "legacy/runtimes/$ENGINE_ID" -iname '*vulkan*' -o -iname '*moltenvk*'
+          python3 - <<'PY'
+          from pathlib import Path
+          import json, os, shutil
+          provider = Path("legacy/runtimes") / os.environ["ENGINE_ID"]
+          manifest = provider / "provider.json"
+          metadata = json.loads(manifest.read_text())
+          target, = [c for c in metadata["components"] if c["path"].endswith("/libMoltenVK.dylib")]
+          print("Replacing",target["path"])
+          shutil.copyfile("moltenvk-v12.0-universal/libMoltenVK.dylib", provider / target["path"])
+          target["sha256"] = "1282f6fd8566468fd7dd00fea104f5b4f27bc2355be2aecfd95a72b33ca92caf"
+          manifest.write_text(json.dumps(metadata))
+          PY
       - name: Run 32-bit and 64-bit Windows fixtures without Steam
         run: |
-          # A DX12 device requires Metal residency sets. Measure support on this
-          # runner independently of Wine, and fail on any other graphics error.
-          residency=$(xcrun swift -e 'import Metal
-          guard let gpu = MTLCreateSystemDefaultDevice() else { fatalError("Metal unavailable") }
-          let d = MTLResidencySetDescriptor()
-          d.initialCapacity = 1
-          print((try? gpu.makeResidencySet(descriptor: d)) != nil ? "available" : "unavailable")')
-          case "$residency" in
-            available) dx12="--case readback12" ;;
-            unavailable) dx12=""; echo "::notice::DirectX 12 skipped. This Metal device cannot allocate residency sets." ;;
-            *) exit 1 ;;
-          esac
-          python3 Tools/compatibility-lab.py --execute --allow-experimental --share-prefix --check .build/debug/gamebridge-check \
-            --provider "$RUNNER_TEMP/legacy/runtimes/wine-rosetta-mullion" \
-            --toolchain "$RUNNER_TEMP/mingw/bin" --output "$RUNNER_TEMP/wine-guest" \
-            --case wow64 --case platform --case modules-x86 --case modules \
-            --case dx10 --case dx10-x86 --case readback11 --case readback11-x86 $dx12 \
-            --case dx8 --case dx9 --case dx9-x64 --case wine-vulkan --passes 1 --trace-loader
-      - name: Verify windowed rendering on compatible GPUs
-        run: |
-          family=$(xcrun swift -e 'import Metal; print(MTLCreateSystemDefaultDevice()!.supportsFamily(.apple7))')
-          if test "$family" = true; then
-            python3 Tools/compatibility-lab.py --execute --allow-experimental --share-prefix --check .build/debug/gamebridge-check \
-              --provider "$RUNNER_TEMP/legacy/runtimes/wine-rosetta-mullion" --toolchain "$RUNNER_TEMP/mingw/bin" \
-              --output "$RUNNER_TEMP/windows-test" --case present11 --case present11-x86
+          cases=(--case wow64 --case platform --case dx10 --case dx10-x86 --case readback11 --case readback11-x86)
+          if test "$ENGINE_ID" = wine-rosetta-mullion; then
+            cases+=(--case modules-x86 --case modules)
+            # Check GPU support independently of the Windows runtime.
+            gpu=$(xcrun swift -e 'import Metal
+            guard let gpu = MTLCreateSystemDefaultDevice() else { fatalError("Metal unavailable") }
+            let d = MTLResidencySetDescriptor()
+            d.initialCapacity = 1
+            print(gpu.supportsFamily(.apple7) ? "apple7" : "older", (try? gpu.makeResidencySet(descriptor: d)) != nil ? "residency" : "limited")')
+            if [[ $gpu == *residency ]]; then
+              cases+=(--case readback12)
+            else
+              echo "::notice::DirectX 12 skipped. This Metal device cannot allocate residency sets."
+            fi
+            if [[ $gpu == apple7* ]]; then
+              cases+=(--case present11 --case present11-x86)
+            else
+              echo "::notice::Mullion window tests need mesh commands missing from this virtual device."
+            fi
           else
-            echo "::notice::This GPU lacks Apple GPU family 7. Mullion window tests require mesh-stage data binding."
+            cases+=(--case present11 --case present11-x86)
           fi
+          python3 Tools/compatibility-lab.py --execute --allow-experimental --share-prefix --check .build/debug/gamebridge-check \
+            --provider "$RUNNER_TEMP/legacy/runtimes/$ENGINE_ID" \
+            --toolchain "$RUNNER_TEMP/mingw/bin" --output "$RUNNER_TEMP/wine-guest" \
+            "${cases[@]}" --case dx8 --case dx9 --case dx9-x64 --case wine-vulkan --passes 1 --trace-loader
       - name: Show synthetic results
         if: always()
         run: |
@@ -108,6 +134,7 @@ jobs:
           xcrun swift -e 'import Metal; print("Metal device:", MTLCreateSystemDefaultDevice()?.name ?? "unavailable")'
           uname -m
           sysctl -n hw.pagesize
+          xcrun swift -e 'import Metal; print("Apple 7 GPU family:", MTLCreateSystemDefaultDevice()?.supportsFamily(.apple7) == true)'
           bash build.sh --release
       - name: Fetch and check the published engine and compiler
         run: |

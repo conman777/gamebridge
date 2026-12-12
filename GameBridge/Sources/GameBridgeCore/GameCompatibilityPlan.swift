@@ -305,7 +305,7 @@ public struct GameCompatibilityPlan: Codable, Sendable {
                [.dx10, .dx11, .dx12].contains(selected) {
                 warnings.append(warning)
             }
-            if provider.usesDirectMetal, selected == .dx12,
+            if provider.usesMullion, selected == .dx12,
                let os = EngineProviderManifest.osParts(host.osVersion), os.lexicographicallyPrecedes([26, 4, 0]) {
                 warnings.append("Mullion exposes DirectX 12 feature level 11_1 on this Mac. Games requiring 12_0 or higher need macOS 26.4 or later.")
             }
@@ -334,7 +334,7 @@ public struct GameCompatibilityPlan: Codable, Sendable {
         if is32 && native {
             if provider?.hasOriginalAlphaHost == true || provider?.id == ExperimentalEngine.metalID ||
                 provider?.id == ExperimentalEngine.compatID {
-                blockers.append("This 32-bit program needs low-address memory. Select Rosetta + Mullion in Settings on macOS 15–27.")
+                blockers.append("This 32-bit program needs low-address memory. Select Rosetta + DXMT in Settings on macOS 15–27.")
             } else if provider?.registryEntries.contains(where: { $0.value == "libwow64fex.dll" }) != true {
                 blockers.append("The selected ARM64 provider lacks the x86 translator.")
             }

@@ -57,6 +57,35 @@ final class ExperimentalEngineTests: XCTestCase {
         XCTAssertTrue(fixture(String(repeating: "1", count: 64)).compatibilityIssues(on: old).isEmpty)
     }
 
+    func testRosettaDXMTRequiresBothArchitecturesAndKeepsItsOwnEnvironment() throws {
+        let root = try workspace()
+        let id = ExperimentalEngine.rosettaDXMTID
+        let files = DirectMetal.files(rosetta: true, dxmt: true)
+        XCTAssertEqual(files.count, 9)
+        XCTAssertFalse(files.keys.contains { $0.contains("d3d12") || $0.hasPrefix("nv") })
+        for path in Array(files.values) + ["wine/bin/wine", "wine/bin/wineserver"] {
+            let file = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(path.utf8).write(to: file)
+            XCTAssertEqual(chmod(file.path, 0o755), 0)
+        }
+        let manifest = try ExperimentalEngine.makeManifest(for: id, at: root)
+        XCTAssertTrue(manifest.rosettaRequired)
+        XCTAssertFalse(manifest.usesMullion)
+        XCTAssertEqual(manifest.prefixComponents.count, 8)
+        XCTAssertTrue(manifest.graphicsCapabilities.contains("dxmt-d3d11-metal-x86"))
+        XCTAssertFalse(EngineCheckProbe.selected(for: id).contains(.readback12))
+        XCTAssertTrue(EngineCheckProbe.selected(for: id).contains(.present11x86))
+        try JSONEncoder().encode(manifest).write(to: root.appendingPathComponent("provider.json"))
+        let paths = BridgePaths(root: root, providerRoot: root)
+        let plan = try GameCompatibilityPlan.steam(PoE2Setup.profile, paths: paths)
+        XCTAssertEqual(plan.backend, "dxmt-d3d11-metal")
+        XCTAssertFalse(plan.arguments.contains("--enable-dx12-pso-cache"))
+        XCTAssertEqual(paths.prefix.lastPathComponent, id)
+        try FileManager.default.removeItem(at: root.appendingPathComponent("wine/lib/wine/i386-windows/d3d11.dll"))
+        XCTAssertThrowsError(try ExperimentalEngine.makeManifest(for: id, at: root))
+    }
+
     func testHostRequiresExactlyFiveVerifiedRegularFiles() throws {
         let folder = try workspace()
         let receipt = folder.appendingPathComponent("host.json")

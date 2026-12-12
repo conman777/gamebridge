@@ -82,7 +82,7 @@ struct ProfileEditor: View {
                     field("Performance") {
                         Toggle("Use stricter CPU emulation", isOn: $conservativeCPU).disabled(model.usesRosetta)
                         Text("Try this for crashes or incorrect physics on the native engine. It can reduce performance.").font(.caption).foregroundStyle(.secondary)
-                        if model.runtimeGraphicsCapabilities.contains("dxmt-d3d11-metal") {
+                        if !model.usesRosetta && model.runtimeGraphicsCapabilities.contains("dxmt-d3d11-metal") {
                             Toggle("Record DXMT frame times", isOn: $recordFrames)
                             Text("For DX10 and DX11 engines with telemetry support. Recording uses disk space until you exit the game.").font(.caption).foregroundStyle(.secondary)
                         }
