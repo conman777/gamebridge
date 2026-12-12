@@ -6,12 +6,14 @@ final class EngineCheckTests: XCTestCase {
     func testEachEngineGetsOnlyTheGuestProgramsItSupports() {
         let arm = EngineCheckProbe.selected(for: ExperimentalEngine.metalID)
         XCTAssertTrue(arm.contains(.readback12))
+        XCTAssertEqual(arm.last, .present12)
         XCTAssertFalse(arm.contains(where: \.is32))
         let compat = EngineCheckProbe.selected(for: ExperimentalEngine.compatID)
         XCTAssertEqual(compat, [.platform, .dx10, .readback11, .present11])
         let rosetta = EngineCheckProbe.selected(for: ExperimentalEngine.legacyID)
         XCTAssertTrue(rosetta.contains(.wow64))
         XCTAssertTrue(rosetta.contains(.readback11x86))
+        XCTAssertEqual(rosetta.last, .present12)
         XCTAssertTrue(EngineCheckProbe.selected(for: "unknown-engine").isEmpty)
         XCTAssertTrue(EngineCheckProbe.selected(for: ExperimentalEngine.id).isEmpty)
     }
@@ -31,6 +33,13 @@ final class EngineCheckTests: XCTestCase {
         XCTAssertEqual(EngineCheckProbe.present11.evaluate(present + "0").state, .failed)
         XCTAssertEqual(EngineCheckProbe.present11x86.evaluate(present).state, .failed)
         XCTAssertEqual(EngineCheckProbe.present11x86.evaluate(correct).state, .failed)
+        let window12 = "PASS present dx12 bits=64 frames=4 pixels=61440"
+        XCTAssertEqual(EngineCheckProbe.present12.evaluate(window12).state, .passed)
+        for invalid in [present, window12 + "0", window12.replacingOccurrences(of: "61440", with: "61439")] {
+            XCTAssertEqual(EngineCheckProbe.present12.evaluate(invalid).state, .failed)
+        }
+        let failure = EngineCheckProbe.present12.failure("D3D12_WINDOW_FAILED line=81 hr=0x887a0005", exitCode: 1)
+        XCTAssertEqual(failure.detail, "DirectX returned 0x887A0005.")
         XCTAssertEqual(EngineCheckProbe.modules.evaluate("PASS metal modules 32").state, .failed)
         let platform = "PLATFORM bits=64 page=4096 atomic_ms=0.32 audio_query=0 controller_query=1167\nPASS platform\n"
         XCTAssertEqual(EngineCheckProbe.platform.evaluate(platform).state, .passed)

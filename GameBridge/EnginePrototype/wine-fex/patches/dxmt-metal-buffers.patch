@@ -1,0 +1,61 @@
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -1,4 +1,5 @@
+ #include <stdatomic.h>
++#import <objc/runtime.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <dlfcn.h>
+@@ -855,6 +856,12 @@
+   return STATUS_SUCCESS;
+ }
+
++/* On the macOS 15 paravirtual device an offset-only update can leave
++ * DXMT's shader constant table (slot 29) one draw behind. Retain each
++ * stage's current table on its encoder and rebind it at the new offset.
++ * The table and referenced data stay in their original Metal allocations. */
++static char gb_vertex_constants, gb_fragment_constants;
++
+ static NTSTATUS
+ _MTLRenderCommandEncoder_encodeCommands(void *obj) {
+   struct unixcall_generic_obj_cmd_noret *params = obj;
+@@ -876,21 +883,39 @@
+     }
+     case WMTRenderCommandSetVertexBuffer: {
+       struct wmtcmd_render_setbuffer *body = (struct wmtcmd_render_setbuffer *)next;
++      if (body->index == 29)
++        objc_setAssociatedObject(encoder, &gb_vertex_constants, (id)body->buffer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+       [encoder setVertexBuffer:(id<MTLBuffer>)body->buffer offset:body->offset atIndex:body->index];
+       break;
+     }
+     case WMTRenderCommandSetVertexBufferOffset: {
+       struct wmtcmd_render_setbufferoffset *body = (struct wmtcmd_render_setbufferoffset *)next;
++      if (body->index == 29) {
++        id<MTLBuffer> table = objc_getAssociatedObject(encoder, &gb_vertex_constants);
++        if (table) {
++          [encoder setVertexBuffer:table offset:body->offset atIndex:body->index];
++          break;
++        }
++      }
+       [encoder setVertexBufferOffset:body->offset atIndex:body->index];
+       break;
+     }
+     case WMTRenderCommandSetFragmentBuffer: {
+       struct wmtcmd_render_setbuffer *body = (struct wmtcmd_render_setbuffer *)next;
++      if (body->index == 29)
++        objc_setAssociatedObject(encoder, &gb_fragment_constants, (id)body->buffer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+       [encoder setFragmentBuffer:(id<MTLBuffer>)body->buffer offset:body->offset atIndex:body->index];
+       break;
+     }
+     case WMTRenderCommandSetFragmentBufferOffset: {
+       struct wmtcmd_render_setbufferoffset *body = (struct wmtcmd_render_setbufferoffset *)next;
++      if (body->index == 29) {
++        id<MTLBuffer> table = objc_getAssociatedObject(encoder, &gb_fragment_constants);
++        if (table) {
++          [encoder setFragmentBuffer:table offset:body->offset atIndex:body->index];
++          break;
++        }
++      }
+       [encoder setFragmentBufferOffset:body->offset atIndex:body->index];
+       break;
+     }

@@ -32,6 +32,7 @@ from update_metadata import payload, sign, verify, verify_payload
 from update_metadata import PUBLIC_DER_PREFIX
 from build_decoder import SOURCE_SHA256 as ZSTD_SHA256, build as build_decoder
 from validate_artifact import validate, validate_rosetta_tools
+import build_dxmt
 
 
 class ReleaseTests(unittest.TestCase):
@@ -48,6 +49,18 @@ class ReleaseTests(unittest.TestCase):
                 build_decoder(source, self.root / 'gamebridge-unpack')
             archive.assert_not_called()
             child.assert_not_called()
+
+    def test_dxmt_requires_pinned_source_and_compiler_before_building(self):
+        source = self.root / 'dxmt.tar.gz'
+        source.write_bytes(b'not a source archive')
+        (self.root / 'provider.json').write_bytes(b'{}')
+        with patch('subprocess.run') as compiler, patch('tarfile.open') as archive:
+            with self.assertRaisesRegex(ValueError, 'Unverified DXMT build input'):
+                build_dxmt.prepare(source, self.root)
+            with self.assertRaisesRegex(ValueError, 'provider.json'):
+                build_dxmt.build(source, self.root, self.root, self.root / 'winemetal.so')
+            archive.assert_not_called()
+            compiler.assert_not_called()
 
     def test_decoder_requires_a_signed_arm64_executable_with_a_known_digest(self):
         def fixture(name, cpu, kind):

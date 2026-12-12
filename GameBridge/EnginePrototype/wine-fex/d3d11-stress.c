@@ -25,7 +25,11 @@ static const char shader[] =
     " V o; o.p=float4(center*z + p.xy*float2(0.032,0.056),z*0.5+p.z*0.12,z);"
     " o.color=(0.36+0.1*face)*float3(0.3+0.7*frac(i*0.21),0.45+0.55*frac(i*0.33),0.8+0.2*sin(a));"
     " return o; }"
+#if defined(GB_PRESENT_CHECK)
+    "float4 ps(V v) : SV_Target { return float4(v.color.r,clock.y,v.color.b,1); }";
+#else
     "float4 ps(V v) : SV_Target { return float4(v.color,1); }";
+#endif
 
 static HRESULT compile_shader(const char *entry, const char *profile, ID3DBlob **blob)
 {
@@ -70,12 +74,16 @@ static HRESULT check_scene(ID3D11DeviceContext *context, ID3D11Texture2D *back,
     HRESULT hr = ID3D11DeviceContext_Map(context, (ID3D11Resource *)readback, 0, D3D11_MAP_READ, 0, &map);
     if (FAILED(hr)) return hr;
     DWORD hash = 2166136261u;
-    unsigned filled = 0, background = 0;
+    unsigned filled = 0, background = 0, stale = 0;
+    int green = (int)((frame + 1) * 255 / 4);
     if (map.pData && map.RowPitch >= WIDTH * 4) {
         for (unsigned y = 0; y < HEIGHT; ++y) {
             const BYTE *p = (const BYTE *)map.pData + y * map.RowPitch;
             for (unsigned x = 0; x < WIDTH; ++x, p += 4) {
-                if (p[2] >= 44 && p[3] == 255) ++filled;
+                if (p[2] >= 44 && p[3] == 255) {
+                    ++filled;
+                    if (abs((int)p[1] - green) > 1) ++stale;
+                }
                 if (p[0] >= 5 && p[0] <= 8 && p[1] >= 9 && p[1] <= 12 &&
                     p[2] >= 19 && p[2] <= 22 && p[3] == 255) ++background;
                 hash = (hash ^ p[2]) * 16777619u;
@@ -86,8 +94,8 @@ static HRESULT check_scene(ID3D11DeviceContext *context, ID3D11Texture2D *back,
     BOOL repeated = FALSE;
     for (unsigned i = 0; i < frame; ++i) if (hash == signatures[i]) repeated = TRUE;
     fprintf(stderr, "SCENE frame=%u geometry=%u clear=%u signature=%08lx\n", frame, filled, background, hash);
-    if (filled < WIDTH * HEIGHT / 16 || background < WIDTH * HEIGHT / 64 || repeated) {
-        fprintf(stderr, "SCENE_MISMATCH geometry=%u clear=%u unchanged=%u\n", filled, background, repeated);
+    if (filled < WIDTH * HEIGHT / 16 || background < WIDTH * HEIGHT / 64 || repeated || stale) {
+        fprintf(stderr, "SCENE_MISMATCH geometry=%u clear=%u unchanged=%u stale=%u\n", filled, background, repeated, stale);
         return E_FAIL;
     }
     signatures[frame] = hash;
@@ -189,6 +197,9 @@ int main(void)
         .BindFlags = D3D11_BIND_CONSTANT_BUFFER, .CPUAccessFlags = D3D11_CPU_ACCESS_WRITE};
     CHECK(ID3D11Device_CreateBuffer(device, &buffer_desc, NULL, &buffer));
     ID3D11DeviceContext_VSSetConstantBuffers(context, 0, 1, &buffer);
+#if defined(GB_PRESENT_CHECK)
+    ID3D11DeviceContext_PSSetConstantBuffers(context, 0, 1, &buffer);
+#endif
     D3D11_VIEWPORT viewport = {0, 0, WIDTH, HEIGHT, 0, 1};
     ID3D11DeviceContext_IASetPrimitiveTopology(context, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ID3D11DeviceContext_VSSetShader(context, vs, NULL, 0);
@@ -227,6 +238,11 @@ int main(void)
         CHECK(ID3D11DeviceContext_Map(context, (ID3D11Resource *)buffer, 0,
                                       D3D11_MAP_WRITE_DISCARD, 0, &mapped));
         float uniform[4] = {(float)elapsed, 0, 0, 0};
+#if defined(GB_PRESENT_CHECK)
+        /* A per-frame pixel value catches stale fragment constants even
+         * when the vertex stage and background are updating normally. */
+        uniform[1] = (count + 1) * 0.25f;
+#endif
         memcpy(mapped.pData, uniform, sizeof(uniform));
         ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)buffer, 0);
         ID3D11DeviceContext_OMSetRenderTargets(context, 1, &target, depth_view);

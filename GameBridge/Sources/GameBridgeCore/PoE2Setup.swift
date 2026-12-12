@@ -53,6 +53,37 @@ public enum PoE2Setup {
         return lstat(url.path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
     }
 
+    /// Only inspect the current Wine user's local game configuration. Wine
+    /// sometimes maps Documents to the Mac account. Never follow that link.
+    static func windowsRenderer(in prefix: URL) -> GameRenderer? {
+        let user = NSUserName()
+        guard !user.isEmpty, user != ".", user != "..", !user.contains("/"), isDirectory(prefix) else { return nil }
+        var directory = prefix
+        for part in ["drive_c", "users", user, "Documents", "My Games", folder] {
+            directory = directory.appendingPathComponent(part)
+            guard isDirectory(directory) else { return nil }
+        }
+        let file = directory.appendingPathComponent("poe2_production_Config.ini")
+        guard let bytes = try? EngineProviderManifest.boundedData(at: file, maxBytes: 256 * 1024),
+              let text = String(data: bytes, encoding: .utf8), !text.contains("\0") else { return nil }
+        var display = false
+        var renderer: GameRenderer?
+        for raw in text.drop(while: { $0 == "\u{feff}" }).split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespaces).lowercased()
+            if line.hasPrefix("[") { display = line == "[display]"; continue }
+            guard display, let split = line.firstIndex(of: "="),
+                  line[..<split].trimmingCharacters(in: .whitespaces) == "renderer_type" else { continue }
+            guard renderer == nil else { return nil }
+            switch line[line.index(after: split)...].trimmingCharacters(in: .whitespaces) {
+            case "directx11": renderer = .dx11
+            case "directx12": renderer = .dx12
+            case "vulkan": renderer = .vulkan
+            default: return nil
+            }
+        }
+        return renderer
+    }
+
     public static func hasSharedData(steamApps: URL) -> Bool {
         isDirectory(steamApps.appendingPathComponent("common/\(folder)/Bundles2"))
     }

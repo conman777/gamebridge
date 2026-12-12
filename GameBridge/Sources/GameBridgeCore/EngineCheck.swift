@@ -46,6 +46,7 @@ public struct EngineCheckReport: Codable, Sendable {
         case .dx8 where x86: required = [.wow64, .dx8]
         case .dx9: required = x86 ? [.wow64, .dx9] : [.platform, .dx9x64]
         case .dx11: required = x86 ? [.wow64, .readback11x86, .present11x86] : [.platform, .readback11, .present11]
+        case .dx12 where !x86: required = [.platform, .readback12, .present12]
         default: return nil
         }
         return reports.first { other in
@@ -77,6 +78,7 @@ public struct EngineCheckReport: Codable, Sendable {
         }
         var result = check(probe)
         if renderer == .dx11, result?.state == .passed { result = check(x86 ? .present11x86 : .present11) }
+        if renderer == .dx12, result?.state == .passed { result = check(.present12) }
         guard let result, result.state != .passed else { return nil }
         let status = result.state == .skipped ? "was skipped" : "failed"
         var message = "\(result.title) \(status) in the last engine check. \(result.detail)"
@@ -97,7 +99,8 @@ enum EngineCheckProbe: String, CaseIterable {
     case platform, wow64, modules, modules32 = "modules-x86"
     case vulkan = "wine-vulkan", vulkanx86 = "wine-vulkan-x86"
     case dx8, dx9, dx9x64 = "dx9-x64", dx10, dx10x86 = "dx10-x86"
-    case readback11, readback11x86 = "readback11-x86", present11, present11x86 = "present11-x86", readback12
+    case readback11, readback11x86 = "readback11-x86", present11, present11x86 = "present11-x86"
+    case readback12, present12
 
     var filename: String { rawValue + ".exe" }
     var is32: Bool { self == .wow64 || self == .dx8 || self == .dx9 || rawValue.hasSuffix("-x86") }
@@ -120,13 +123,14 @@ enum EngineCheckProbe: String, CaseIterable {
         case .readback11, .readback11x86: return "DirectX 11 pixels · \(bits)"
         case .present11, .present11x86: return "DirectX 11 window · \(bits)"
         case .readback12: return "DirectX 12 pixels · 64-bit"
+        case .present12: return "DirectX 12 window · 64-bit"
         }
     }
 
     static func selected(for provider: String) -> [Self] {
         switch provider {
         case ExperimentalEngine.legacyID: return allCases
-        case ExperimentalEngine.metalID: return [.platform, .modules, .dx10, .readback11, .present11, .readback12]
+        case ExperimentalEngine.metalID: return [.platform, .modules, .dx10, .readback11, .present11, .readback12, .present12]
         case ExperimentalEngine.compatID: return [.platform, .dx10, .readback11, .present11]
         default: return []
         }
@@ -165,6 +169,10 @@ enum EngineCheckProbe: String, CaseIterable {
             if lines.contains(Substring("PASS present dx11 bits=\(bits) frames=4")) {
                 return result(.passed, "Shaders drew four changing frames and presented them.")
             }
+        case .present12:
+            if lines.contains("PASS present dx12 bits=64 frames=4 pixels=61440") {
+                return result(.passed, "All 61,440 pixels matched across four presented frames.")
+            }
         case .readback11, .readback11x86, .readback12:
             let api = self == .readback12 ? "dx12" : "dx11"
             let prefix = "PASS readback \(api) bits=\(bits) pixels=153 feature="
@@ -182,16 +190,17 @@ enum EngineCheckProbe: String, CaseIterable {
         if log.contains("setMeshBytes:length:atIndex:") && log.contains("unrecognized selector") {
             return result(.failed, "The Metal driver lacks mesh commands. " + (is32 ? "32-bit windowed rendering needs a supported GPU." : "Try FEX + DXMT."))
         }
-        if self == .readback12 && log.contains("Failed to create MTLResidencySet") {
+        if (self == .readback12 || self == .present12) && log.contains("Failed to create MTLResidencySet") {
             return result(.failed, "Metal could not allocate a residency set. Try DirectX 11 if the game supports it.")
         }
         if log.contains("Failed to create metal view") {
             return result(.failed, "Wine could not attach a Metal view to the Windows window.")
         }
         if log.contains("GPU_TIMEOUT") { return result(.failed, "The GPU did not finish the test frame in time.") }
-        if log.contains("SCENE_MISMATCH") { return result(.failed, "The test scene was blank or stopped changing.") }
+        if log.contains("SCENE_MISMATCH") { return result(.failed, "The scene was blank or its geometry or colors stopped updating.") }
         if log.contains("PIXEL_MISMATCH") { return result(.failed, "The rendered pixels did not match.") }
-        for line in log.split(whereSeparator: \.isNewline) where line.hasPrefix("CHECK_FAILED line=") {
+        for line in log.split(whereSeparator: \.isNewline)
+            where line.hasPrefix("CHECK_FAILED line=") || line.hasPrefix("D3D12_WINDOW_FAILED line=") {
             guard let field = line.split(separator: " ").last, field.hasPrefix("hr=0x"), field.count == 13,
                   let code = UInt32(field.dropFirst(5), radix: 16) else { continue }
             return result(.failed, String(format: "DirectX returned 0x%08X.", code))
@@ -287,6 +296,10 @@ extension BridgeService {
                 if probe == .readback12, let device, #available(macOS 15, *),
                    !EngineCheckProbe.supportsResidencySets(device) {
                     entries.append(probe.result(.skipped, "Metal cannot allocate a residency set. Try DirectX 11 if available."))
+                    continue
+                }
+                if probe == .present12, entries.last(where: { $0.id == EngineCheckProbe.readback12.rawValue })?.state != .passed {
+                    entries.append(probe.result(.skipped, "The DirectX 12 pixel check did not pass."))
                     continue
                 }
                 guard let program = programs[probe] else { throw BridgeError("A diagnostic file is missing.") }

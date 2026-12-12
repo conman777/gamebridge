@@ -69,6 +69,7 @@ final class ExperimentalEngineTests: XCTestCase {
         }
         let decoder = try resource("MacOS/gamebridge-unpack")
         let receipt = folder.appendingPathComponent("Resources/distribution-inventory.json")
+        try FileManager.default.createDirectory(at: receipt.deletingLastPathComponent(), withIntermediateDirectories: true)
         let hashes = ["decoderSHA256": try Download.sha256(decoder)]
         try JSONEncoder().encode(["rosettaTools": hashes]).write(to: receipt)
         XCTAssertNoThrow(try RosettaSupport(contents: folder))
@@ -83,7 +84,19 @@ final class ExperimentalEngineTests: XCTestCase {
         XCTAssertThrowsError(try DirectMetal.stageFile(decoder, at: "../winemac.so", in: provider))
     }
 
-    func testHostRequiresExactlyFiveVerifiedRegularFiles() throws {
+    func testMetalBindingChangeIsLimitedToTheObservedHost() {
+        func selected(_ os: String, _ family: Bool?) -> Bool {
+            ExperimentalEngine.rebindsMetalTables(on: .init(architecture: "arm64", osVersion: os,
+                                                            rosettaInstalled: false, appleFamily7: family))
+        }
+        XCTAssertTrue(selected("15.7.3", false))
+        XCTAssertFalse(selected("15.7.3", true))
+        XCTAssertFalse(selected("15.7.3", nil))
+        XCTAssertFalse(selected("14.8", false))
+        XCTAssertFalse(selected("26.7.3", false))
+    }
+
+    func testHostRequiresVerifiedWineAndDXMTFiles() throws {
         let folder = try workspace()
         let receipt = folder.appendingPathComponent("host.json")
         func write(_ entries: [String: [String: Any]]) throws {
@@ -97,7 +110,11 @@ final class ExperimentalEngineTests: XCTestCase {
             entries[path] = ["sha256": try Download.sha256(file), "executable": true]
         }
         try write(entries)
-        XCTAssertEqual(try ExperimentalEngine.verifiedHost(at: folder).count, 5)
+        XCTAssertEqual(try ExperimentalEngine.verifiedHost(at: folder).count, 6)
+        var missing = entries
+        missing[ExperimentalEngine.metalDriver] = nil
+        try write(missing)
+        XCTAssertThrowsError(try ExperimentalEngine.verifiedHost(at: folder))
         var extra = entries
         extra["../other"] = entries["wine/bin/wineserver"]
         try write(extra)

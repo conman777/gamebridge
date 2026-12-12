@@ -139,7 +139,9 @@ jobs:
       - name: Validate the experimental app, source archive and installed engine
         run: |
           curl -fLsS --retry 3 --max-time 90 --max-filesize 2600000 -o "$RUNNER_TEMP/zstd.tar.gz" https://github.com/meta/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz
+          curl -fLsS --retry 3 --max-time 60 --max-filesize 700000 -o "$RUNNER_TEMP/dxmt.tar.gz" https://codeload.github.com/3Shain/dxmt/tar.gz/589adb780354b461645b29999cefaf533594ee99
           python3 Release/package_experimental.py --zstd-archive "$RUNNER_TEMP/zstd.tar.gz" \
+            --dxmt-archive "$RUNNER_TEMP/dxmt.tar.gz" --alpha-provider "$PROVIDER" \
             --host-build "$RUNNER_TEMP/compat" --toolchain "$RUNNER_TEMP/mingw/bin" --wine-archive "$RUNNER_TEMP/wine.tar.gz"
           cd dist/experimental
           shasum -a 256 -c GameBridge-*.zip.sha256

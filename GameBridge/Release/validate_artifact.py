@@ -10,18 +10,19 @@ import subprocess
 import sys
 
 from build_decoder import SOURCE_SHA256 as ZSTD_SHA256
+import build_dxmt
 from package_app import app_manifest
 from release_common import ReleaseError, regular_files, sha256
 
 
-HOST_FILES = {'wine/bin/wineserver', *('wine/lib/wine/aarch64-unix/' + name
+HOST_FILES = {'wine/bin/wineserver', build_dxmt.LIBRARY, *('wine/lib/wine/aarch64-unix/' + name
               for name in ('ntdll.so', 'win32u.so', 'winemac.so', 'winevulkan.so'))}
 
 
 PROBES = {name + '.exe': (0x14c if name in ('wow64', 'dx8', 'dx9') or name.endswith('-x86') else 0x8664)
           for name in ('platform', 'wow64', 'modules', 'modules-x86', 'wine-vulkan', 'wine-vulkan-x86',
                        'dx8', 'dx9', 'dx9-x64', 'dx10', 'dx10-x86',
-                       'readback11', 'readback11-x86', 'present11', 'present11-x86', 'readback12')}
+                       'readback11', 'readback11-x86', 'present11', 'present11-x86', 'readback12', 'present12')}
 
 
 def validate_probes(resources, inventory):
@@ -48,6 +49,8 @@ def validate_probes(resources, inventory):
 
 
 def validate_host(resources, inventory):
+    if inventory.get('dxmtHost') != dict(revision=build_dxmt.REVISION, sourceSHA256=build_dxmt.SOURCE_SHA256, license='MIT'):
+        raise ReleaseError('Unexpected Metal host source')
     receipt = resources / 'WineHost' / 'host.json'
     if sha256(receipt) != inventory['wineHost'].get('manifestSHA256'):
         raise ReleaseError('Wine host receipt mismatch')

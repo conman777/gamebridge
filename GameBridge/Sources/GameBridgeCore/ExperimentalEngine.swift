@@ -12,8 +12,17 @@ public enum ExperimentalEngine {
     private static let archive = URL(string: "https://github.com/conman777/gamebridge/releases/download/v0.3.0-alpha.1/GameBridge-0.3.0-alpha.1-arm64.zip")!
     private static let digest = "9f32e5021e1cfe1e2b468fbd1b2c0d5ef6e7793bc9e8899b9644d0f73544ddf3"
     private static let original = "68a705a29f7b869b6023222bb988bdfb4cb69cb2bf09b2844c070b7892ae4bdc"
-    static let replacements = ["wine/bin/wineserver"] +
+    static let metalDriver = "dxmt/aarch64-unix/winemetal.so"
+    static let originalMetal = "dxmt/aarch64-unix/airconv.so"
+    static let replacements = ["wine/bin/wineserver", metalDriver] +
         ["ntdll.so", "win32u.so", "winemac.so", "winevulkan.so"].map { "wine/lib/wine/aarch64-unix/" + $0 }
+
+    /// Only the limited macOS 15 virtual GPU reproduced the stale table.
+    /// Keep the original fast path on Apple family 7 and newer hardware.
+    static func rebindsMetalTables(on host: EngineHost) -> Bool {
+        host.architecture == "arm64" && host.appleFamily7 == false &&
+            EngineProviderManifest.osParts(host.osVersion)?.first == 15
+    }
 
     public static func recommended(on host: EngineHost) -> String {
         if host.appleFamily7 == false { return compatID }
@@ -103,8 +112,9 @@ public enum ExperimentalEngine {
         } else {
             let host = providerID == id ? nil : try verifiedHost(at: hostFiles)
             let original = try await alpha(in: stage, root: root, progress: progress)
-            if let host {
+            if var host {
                 progress(.init(phase: "Preparing a compatible Wine host…"))
+                if providerID != compatID || !rebindsMetalTables(on: .current) { host[metalDriver] = nil }
                 try assembleNative(base: original, target: provider, host: host, dxmt: providerID == compatID)
             } else {
                 try fm.copyItem(at: original, to: provider)
@@ -192,6 +202,15 @@ public enum ExperimentalEngine {
                 path == "fex/libwow64fex.dll" { continue }
             let destination = target.appendingPathComponent(path)
             try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if path == metalDriver, host[path] != nil {
+                // The alternate host reuses the exact compiler and cache from
+                // the verified library. Only the encoder bindings change.
+                let compiler = target.appendingPathComponent(originalMetal)
+                try fm.copyItem(at: source.containedFile(path), to: compiler)
+                guard try Download.sha256(compiler) == file.sha256 else {
+                    throw BridgeError("The DXMT shader compiler failed verification.")
+                }
+            }
             let input = try host[path] ?? source.containedFile(path)
             try fm.copyItem(at: input, to: destination)
             guard try Download.sha256(destination) == (host[path] == nil ? file.sha256 : Download.sha256(input)) else {
@@ -235,7 +254,8 @@ public enum ExperimentalEngine {
         let version: String
         switch providerID {
         case legacyID: version = "11.18-mullion.0.5"
-        case compatID: version = "0.3.19-compat.dxmt"
+        case compatID:
+            version = components.contains { $0.path == originalMetal } ? "0.3.19-compat.dxmt.rebind" : "0.3.19-compat.dxmt"
         case metalID: version = "0.3.19-mullion.0.5"
         default: throw BridgeError("Unsupported managed engine.")
         }

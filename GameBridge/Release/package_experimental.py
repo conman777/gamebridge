@@ -10,6 +10,7 @@ import tempfile
 import zipfile
 
 import build_decoder
+import build_dxmt
 from release_common import ReleaseError, sha256
 from validate_artifact import PROBES, validate
 
@@ -20,19 +21,21 @@ builder = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(builder)
 
 
-def include_source(archive, source, zstd_source):
+def include_source(archive, source, zstd_source, dxmt_source):
     builder.require_digest(source, builder.ARCHIVE_SHA)
     inputs = [ENGINE / 'build-compat-host.py', ENGINE / 'prepare-native-provider.py',
               ENGINE / 'patches/wine-alpha-host.json', ENGINE / 'patches' / builder.THREAD_PAGES] + [
                   ENGINE / 'patches' / (name + '.patch') for name, _ in builder.SERIES]
+    inputs.extend(ENGINE / 'patches' / name for name in build_dxmt.INPUTS)
     with zipfile.ZipFile(archive, 'a', compression=zipfile.ZIP_DEFLATED) as bundle:
         bundle.write(source, 'Wine-source/wine.tar.gz', compress_type=zipfile.ZIP_STORED)
         bundle.write(zstd_source, 'Wine-source/zstd.tar.gz', compress_type=zipfile.ZIP_STORED)
-        for item in ('build_decoder.py', 'unpack-driver.c'):
+        bundle.write(dxmt_source, 'Wine-source/dxmt.tar.gz', compress_type=zipfile.ZIP_STORED)
+        for item in ('build_decoder.py', 'unpack-driver.c', 'build_dxmt.py'):
             bundle.write(PROJECT / 'Release' / item, 'Wine-source/Release/' + item)
         for item in inputs:
             bundle.write(item, 'Wine-source/EnginePrototype/wine-fex/' + item.relative_to(ENGINE).as_posix())
-        for item in ('compatibility-probe.c', 'metal-readback.c', 'd3d11-stress.c'):
+        for item in ('compatibility-probe.c', 'metal-readback.c', 'd3d11-stress.c', 'd3d12-window.c'):
             bundle.write(ENGINE / item, 'Wine-source/EnginePrototype/wine-fex/' + item)
         bundle.write(PROJECT / 'Tools/compatibility-lab.py', 'Wine-source/Tools/compatibility-lab.py')
         bundle.writestr('Wine-source/README.txt', f"""GameBridge Experimental 0.3.1 build 5
@@ -54,6 +57,17 @@ python3 Release/build_decoder.py zstd.tar.gz gamebridge-unpack
 Choose a new output path with no spaces. The script checks the input
 identities, builds the five files and writes rebuilt/host and rebuilt/host.json.
 The decoder uses zstd 1.6.0, SHA-256 {build_decoder.SOURCE_SHA256}.
+
+The limited-GPU driver uses DXMT {build_dxmt.REVISION}, SHA-256
+{build_dxmt.SOURCE_SHA256}. Its driver source, license, patch and build
+script are included here. It uses the original DXMT shader compiler and
+cache in the alpha library. Extract the v0.3.0-alpha.1 arm64 ZIP into ./alpha
+and build the Wine host first, then run
+
+python3 Release/build_dxmt.py dxmt.tar.gz alpha/GameBridge.app/Contents/Resources/Providers/native-wine-fex-dxmt rebuilt/host winemetal.so
+
+The app installs this driver only for FEX + DXMT on macOS 15 devices
+without Apple GPU family 7. The original library is kept as airconv.so.
 For a modified build, adjust source pins and patches to match your changes.
 """)
     with zipfile.ZipFile(archive) as bundle:
@@ -65,6 +79,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host-build', type=Path, required=True)
     parser.add_argument('--zstd-archive', type=Path, required=True)
+    parser.add_argument('--dxmt-archive', type=Path, required=True)
+    parser.add_argument('--alpha-provider', type=Path, required=True)
     parser.add_argument('--toolchain', type=Path, required=True)
     parser.add_argument('--wine-archive', type=Path, required=True)
     args = parser.parse_args()
@@ -101,7 +117,11 @@ def main():
         receipt = probes / 'probes.json'
         receipt.write_text(json.dumps(hashes, sort_keys=True, indent=2) + '\n')
         shutil.copytree(args.host_build / 'host', host, symlinks=True)
-        shutil.copyfile(args.host_build / 'host.json', host / 'host.json')
+        metal = host / 'winemetal.so'
+        dxmt_license = build_dxmt.build(args.dxmt_archive, args.alpha_provider, host, metal)
+        files = json.loads((args.host_build / 'host.json').read_text())
+        files[build_dxmt.LIBRARY] = dict(sha256=sha256(metal), bytes=metal.stat().st_size, executable=True)
+        (host / 'host.json').write_text(json.dumps(files, indent=2, sort_keys=True) + '\n')
         decoder = app / 'Contents/MacOS/gamebridge-unpack'
         decoder_license = build_decoder.build(args.zstd_archive, decoder)
         notices = resources / 'THIRD-PARTY-NOTICES.md'
@@ -111,12 +131,15 @@ def main():
                            '\n\n## Modified Wine 11.18 host files\n\n' +
                            'Built from Wine ' + builder.WINE + ' with GameBridge patches. '
                            'The complete source inputs and build instructions accompany this app in Wine-source.\n\n' +
-                           wine_license + '\n\n## Zstandard 1.6.0\n\n' +
+                           wine_license + '\n\n## DXMT Metal driver with GameBridge buffer changes\n\n' +
+                           'https://github.com/3Shain/dxmt/tree/' + build_dxmt.REVISION + '\n\n' + dxmt_license +
+                           '\n\n## Zstandard 1.6.0\n\n' +
                            build_decoder.SOURCE_URL + '\n\n' + decoder_license + '\n\n' + notices.read_text())
         inventory = resources / 'distribution-inventory.json'
         data = json.loads(inventory.read_text())
         data['application'].update(name=name, license='MIT', licenseDecision='See THIRD-PARTY-NOTICES.md')
         data['probeReceiptSHA256'] = sha256(receipt)
+        data['dxmtHost'] = dict(revision=build_dxmt.REVISION, sourceSHA256=build_dxmt.SOURCE_SHA256, license='MIT')
         data['rosettaTools'] = dict(decoderSHA256=sha256(decoder),
                                     zstdSourceSHA256=build_decoder.SOURCE_SHA256)
         data['wineHost'] = dict(revision=builder.WINE, manifestSHA256=sha256(host / 'host.json'),
@@ -129,7 +152,7 @@ def main():
             subprocess.run(['codesign', '--verify', '--strict', item], check=True)
         candidate = Path(stage) / archive.name
         subprocess.run(['ditto', '-c', '-k', '--keepParent', '--norsrc', app, candidate], check=True)
-        include_source(candidate, args.wine_archive, args.zstd_archive)
+        include_source(candidate, args.wine_archive, args.zstd_archive, args.dxmt_archive)
         candidate.replace(archive)
     archive.with_suffix('.zip.sha256').write_text(f'{sha256(archive)}  {archive.name}\n')
 

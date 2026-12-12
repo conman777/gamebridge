@@ -23,14 +23,18 @@ if provider.startswith('wine-rosetta-'):
     expected.update(('wow64', 'dx10-x86', 'readback11-x86', 'present11-x86',
                      'dx8', 'dx9', 'dx9-x64', 'wine-vulkan', 'wine-vulkan-x86'))
 if provider.endswith('-mullion'):
-    expected.update(('modules', 'readback12'))
+    expected.update(('modules', 'readback12', 'present12'))
     if 'wow64' in expected:
         expected.add('modules-x86')
     if 'apple7' not in features:
         skips.update(expected & {'present11', 'present11-x86'})
     if 'residency' not in features:
-        skips.add('readback12')
+        skips.update(('readback12', 'present12'))
 actual = {row['id']: row['state'] for row in report['checks']}
+if provider == 'native-wine-fex-compat':
+    needs_binding = report['macOS'].split('.')[0] == '15' and 'apple7' not in features
+    if report['version'].endswith('.rebind') != needs_binding:
+        raise SystemExit('Incorrect DXMT driver for this GPU and macOS version')
 if (report['provider'] != provider or not report['metalDeviceAvailable'] or report['gameplayVerified']
         or len(report['checks']) != len(expected)
         or actual != {case: 'skipped' if case in skips else 'passed' for case in expected}):

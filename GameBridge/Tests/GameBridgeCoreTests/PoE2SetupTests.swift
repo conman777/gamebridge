@@ -49,6 +49,43 @@ final class PoE2SetupTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent(bundle)), Data("changed".utf8))
     }
 
+    func testWindowsRendererIsOnlyAHintAndNeverChangesTheFile() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? fm.removeItem(at: root) }
+        let paths = BridgePaths(root: root)
+        let documents = paths.prefix.appendingPathComponent("drive_c/users/\(NSUserName())/Documents")
+        let file = documents.appendingPathComponent("My Games/Path of Exile 2/poe2_production_Config.ini")
+        try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let original = Data("\u{feff}[DISPLAY]\r\nrenderer_type = DirectX11\r\n[OTHER]\r\nrenderer_type=Vulkan\r\n".utf8)
+        try original.write(to: file)
+        let automatic = try GameCompatibilityPlan.steam(PoE2Setup.profile, paths: paths)
+        XCTAssertEqual(automatic.selection, "Windows game settings")
+        XCTAssertEqual(automatic.renderer, .dx11)
+        XCTAssertFalse(automatic.arguments.contains("--enable-dx12-pso-cache"))
+        let forced = try GameProfile(steamID: "2694490", title: "PoE 2", renderer: .dx12)
+        let manual = try GameCompatibilityPlan.steam(forced, paths: paths)
+        XCTAssertEqual(manual.renderer, .dx12)
+        XCTAssertTrue(manual.warnings.contains { $0.contains("leaves the game settings unchanged") })
+        let off = try GameProfile(steamID: "2694490", title: "PoE 2", useGameRules: false)
+        XCTAssertNotEqual(try GameCompatibilityPlan.steam(off, paths: paths).selection, "Windows game settings")
+        XCTAssertNotEqual(try GameCompatibilityPlan.steam(PoE2Setup.profile, paths: paths, inspectFiles: false).selection,
+                          "Windows game settings")
+        XCTAssertEqual(try Data(contentsOf: file), original)
+
+        for text in ["[DISPLAY]\nrenderer_type=Vulkan\nrenderer_type=DirectX12", "[DISPLAY]\nrenderer_type=Metal",
+                     "[Other]\nrenderer_type=Vulkan", "[DISPLAY]\nrenderer_type=Vulkan\n" + String(repeating: "x", count: 262144)] {
+            try Data(text.utf8).write(to: file)
+            XCTAssertNil(PoE2Setup.windowsRenderer(in: paths.prefix))
+        }
+        try Data("[DISPLAY]\nrenderer_type=Vulkan\n".utf8).write(to: file)
+        XCTAssertEqual(PoE2Setup.windowsRenderer(in: paths.prefix), .vulkan)
+        let outside = root.appendingPathComponent("Mac documents")
+        try fm.moveItem(at: documents, to: outside)
+        try fm.createSymbolicLink(at: documents, withDestinationURL: outside)
+        XCTAssertNil(PoE2Setup.windowsRenderer(in: paths.prefix))
+    }
+
     func testRefusesWindowsReceiptsActiveDownloadsAndEmptyBundles() throws {
         let fm = FileManager.default
         let (source, windows) = try fixture()

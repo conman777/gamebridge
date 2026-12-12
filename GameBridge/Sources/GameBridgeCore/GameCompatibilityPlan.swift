@@ -232,8 +232,11 @@ public struct GameCompatibilityPlan: Codable, Sendable {
             ? GameCatalog.entry(steamID: profile.id)?.profile.requiredGraphicsCapabilities ?? [] : profile.requiredGraphicsCapabilities
         let script = inspectFiles ? root.flatMap { GameInstallationDiscovery.firstRunSummary(in: $0) } : nil
         let macOnly = inspectFiles && found == nil && (root.map(GameInstallationDiscovery.isMacOnly) ?? false)
+        let usePoE2Settings = inspectFiles && profile.useGameRules && profile.id == "2694490" &&
+            rule == GameRule.bundled[profile.id] && !macOnly
+        let saved = usePoE2Settings ? PoE2Setup.windowsRenderer(in: paths.prefix) : nil
         return build(paths: paths, key: "steam-\(profile.id)", rule: rule, found: found, preference: profile.renderer,
-                     requirements: requirements, arguments: arguments, script: script, macOnly: macOnly)
+                     requirements: requirements, arguments: arguments, script: script, macOnly: macOnly, savedRenderer: saved)
     }
 
     public static func standalone(_ file: URL, paths: BridgePaths, renderer: GameRenderer = .automatic,
@@ -262,7 +265,8 @@ public struct GameCompatibilityPlan: Codable, Sendable {
 
     private static func build(paths: BridgePaths, key: String, rule: GameRule, found: (URL, WindowsExecutable)?,
                               preference: GameRenderer, requirements: [String], arguments: [String], script: String?,
-                              standaloneProgram: Bool = false, storeKey: String? = nil, macOnly: Bool = false) -> Self {
+                              standaloneProgram: Bool = false, storeKey: String? = nil, macOnly: Bool = false,
+                              savedRenderer: GameRenderer? = nil) -> Self {
         let provider = paths.providerManifest
         let image = found?.1
         let native = provider?.rosettaRequired == false
@@ -296,15 +300,19 @@ public struct GameCompatibilityPlan: Codable, Sendable {
             selected = preference; reason = "Saved preference"
         } else {
             var choices: [(GameRenderer, String)] = [(rule.renderer ?? .automatic, "Game rule")]
+            if let savedRenderer { choices.insert((savedRenderer, "Windows game settings"), at: 0) }
             for api in imported where known.isEmpty || known.contains(api) { choices.append((api, "Executable imports")) }
             for api in known { choices.append((api, "Catalog")) }
             let candidates = choices.filter { $0.0 != .automatic }
             if let match = candidates.first(where: { usable($0.0) }) ?? candidates.first {
                 (selected, reason) = match
-                if let first = candidates.first?.0, first != selected {
+                if let first = candidates.first?.0, first != selected, savedRenderer == nil {
                     warnings.append("The first graphics choice (\(first.label)) is unavailable here. Select \(selected.label) in the game too.")
                 }
             }
+        }
+        if let savedRenderer, selected != savedRenderer {
+            warnings.append("Path of Exile 2 is set to \(savedRenderer.label) in Windows. Match the in-game renderer to \(selected.label). GameBridge leaves the game settings unchanged.")
         }
         if let provider {
             blockers += provider.compatibilityIssues(on: host)
