@@ -1,0 +1,56 @@
+name: Alternative Windows graphics research
+on:
+  push:
+    branches: [development/windows-compatibility]
+    paths:
+      - '.github/workflows/vulkan-lab.yml'
+      - '.github/vulkan-lab.py'
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [macos-15, macos-26]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare a temporary Wine build and synthetic fixtures
+        run: |
+          sw_vers
+          /usr/bin/arch -x86_64 /usr/bin/uname -m
+          xcrun swift -e 'import Metal; print("GPU", MTLCreateSystemDefaultDevice()?.name ?? "none")'
+          mkdir "$RUNNER_TEMP/trial"
+          cd "$RUNNER_TEMP/trial"
+          fetch() {
+            curl --max-time 240 --max-filesize 230000000 --retry 3 -fsSL "$1" -o "$2"
+            echo "$3  $2" | shasum -a 256 -c -
+          }
+          fetch https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.18/wine-staging-11.18-macos-x64.tar.xz wine.tar.xz b63704b91af269bc026a87f12bd297c4a50caaf570c322e600b6621ef918f127
+          tar -xf wine.tar.xz
+          fetch https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/llvm-mingw-20261202-ucrt-macos-universal.tar.xz tools.tar.xz cbf33e0d169989c45f250c01e22f6db85471def1c53474a9b408419de2f2e4fa
+          mkdir mingw
+          tar -xf tools.tar.xz --strip-components=1 -C mingw
+          upstream=https://github.com/metalsharp/MetalVulkan/releases/download/v12.0
+          fetch "$upstream/moltenvk-v12.0-universal.tar.zst" driver.tar.zst ff8e2de969df0afc5cc46c3052931f755db336e3eac549e1ba312aa6f69830c7
+          fetch "$upstream/dxvk-v12.0-i386.tar.zst" dxvk32.tar.zst c1f425870a6c554addff8083566eef36d3d521b2724744725f4c530ed304599d
+          fetch "$upstream/dxvk-v12.0-x86_64.tar.zst" dxvk64.tar.zst 54ea2fc04732e0f45fd134e165b936fecd4b6750dc6f43e4c9e5ee037179e3a1
+          fetch "$upstream/vkd3d-proton-v12.0-x86_64.tar.zst" vkd3d.tar.zst 227f494fee7357535521f2682e900ee59613ba544bcf818305bc2efc8cd448f2
+          for archive in *.tar.zst; do zstd -dc "$archive" | tar -xf -; done
+          cp moltenvk-v12.0-universal/libMoltenVK.dylib 'Wine Staging.app/Contents/Resources/wine/lib/libMoltenVK.dylib'
+          python3 "$GITHUB_WORKSPACE/GameBridge/Tools/compatibility-lab.py" --build-only --toolchain "$PWD/mingw/bin" \
+            --output "$PWD/programs" --case wine-vulkan --case wine-vulkan-x86 --case dx8 --case dx9 --case dx9-x64 \
+            --case dx10 --case dx10-x86 --case readback11 --case readback11-x86 --case present11 --case present11-x86 --case readback12
+      - name: Compare WineD3D, DXVK and VKD3D-Proton with no games or Steam
+        run: python3 .github/vulkan-lab.py --execute
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: observations-${{ matrix.system }}
+          path: ${{ runner.temp }}/trial/observations.json
+          retention-days: 7
+          if-no-files-found: error
