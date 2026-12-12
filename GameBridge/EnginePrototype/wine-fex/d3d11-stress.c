@@ -39,7 +39,43 @@ static HRESULT compile_shader(const char *entry, const char *profile, ID3DBlob *
     return result;
 }
 
+#if defined(GB_PRESENT_CHECK)
+/* A short correctness probe for hosted Macs, independent of the timing run.
+ * A successful Present by itself could show a black or stale frame. Read the
+ * back buffer before presenting and require both background and moving geometry. */
+enum { WIDTH = 320, HEIGHT = 180, SAMPLES = 4, INSTANCES = 384 };
+
+static HRESULT check_scene(ID3D11DeviceContext *context, ID3D11Texture2D *back,
+                           ID3D11Texture2D *readback, DWORD *signature)
+{
+    D3D11_MAPPED_SUBRESOURCE map = {0};
+    ID3D11DeviceContext_CopyResource(context, (ID3D11Resource *)readback, (ID3D11Resource *)back);
+    HRESULT hr = ID3D11DeviceContext_Map(context, (ID3D11Resource *)readback, 0, D3D11_MAP_READ, 0, &map);
+    if (FAILED(hr)) return hr;
+    DWORD hash = 2166136261u;
+    unsigned filled = 0, background = 0;
+    if (map.pData && map.RowPitch >= WIDTH * 4) {
+        for (unsigned y = 0; y < HEIGHT; ++y) {
+            const BYTE *p = (const BYTE *)map.pData + y * map.RowPitch;
+            for (unsigned x = 0; x < WIDTH; ++x, p += 4) {
+                if (p[2] >= 44 && p[3] == 255) ++filled;
+                if (p[0] >= 5 && p[0] <= 8 && p[1] >= 9 && p[1] <= 12 &&
+                    p[2] >= 19 && p[2] <= 22 && p[3] == 255) ++background;
+                hash = (hash ^ p[2]) * 16777619u;
+            }
+        }
+    }
+    ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)readback, 0);
+    if (filled < WIDTH * HEIGHT / 16 || background < WIDTH * HEIGHT / 64 || hash == *signature) {
+        fprintf(stderr, "SCENE_MISMATCH geometry=%u clear=%u unchanged=%u\n", filled, background, hash == *signature);
+        return E_FAIL;
+    }
+    *signature = hash;
+    return S_OK;
+}
+#else
 enum { WIDTH = 1280, HEIGHT = 720, SAMPLES = 200000, INSTANCES = 384 };
+#endif
 
 static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM key, LPARAM data)
 {
@@ -78,6 +114,10 @@ int main(void)
     ID3D11DeviceContext *context = NULL;
     IDXGISwapChain *swap = NULL;
     ID3D11Texture2D *back = NULL;
+#if defined(GB_PRESENT_CHECK)
+    ID3D11Texture2D *readback = NULL;
+    DWORD signature = 0;
+#endif
     ID3D11RenderTargetView *target = NULL;
     ID3D11VertexShader *vs = NULL;
     ID3D11PixelShader *ps = NULL;
@@ -98,6 +138,14 @@ int main(void)
         &level, 1, D3D11_SDK_VERSION, &swap_desc, &swap, &device, NULL, &context));
     CHECK(IDXGISwapChain_GetBuffer(swap, 0, &IID_ID3D11Texture2D, (void **)&back));
     CHECK(ID3D11Device_CreateRenderTargetView(device, (ID3D11Resource *)back, NULL, &target));
+#if defined(GB_PRESENT_CHECK)
+    D3D11_TEXTURE2D_DESC readback_desc = {0};
+    ID3D11Texture2D_GetDesc(back, &readback_desc);
+    readback_desc.Usage = D3D11_USAGE_STAGING;
+    readback_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    readback_desc.BindFlags = readback_desc.MiscFlags = 0;
+    CHECK(ID3D11Device_CreateTexture2D(device, &readback_desc, NULL, &readback));
+#endif
     CHECK(compile_shader("vs", "vs_5_0", &vs_code));
     CHECK(compile_shader("ps", "ps_5_0", &ps_code));
     CHECK(ID3D11Device_CreateVertexShader(device, ID3D10Blob_GetBufferPointer(vs_code),
@@ -132,7 +180,11 @@ int main(void)
     static double samples[SAMPLES];
     double total = 0;
     const float background[] = {.025f, .04f, .08f, 1};
+#if defined(GB_PRESENT_CHECK)
+    SetWindowTextA(window, "GameBridge DirectX 11 check");
+#else
     SetWindowTextA(window, "GameBridge D3D11 stress | 384 animated cubes");
+#endif
     while (count < SAMPLES) {
         MSG message;
         while (PeekMessageA(&message, NULL, 0, 0, PM_REMOVE)) {
@@ -142,7 +194,12 @@ int main(void)
         }
         QueryPerformanceCounter(&now);
         double elapsed = (now.QuadPart - start.QuadPart) / (double)frequency.QuadPart;
+#if defined(GB_PRESENT_CHECK)
+        if (elapsed >= 20.0) goto cleanup;
+        elapsed = 0.25 * count;
+#else
         if (elapsed >= 23.0) break;
+#endif
         D3D11_MAPPED_SUBRESOURCE mapped;
         CHECK(ID3D11DeviceContext_Map(context, (ID3D11Resource *)buffer, 0,
                                       D3D11_MAP_WRITE_DISCARD, 0, &mapped));
@@ -153,6 +210,12 @@ int main(void)
         ID3D11DeviceContext_ClearRenderTargetView(context, target, background);
         ID3D11DeviceContext_ClearDepthStencilView(context, depth_view, D3D11_CLEAR_DEPTH, 1, 0);
         ID3D11DeviceContext_DrawInstanced(context, 36, INSTANCES, 0, 0);
+#if defined(GB_PRESENT_CHECK)
+        CHECK(check_scene(context, back, readback, &signature));
+        CHECK(IDXGISwapChain_Present(swap, 1, 0));
+        if (hr != S_OK || IsIconic(window)) goto cleanup;
+        ++count;
+#else
         CHECK(IDXGISwapChain_Present(swap, 0, 0));
         QueryPerformanceCounter(&now);
         double ms = (now.QuadPart - previous.QuadPart) * 1000.0 / frequency.QuadPart;
@@ -163,15 +226,24 @@ int main(void)
         total += ms;
         over33 += ms > 33.0;
         over50 += ms > 50.0;
+#endif
     }
+#if defined(GB_PRESENT_CHECK)
+    if (count != SAMPLES) goto cleanup;
+    printf("PASS present dx11 bits=%u frames=%u\n", (unsigned)(sizeof(void *) * 8), count);
+#else
     if (!count) goto cleanup;
     qsort(samples, count, sizeof(samples[0]), compare_samples);
     double p95 = samples[(95 * count + 99) / 100 - 1];
     double p99 = samples[(99 * count + 99) / 100 - 1];
     printf("STRESS frames=%u fps=%.2f p1_fps=%.2f p95_ms=%.3f p99_ms=%.3f over33=%u over50=%u\n",
            count, count * 1000 / total, 1000 / p99, p95, p99, over33, over50);
+#endif
     status = 0;
 cleanup:
+#if defined(GB_PRESENT_CHECK)
+    RELEASE(ID3D11Texture2D, readback);
+#endif
     if (context) ID3D11DeviceContext_ClearState(context);
     RELEASE(ID3D11Buffer, buffer);
     RELEASE(ID3D11RasterizerState, raster);

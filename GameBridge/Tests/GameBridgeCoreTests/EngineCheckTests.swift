@@ -45,6 +45,21 @@ final class EngineCheckTests: XCTestCase {
         XCTAssertEqual(probe.failure("PIXEL_MISMATCH", exitCode: 2).state, .failed)
     }
 
+    func testCheckAdviceRespectsArchitectureAndNamesOnlyAnAvailableAlternative() {
+        let report = EngineCheckReport(schemaVersion: 1, provider: ExperimentalEngine.legacyID,
+            version: "test", macOS: "15.8", metalDeviceAvailable: true, gameplayVerified: false,
+            checks: [EngineCheckProbe.readback11.result(.passed, "OK"),
+                     EngineCheckProbe.readback11x86.result(.failed, "Pixel mismatch."),
+                     EngineCheckProbe.readback12.result(.skipped, "No residency sets.")])
+        XCTAssertNil(report.warning(renderer: .dx11, architecture: .x64))
+        XCTAssertNil(report.warning(renderer: .dx11, architecture: nil))
+        XCTAssertNil(report.warning(renderer: .dx11, architecture: .arm64ec))
+        XCTAssertTrue(report.warning(renderer: .dx11, architecture: .x86)?.contains("Pixel mismatch") == true)
+        XCTAssertTrue(report.warning(renderer: .dx12, architecture: .x64)?.contains("DirectX 11 passed") == true)
+        XCTAssertNil(report.warning(renderer: .dx12, architecture: .x86))
+        XCTAssertNil(report.warning(renderer: .vulkan, architecture: .x64))
+    }
+
     func testSharingCannotIncludeRawLogsOrAFalseGameplayClaim() throws {
         let output = "private-path/account/game.exe\nPASS readback dx12 bits=64 pixels=153 feature=0xc200\n"
         let report = EngineCheckReport(schemaVersion: 1, provider: ExperimentalEngine.metalID,

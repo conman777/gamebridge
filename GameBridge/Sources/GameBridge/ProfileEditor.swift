@@ -6,6 +6,7 @@ struct ProfileEditor: View {
     @EnvironmentObject private var model: BridgeModel
     @Environment(\.dismiss) private var dismiss
     let game: GameProfile
+    private let displayed: GameCompatibility
     @State private var title: String
     @State private var directory: String
     @State private var arguments: String
@@ -22,7 +23,8 @@ struct ProfileEditor: View {
     @State private var evidence: String
     @State private var error: String?
 
-    init(game: GameProfile) {
+    init(game: GameProfile, displayed: GameCompatibility) {
+        self.displayed = displayed
         self.game = game
         _renderer = State(initialValue: game.renderer)
         _conservativeCPU = State(initialValue: game.conservativeCPU)
@@ -32,8 +34,8 @@ struct ProfileEditor: View {
         _directory = State(initialValue: game.installDirectory ?? "")
         _arguments = State(initialValue: game.launchArguments.joined(separator: "\n"))
         _engineID = State(initialValue: game.engineID ?? "")
-        _compatibility = State(initialValue: game.compatibility.status)
-        _evidence = State(initialValue: game.compatibility.evidence)
+        _compatibility = State(initialValue: displayed.status)
+        _evidence = State(initialValue: displayed.evidence)
     }
 
     var body: some View {
@@ -138,8 +140,8 @@ struct ProfileEditor: View {
                 installDirectory: directory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : directory,
                 launchArguments: arguments.components(separatedBy: .newlines).filter { !$0.isEmpty },
                 engineID: engineID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : engineID.trimmingCharacters(in: .whitespacesAndNewlines), genre: game.genre,
-                compatibility: GameCompatibility(status: compatibility, evidence: evidence,
-                    sourceURL: game.compatibility.sourceURL, checkedAt: game.compatibility.checkedAt),
+                compatibility: (displayed.status == compatibility && displayed.evidence == evidence)
+                    ? game.compatibility : GameCompatibility(status: compatibility, evidence: evidence),
                 requiredGraphicsCapabilities: game.requiredGraphicsCapabilities, renderer: renderer,
                 conservativeCPU: conservativeCPU, recordFrames: recordFrames, useGameRules: useGameRules)
     }

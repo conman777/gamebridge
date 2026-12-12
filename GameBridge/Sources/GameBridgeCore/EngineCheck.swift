@@ -23,6 +23,36 @@ public struct EngineCheckReport: Codable, Sendable {
         let skipped = checks.filter { $0.state == .skipped }.count
         return "\(passed) passed · \(checks.count - passed - skipped) failed · \(skipped) skipped"
     }
+    /// A synthetic check is evidence for the exact engine, API and bitness
+    /// tested. It must never mark a game as working or take away Launch.
+    public func warning(for plan: GameCompatibilityPlan) -> String? {
+        guard provider == plan.providerID, version == plan.providerVersion else { return nil }
+        return warning(renderer: plan.renderer, architecture: plan.executable?.architecture)
+    }
+
+    func warning(renderer: GameRenderer, architecture: WindowsExecutable.Architecture?) -> String? {
+        guard architecture != .arm64, architecture != .arm64ec else { return nil }
+        let x86 = architecture == .x86
+        func check(_ probe: EngineCheckProbe) -> Entry? { checks.first { $0.id == probe.rawValue } }
+        if let architecture, let cpu = check(architecture == .x86 ? .wow64 : .platform), cpu.state != .passed {
+            return "\(cpu.title) did not pass the engine check. \(cpu.detail)"
+        }
+        let probe: EngineCheckProbe
+        switch renderer {
+        case .dx10 where architecture != nil: probe = x86 ? .dx10x86 : .dx10
+        case .dx11 where architecture != nil: probe = x86 ? .readback11x86 : .readback11
+        case .dx12 where !x86: probe = .readback12
+        default: return nil
+        }
+        guard let result = check(probe), result.state != .passed else { return nil }
+        let status = result.state == .skipped ? "was skipped" : "failed"
+        var message = "\(result.title) \(status) in the last engine check. \(result.detail)"
+        if renderer == .dx12, check(.readback11)?.state == .passed, !message.contains("DirectX 11") {
+            message += " DirectX 11 passed. If supported, select it in the game and in GameBridge."
+        }
+        return message
+    }
+
     public func text() throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

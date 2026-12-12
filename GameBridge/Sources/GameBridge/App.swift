@@ -84,7 +84,7 @@ struct BridgeView: View {
         }.background(Color.bridgeBase).tint(.bridgeAccent)
             .sheet(isPresented: $model.showAddGame) { AddGameSheet() }
             .sheet(item: $model.selectedProgram) { ProgramSheet(program: $0) }
-            .sheet(item: $model.editingGame) { ProfileEditor(game: $0) }
+            .sheet(item: $model.editingGame) { ProfileEditor(game: $0, displayed: model.effectiveCompatibility($0)) }
             .onAppear {
                 // Keep macOS from auto-focusing the search field at launch; ⌘F focuses it explicitly.
                 searchFocused = false

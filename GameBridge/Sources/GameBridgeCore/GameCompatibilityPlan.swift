@@ -330,7 +330,7 @@ public struct GameCompatibilityPlan: Codable, Sendable {
         if is32 && native {
             if provider?.hasOriginalAlphaHost == true || provider?.id == ExperimentalEngine.metalID ||
                 provider?.id == ExperimentalEngine.compatID {
-                blockers.append("This 32-bit program needs low-address memory. Select Rosetta + Mullion in Preferences on macOS 15–27.")
+                blockers.append("This 32-bit program needs low-address memory. Select Rosetta + Mullion in Settings on macOS 15–27.")
             } else if provider?.registryEntries.contains(where: { $0.value == "libwow64fex.dll" }) != true {
                 blockers.append("The selected ARM64 provider lacks the x86 translator.")
             }

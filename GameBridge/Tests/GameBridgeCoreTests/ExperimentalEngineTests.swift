@@ -11,6 +11,23 @@ final class ExperimentalEngineTests: XCTestCase {
         return folder
     }
 
+    func testCatalogEvidenceStaysWithOriginalEngineAndPreservesPersonalReports() throws {
+        for id in ["730", "2694490"] {
+            let game = try XCTUnwrap(GameCatalog.entry(steamID: id)?.profile)
+            XCTAssertEqual(GameCatalog.compatibility(for: game, providerID: ExperimentalEngine.id).status, .verified)
+            let plain = try GameProfile(steamID: id, title: game.title)
+            for engine in [ExperimentalEngine.metalID, ExperimentalEngine.legacyID, ExperimentalEngine.compatID, "other"] {
+                XCTAssertEqual(GameCatalog.compatibility(for: game, providerID: engine).status, .untested)
+                XCTAssertEqual(GameCatalog.compatibility(for: plain, providerID: engine).status, .untested)
+            }
+            for status in GameCompatibilityStatus.allCases {
+                let report = GameCompatibility(status: status, evidence: "Local test")
+                let personal = try GameProfile(steamID: id, title: game.title, compatibility: report)
+                XCTAssertEqual(GameCatalog.compatibility(for: personal, providerID: ExperimentalEngine.metalID), report)
+            }
+        }
+    }
+
     func testHostRecommendationsAndOriginalAlphaBinaryFloor() throws {
         let old = EngineHost(architecture: "arm64", osVersion: "14.7", rosettaInstalled: true)
         let current = EngineHost(architecture: "arm64", osVersion: "26.7.3", rosettaInstalled: false)

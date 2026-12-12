@@ -133,6 +133,19 @@ struct LibraryView: View {
                             Button("Open Settings") { model.selection = "Preferences" }.buttonStyle(SecondaryButtonStyle())
                         }
                     }
+                    if isWelcome && model.usesManagedEngine && model.settings.providerID != ExperimentalEngine.id
+                        && model.canPrepareSteam {
+                        if let report = model.engineCheck {
+                            Button("Windows support · \(report.summary)") { model.selection = "Preferences" }
+                                .buttonStyle(.link).help("Show engine check results in Settings")
+                        } else {
+                            Button("Check Windows support without installing Steam") {
+                                model.selection = "Preferences"
+                                model.runEngineCheck()
+                            }.buttonStyle(.link).disabled(model.libraryRefreshing)
+                                .help("Run small Windows programs in a temporary environment. No game or account required.")
+                        }
+                    }
                     if let blocker = model.steamActionBlocker {
                         Text(blocker).font(.system(size: 11)).foregroundStyle(.secondary)
                     }

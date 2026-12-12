@@ -55,12 +55,21 @@ class CompatibilityLabTests(unittest.TestCase):
 
     def test_pixel_and_dll_results_require_the_exact_architecture_and_api(self):
         frame = "PASS readback dx11 bits=32 pixels=153 feature=0xb000"
-        self.assertEqual(lab.read_metrics("readback11-x86", frame), {})
+        self.assertEqual(lab.read_metrics("readback11-x86", frame), {"pixels": 153, "featureLevel": "0xb000"})
         for case in ("readback11", "readback12", "modules", "modules-x86"):
             with self.assertRaises(ValueError):
                 lab.read_metrics(case, frame)
         with self.assertRaises(ValueError):
             lab.read_metrics("readback11-x86", frame.replace("153", "152"))
+
+    def test_presentation_requires_exact_frame_and_bitness_markers(self):
+        present = "PASS present dx11 bits=64 frames=4"
+        self.assertEqual(lab.read_metrics("present11", present)["frames"], 4)
+        for invalid in [present + "0", present.replace("64", "32"), "PASS readback dx11 bits=64 pixels=153"]:
+            with self.assertRaises(ValueError):
+                lab.read_metrics("present11", invalid)
+        with self.assertRaises(ValueError):
+            lab.read_metrics("readback11", "PASS readback dx11 bits=64 pixels=1530 feature=0xb000")
 
     def test_dx12_without_upscaling_cannot_pass_the_metalfx_case(self):
         text = ("[d3d12-scene] Render 2560x1440 | xess=OFF\n"

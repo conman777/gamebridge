@@ -21,6 +21,10 @@ CASES = {
     "readback11": ("x86_64", "metal-readback.c", "dx11", ["-DGB_READBACK_11", "-ld3d11"], "PASS readback dx11 bits=64 pixels=153"),
     "readback11-x86": ("i686", "metal-readback.c", "dx11", ["-DGB_READBACK_11", "-ld3d11"], "PASS readback dx11 bits=32 pixels=153"),
     "readback12": ("x86_64", "metal-readback.c", "dx12", ["-DGB_READBACK_12", "-ld3d12", "-ldxguid"], "PASS readback dx12 bits=64 pixels=153"),
+    "present11": ("x86_64", "d3d11-stress.c", "dx11",
+                  ["-DGB_PRESENT_CHECK", "-ld3d11", "-ld3dcompiler", "-ldxguid", "-luser32"], "PASS present dx11 bits=64 frames=4"),
+    "present11-x86": ("i686", "d3d11-stress.c", "dx11",
+                      ["-DGB_PRESENT_CHECK", "-ld3d11", "-ld3dcompiler", "-ldxguid", "-luser32"], "PASS present dx11 bits=32 frames=4"),
     "dx8": ("i686", PROBE, "automatic", ["-DGB_DX8", "-ld3d8"], "PASS dx8 adapter"),
     "dx9": ("i686", PROBE, "automatic", ["-DGB_DX9", "-ld3d9", "-luser32"], "PASS dx9 readback"),
     "dx9-x64": ("x86_64", PROBE, "automatic", ["-DGB_DX9", "-ld3d9", "-luser32"], "PASS dx9 readback"),
@@ -34,6 +38,7 @@ CASES = {
              ["-DGB_BASELINE", "-ld3d12", "-ldxgi", "-ld3dcompiler", "-ldxguid", "-luser32"], "xess=OFF"),
     "metalfx": ("x86_64", "d3d12-metalfx-scene.c", "dx12",
                 ["-ld3d12", "-ldxgi", "-ld3dcompiler", "-ldxguid", "-luser32"], "xess=ON (MetalFX4)"),
+    "wine-vulkan": ("x86_64", PROBE, "automatic", ["-DGB_VULKAN"], "PASS vulkan devices="),
     "vulkan": ("x86_64", PROBE, "vulkan", ["-DGB_VULKAN"], "PASS vulkan devices="),
 }
 
@@ -65,6 +70,18 @@ def read_metrics(name, text):
     marker = CASES[name][-1]
     if marker not in text:
         raise ValueError("Missing completion marker " + marker)
+    lines = text.splitlines()
+    if name.startswith("readback"):
+        pattern = re.compile(re.escape(marker) + r" feature=0x(b000|b100|c000|c100|c200)")
+        for line in lines:
+            found = pattern.fullmatch(line)
+            if found:
+                return dict(pixels=153, featureLevel="0x" + found[1])
+        raise ValueError("Incomplete render target readback")
+    if name.startswith("present11"):
+        if marker not in lines:
+            raise ValueError("Incomplete presentation check")
+        return dict(frames=4)
     if name in ("platform", "wow64"):
         match = re.search(r"PLATFORM bits=(\d+) page=(\d+) atomic_ms=([\d.]+) audio_query=(\d+) controller_query=(\d+)", text)
         if not match or int(match[1]) != (32 if name == "wow64" else 64):
@@ -109,7 +126,7 @@ def run_case(name, opts, work, env, result):
         raise ValueError("The compiled guest architecture differs from the fixture target")
     if name in ("modules", "modules-x86") and not preview["backend"].startswith("mullion-"):
         raise ValueError("This module probe requires a direct Metal engine")
-    if name in ("dx10-x86", "dx11-x86", "modules-x86", "readback11-x86") and not preview["backend"].endswith("-x86"):
+    if name in ("dx10-x86", "dx11-x86", "modules-x86", "readback11-x86", "present11-x86") and not preview["backend"].endswith("-x86"):
         raise ValueError("The selected provider does not declare the 32-bit graphics backend")
     result["samples"] = []
     for index in range(opts.passes):

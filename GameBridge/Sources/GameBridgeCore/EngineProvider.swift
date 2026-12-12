@@ -310,7 +310,7 @@ public struct EngineProvider: Sendable {
             try verifyFiles(decoded)
             var issues = decoded.compatibilityIssues(on: host)
             let state: EngineReadiness = issues.isEmpty ? .ready : .incompatible
-            if decoded.experimental { issues.append("Experimental provider. Enable experimental provider launches in Preferences or pass --allow-experimental.") }
+            if decoded.experimental { issues.append("Experimental provider. Enable experimental provider launches in Settings → Advanced or pass --allow-experimental.") }
             if decoded.graphicsCapabilities.isEmpty { issues.append("This provider does not declare a provisioned Metal graphics translator. File readiness does not establish DirectX game support.") }
             issues.append("File integrity was checked without starting Wine, Steam, or a game. Game compatibility remains untested.")
             return EngineInspection(root: root, manifest: decoded, state: state, issues: issues)
@@ -444,7 +444,7 @@ extension EngineProviderManifest {
         if let minimum = Self.osParts(minimumOS), let current = Self.osParts(host.osVersion),
            current.lexicographicallyPrecedes(minimum) {
             issues.append(hasOriginalAlphaHost
-                ? "The original alpha’s Wine library targets macOS \(minimumOS) and uses pipe2. Select a compatible engine in Preferences."
+                ? "The original alpha’s Wine library targets macOS \(minimumOS) and uses pipe2. Select a compatible engine in Settings."
                 : "This provider requires macOS \(minimumOS) or newer.")
         }
         if architecture == "arm64" && host.architecture != "arm64" { issues.append("This provider requires an Apple Silicon Mac.") }

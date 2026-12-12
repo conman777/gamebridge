@@ -20,17 +20,21 @@ static int loads(const WCHAR *dll, const char *name) {
     }
     printf("LOADED %ls!%s\n", dll, name);
     fflush(stdout);
-    return 1;
+    /* Balance this reference. Re-opening DXGI below also exercises Wine's
+     * image and thread-helper lifetime where the DLL can be unloaded. */
+    return FreeLibrary(module) != 0;
 }
 
 int main(void) {
     REQUIRE(loads(L"winemetal.dll", "CreateMetalViewFromHWND"));
-    REQUIRE(loads(L"dxgi.dll", "CreateDXGIFactory1"));
+    for (int round = 0; round < 2; ++round)
+        REQUIRE(loads(L"dxgi.dll", "CreateDXGIFactory1"));
     REQUIRE(loads(L"d3d11.dll", "D3D11CreateDevice"));
     REQUIRE(loads(L"d3d10core.dll", "D3D10CoreCreateDevice"));
 #ifdef _WIN64
     REQUIRE(loads(L"d3d12.dll", "D3D12CreateDevice"));
-    REQUIRE(LoadLibraryW(L"d3d12core.dll"));
+    HMODULE core = LoadLibraryW(L"d3d12core.dll");
+    REQUIRE(core && FreeLibrary(core));
     puts("PASS metal modules 64");
 #else
     puts("PASS metal modules 32");

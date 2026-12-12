@@ -45,10 +45,10 @@ public enum ExperimentalEngine {
         }
         guard host.architecture == "arm64" else { return "GameBridge requires Apple silicon." }
         if providerID == id && version.lexicographicallyPrecedes([27, 2, 0]) {
-            return "The original alpha targets macOS 27.2. Choose " + name(recommended(on: host)) + " in Preferences."
+            return "The original alpha targets macOS 27.2. Choose " + name(recommended(on: host)) + " in Settings."
         }
         if (providerID == legacyID || providerID == metalID) && version[0] < 15 {
-            return "Mullion requires macOS 15 or newer. Choose FEX + DXMT in Preferences."
+            return "Mullion requires macOS 15 or newer. Choose FEX + DXMT in Settings."
         }
         if providerID == legacyID {
             if version[0] >= 28 { return "GameBridge's Rosetta engine requires macOS 15 through 27." }
@@ -76,7 +76,7 @@ public enum ExperimentalEngine {
         var existing = stat()
         guard try EngineProvider.canonicalPlannedPath(parent) == canonicalRoot + "/runtimes",
               lstat(destination.path, &existing) != 0, errno == ENOENT else {
-            throw BridgeError("The engine folder already exists or is redirected. Check the provider in Preferences.")
+            throw BridgeError("The engine folder already exists or is redirected. Check the provider in Settings.")
         }
         let stage = parent.appendingPathComponent(".install-\(UUID().uuidString)")
         try fm.createDirectory(at: stage, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])

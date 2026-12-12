@@ -14,6 +14,7 @@ struct RendererPicker: View {
 }
 
 struct LaunchPreview: View {
+    @EnvironmentObject private var model: BridgeModel
     let plan: GameCompatibilityPlan
     @State private var copyStatus: String?
     var body: some View {
@@ -22,6 +23,10 @@ struct LaunchPreview: View {
             Text(plan.selection).foregroundStyle(.secondary)
             if !plan.arguments.isEmpty {
                 Text("Launch arguments  " + plan.arguments.joined(separator: " ")).lineLimit(3).foregroundStyle(.secondary)
+            }
+            if let warning = model.engineCheck?.warning(for: plan) {
+                Label(warning, systemImage: "display.trianglebadge.exclamationmark")
+                    .foregroundStyle(.orange)
             }
             ForEach(plan.warnings, id: \.self) { Text($0).foregroundStyle(.secondary) }
             ForEach(plan.blockers, id: \.self) { Text($0).foregroundStyle(.orange) }

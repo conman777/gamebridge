@@ -69,7 +69,8 @@ jobs:
             --provider "$RUNNER_TEMP/legacy/runtimes/wine-rosetta-mullion" \
             --toolchain "$RUNNER_TEMP/mingw/bin" --output "$RUNNER_TEMP/wine-guest" \
             --case wow64 --case platform --case modules-x86 --case modules \
-            --case dx10 --case dx10-x86 --case readback11 --case readback11-x86 $dx12 --passes 1
+            --case dx10 --case dx10-x86 --case readback11 --case readback11-x86 $dx12 \
+            --case present11 --case present11-x86 --case dx8 --case dx9 --case dx9-x64 --case wine-vulkan --passes 1
       - name: Show synthetic results
         if: always()
         run: |
@@ -138,14 +139,28 @@ jobs:
           python3 Tools/compatibility-lab.py --execute --allow-experimental --share-prefix \
             --check "$CHECK" --provider "$PROVIDER" \
             --toolchain "$RUNNER_TEMP/mingw/bin" --output "$RUNNER_TEMP/guest" \
-            --case platform --case modules --passes 1 --trace-loader
+            --case platform --case modules --case present11 --passes 1 --trace-loader
       - name: Run the packaged Windows support check
         if: always() && env.CHECK != ''
         run: |
           "$CHECK" check-engine "$RUNNER_TEMP/Engine Test" --provider-root "$PROVIDER" --execute --allow-experimental
+      - name: Exercise the alternate DXMT engine with the same packaged app
+        if: always() && env.CHECK != ''
+        run: |
+          engine="$RUNNER_TEMP/Engine Test"
+          "$CHECK" install-engine native-wine-fex-compat "$engine" --execute --allow-experimental
+          compat="$engine/runtimes/native-wine-fex-compat"
+          "$CHECK" check-engine "$engine" --provider-root "$compat" --execute --allow-experimental
+          python3 Tools/compatibility-lab.py --execute --allow-experimental --share-prefix \
+            --check "$CHECK" --provider "$compat" --toolchain "$RUNNER_TEMP/mingw/bin" \
+            --output "$RUNNER_TEMP/dxmt-guest" --case present11 --passes 1 --trace-loader
       - name: Show only synthetic diagnostic results
         if: always()
         run: |
+          if test -e "$RUNNER_TEMP/dxmt-guest/report.json"; then
+            cat "$RUNNER_TEMP/dxmt-guest/report.json"
+            find "$RUNNER_TEMP/dxmt-guest/data/logs" -type f -name '*.log' -exec tail -n 12 {} \; || true
+          fi
           if test -e "$RUNNER_TEMP/guest/report.json"; then
             cat "$RUNNER_TEMP/guest/report.json"
             find "$RUNNER_TEMP/guest/data/logs" -type f -name '*.log' -exec tail -n 12 {} \; || true

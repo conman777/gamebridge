@@ -2,8 +2,8 @@
 """Rebuild the alpha's Darwin Wine components from source for older macOS.
 
 The inputs must already be present. No system installs, downloads, Wine, Steam,
-game launches, or modifications to the source provider. Outputs stay in a new
-directory. A CPU/DXMT provider omits the macOS 27.2 Vulkan driver.
+or game launches. The packaged app assembles each engine from these files
+and verified downloads in its own staging directory.
 """
 import argparse
 import hashlib
@@ -23,7 +23,6 @@ package = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(package)
 WINE = '7b3fff76fa5178f6ce0141b2c776afa2a822f101'
 ARCHIVE_SHA = 'be19d188e0bfb7939f8ace82e9450030ae3d78ba872c7b28a3fd56b99bf133bb'
-MANIFEST_SHA = '68a705a29f7b869b6023222bb988bdfb4cb69cb2bf09b2844c070b7892ae4bdc'
 SERIES = [('portable-arm64ec-startup', 1), ('wine-image-identity-candidate', 2),
           ('wine-portable-x18-restore-candidate', 2), ('wine-lmdb-sec-reserve', 1),
           ('wine-vulkan-kosmickrisp-poe2', 1), ('wine-tcp-enumeration-race', 1),
@@ -57,11 +56,6 @@ def build(args):
     if dest.exists() or any(c.isspace() for c in str(dest)):
         raise ValueError('Choose a new output folder without spaces')
     require_digest(args.archive, ARCHIVE_SHA)
-    if args.provider:
-        require_digest(args.provider / 'provider.json', MANIFEST_SHA)
-        args.provider = args.provider.resolve()
-        if dest.is_relative_to(args.provider):
-            raise ValueError('Choose an output outside the base provider')
     src, obj = dest / 'wine', dest / 'build'
     src.mkdir(parents=True)
     obj.mkdir()
@@ -135,44 +129,10 @@ def build(args):
         run('/usr/bin/codesign', '--verify', '--strict', binary)
         items[path] = {'sha256': digest(binary), 'bytes': binary.stat().st_size, 'executable': True}
     (dest / 'host.json').write_text(json.dumps(items, sort_keys=True, indent=2) + '\n')
-    if args.provider:
-        prepare_provider(args.provider, output, items, dest / 'provider')
-
-
-def prepare_provider(base, host, items, target):
-    require_digest(base / 'provider.json', MANIFEST_SHA)
-    manifest = json.loads((base / 'provider.json').read_text())
-    target.mkdir()
-    keep = []
-    for entry in manifest['components']:
-        path = entry['path']
-        if path.startswith('vkd3d/') or path in (package.KOSMICKRISP_LIBRARY, package.KOSMICKRISP_ICD):
-            continue
-        source = base / path
-        if path in items:
-            source = host / Path(path).name
-            entry.update(items[path])
-            entry.pop('size', None)
-        require_digest(source, entry['sha256'])
-        file = target / path
-        file.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, file)
-        file.chmod(0o755 if entry['executable'] else 0o644)
-        keep.append(entry)
-    manifest['components'] = keep
-    manifest['version'] = '0.3.19-compat.dxmt'
-    manifest['graphicsCapabilities'] = ['dxmt-d3d10-metal', 'dxmt-d3d11-metal']
-    manifest['prefixComponents'] = [c for c in manifest['prefixComponents'] if not c['sourcePath'].startswith('vkd3d/')]
-    del manifest['relativeEnvironment']['VK_DRIVER_FILES']
-    manifest['environment'] = {'WINEDLLOVERRIDES': 'mscoree,mshtml=;d3d11=b,n;d3d10core=b;dxgi=n,b',
-                               'WINE_GAMEBRIDGE_PORTABLE': '1', 'WINELOADERNOEXEC': '1',
-                               'DXMT_GAMEBRIDGE_CROSS_PROCESS_TOPLEVEL': '1', 'WINE_MAC_RETINA_MODE': '0'}
-    (target / 'provider.json').write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--provider', type=Path, help='Also stage the baseline alpha engine for comparison')
     for arg in ('archive', 'mingw', 'bison', 'freetype', 'output'):
         parser.add_argument('--' + arg, type=Path, required=True)
     build(parser.parse_args())

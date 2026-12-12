@@ -260,7 +260,8 @@ import GameBridgeCore
                            "compatibilityPlan": try JSONSerialization.jsonObject(with: JSONEncoder().encode(compatibility)),
                            "requiredGraphicsCapabilities": profile.requiredGraphicsCapabilities,
                            "prefixMarkerPresent": paths.prefixReady, "steamExecutablePresent": paths.steamInstalled,
-                           "compatibility": profile.compatibility.status.rawValue, "executed": false])
+                           "compatibility": GameCatalog.compatibility(for: profile, providerID: inspection.manifest?.id).status.rawValue,
+                           "executed": false])
         case "install-runtime":
             try service.policy.requireExecutionPermission(); try requireNoUnresolvedSessions(paths)
             print(try await service.installRuntime())

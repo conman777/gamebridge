@@ -257,17 +257,7 @@ import GameBridgeCore
         return "Ready to play"
     }
     func effectiveCompatibility(_ game: GameProfile) -> GameCompatibility {
-        if usesManagedEngine && settings.providerID != ExperimentalEngine.id,
-           game.compatibility.status != .unsupported,
-           GameCatalog.entry(steamID: game.id)?.profile.compatibility.status == .verified {
-            return .untested
-        }
-        if game.compatibility.status == .untested,
-           let catalog = GameCatalog.entry(steamID: game.id)?.profile.compatibility,
-           catalog.status != .untested {
-            return catalog
-        }
-        return game.compatibility
+        GameCatalog.compatibility(for: game, providerID: usesManagedEngine ? settings.providerID : runtimeProviderID)
     }
     func runSteamAction() {
         if !steamInstalled { installSteam() }
@@ -330,7 +320,7 @@ import GameBridgeCore
             if issue.hasPrefix("File integrity was checked without starting Wine") { return false }
             if issue.hasPrefix("Experimental provider.") && experimentalProvidersEnabled { return false }
             return true
-        }.map { $0.replacingOccurrences(of: "launches in Preferences", with: "launches in Settings → Advanced") }
+        }
     }
     @Published var searchFocusRequest = 0
     func sessionText(_ session: GameSession) -> String {
