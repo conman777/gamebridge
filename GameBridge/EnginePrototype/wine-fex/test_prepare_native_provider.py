@@ -105,12 +105,15 @@ def pe_bytes(machine=PE_ARM64, *, hybrid=None, metadata_version=1,
     dos[:2] = b"MZ"
     struct.pack_into("<I", dos, 0x3C, len(dos))
     optional = bytearray(0xF0)
-    struct.pack_into("<H", optional, 0, 0x20B)
+    struct.pack_into("<H", optional, 0, 0x10B if machine == 0x14C else 0x20B)
     struct.pack_into("<I", optional, 16, 0 if resource_only else 0x1000)
-    struct.pack_into("<Q", optional, 24, 0x180000000)
+    if machine == 0x14C:
+        struct.pack_into("<I", optional, 28, 0x400000)
+    else:
+        struct.pack_into("<Q", optional, 24, 0x180000000)
     struct.pack_into("<II", optional, 32, 0x1000, 0x200)
     struct.pack_into("<II", optional, 56, 0x3000, 0x200)
-    struct.pack_into("<I", optional, 108, 16)
+    struct.pack_into("<I", optional, 92 if machine == 0x14C else 108, 16)
     if hybrid:
         struct.pack_into("<II", optional, 112 + 10 * 8, 0x2100, 0xD0)
     coff = struct.pack("<HHIIIHH", machine, 2, 0, 0, 0, len(optional), 0x2022 if dll else 0x22)
@@ -239,6 +242,49 @@ class NativeProviderTests(unittest.TestCase):
                              json.dumps({"file_format_version": "1.0.0",
                                          "ICD": {"api_version": "1.4.0", "library_path": library_path}}).encode())
 
+    def test_dxvk_system_dxgi_keeps_dxmt_builtin_and_requires_matching_legacy_pair(self):
+        self.add_kosmickrisp()
+        self.args.vkd3d_stage = self.root / "synthetic vkd3d"
+        folder = self.args.vkd3d_stage / "aarch64-windows"
+        for name in (*provider.VKD3D_STAGE_DLLS, "libxess.dll", "d3d8.dll"):
+            write_fixture(folder / name, pe_bytes(PE_ARM64EC))
+        with self.assertRaisesRegex(ValueError, "matching D3D9"):
+            provider.inspect_inputs(self.args)
+        write_fixture(folder / "d3d9.dll", pe_bytes(PE_ARM64EC))
+        plan = provider.inspect_inputs(self.args)
+        manifest = plan["manifest"]
+        targets = {item["targetPath"]: item["sourcePath"] for item in manifest["prefixComponents"]}
+        self.assertEqual(len(targets), len(manifest["prefixComponents"]))
+        for name in ("dxgi.dll", "libxess.dll", "d3d8.dll", "d3d9.dll"):
+            self.assertEqual(targets["drive_c/windows/system32/" + name], "vkd3d/aarch64-windows/" + name)
+        self.assertIn("dxmt/aarch64-windows/dxgi.dll", plan["files"])
+        self.assertIn("*dxgi=b,n", manifest["environment"]["WINEDLLOVERRIDES"])
+        self.assertIn("vkd3d-d3d12-metal", manifest["graphicsCapabilities"])
+        self.assertIn("dxvk-d3d9-metal", manifest["graphicsCapabilities"])
+        self.assertNotIn("dxvk-d3d9-metal-x86", manifest["graphicsCapabilities"])
+
+    def test_x86_dxmt_needs_matching_modules_and_wow64(self):
+        folder = self.dxmt / "i386-windows"
+        write_fixture(folder / "dxgi.dll", pe_bytes(0x14C))
+        with self.assertRaisesRegex(ValueError, "WoW64 translator"):
+            provider.inspect_inputs(self.args)
+        self.args.wow64_fex_dll = write_fixture(self.root / "libwow64fex.dll", pe_bytes(PE_ARM64))
+        for name in ("kernel32.dll", "kernelbase.dll", "user32.dll", "ntdll.dll", "dxgi.dll"):
+            write_fixture(self.wine / "lib/wine/i386-windows" / name, pe_bytes(0x14C))
+        with self.assertRaisesRegex(ValueError, "32-bit DXMT stage is missing"):
+            provider.inspect_inputs(self.args)
+        for name in provider.DXMT_DLLS:
+            write_fixture(folder / name, pe_bytes(0x14C))
+        plan = provider.inspect_inputs(self.args)
+        self.assertNotIn("wine/lib/wine/i386-windows/dxgi.dll", plan["files"])
+        self.assertIn("dxmt-d3d11-metal-x86", plan["manifest"]["graphicsCapabilities"])
+        for name in provider.DXMT_DLLS:
+            self.assertIn({"sourcePath": "dxmt/i386-windows/" + name,
+                           "targetPath": "drive_c/windows/syswow64/" + name}, plan["manifest"]["prefixComponents"])
+        write_fixture(folder / "d3d11.dll", pe_bytes(PE_ARM64EC))
+        with self.assertRaisesRegex(ValueError, "incompatible or ambiguous architecture"):
+            provider.inspect_inputs(self.args)
+
     def test_packages_optional_arm64_vulkan_and_icd(self):
         icd = self.add_kosmickrisp(loader="libvulkan.dylib")
         alias = self.host / "lib/libvulkan.1.dylib"
@@ -246,6 +292,7 @@ class NativeProviderTests(unittest.TestCase):
         plan = provider.inspect_inputs(self.args)
         manifest = plan["manifest"]
         self.assertIn("vulkan-metal", manifest["graphicsCapabilities"])
+        self.assertGreaterEqual(int(manifest["minOS"].split(".")[0]), 26)
         self.assertEqual(manifest["relativeEnvironment"]["VK_DRIVER_FILES"], [provider.KOSMICKRISP_ICD])
         self.assertEqual(manifest["environment"]["WINE_VULKAN_MAX_TIMESTAMP_QUERIES"], "4096")
         provider.prepare_package(plan)

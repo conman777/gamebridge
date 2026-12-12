@@ -5,6 +5,15 @@ It does not start Wine, an app, Steam, games, probes or fixture executables. The
 default invocation prints a plan without creating files. Existing development
 sources and stages remain read-only; every build uses a new workspace directory.
 
+### Optional graphics inputs
+
+- `--dxmt-x86` requests an extra i686 cross-build of DXMT against Wine’s i386 libraries. The existing ARM64 Metal host bridge is shared. The package must include a WoW64 translator and a complete set of 32-bit DLLs before either 32-bit DXMT capability is declared.
+- `--vkd3d-stage PATH` snapshots a local stage containing `aarch64-windows/d3d12.dll`, `d3d12core.dll` and DXVK’s `dxgi.dll`. Supply the matching Vulkan-enabled host stage including KosmicKrisp. The builder checks the copied tree against its recorded digest. An optional XeSS bridge and DXVK D3D8/9 modules can be included. No dependency is fetched. Verify the origin, corresponding sources and redistribution terms for each supplied component before distributing any package.
+- Both options are off by default and must match when resuming. For a DXMT-only provider, use a baseline host stage without KosmicKrisp and omit `--vkd3d-stage`. The modern Vulkan package has a macOS 26 minimum or the highest packaged Mach-O minimum, whichever is later. Keep the two build directories separate.
+- These variants need new build and runtime validation. See the [deferred lab plan](../../COMPATIBILITY.md). Passing the older ARM64-only acceptance fixture does not establish support for the expanded layout.
+
+### Source inputs
+
 The source pins are Wine `7b3fff76fa5178f6ce0141b2c776afa2a822f101`, FEX
 `177542e673b1f7d2179307c176ac8dd696784bed` and DXMT
 `589adb780354b461645b29999cefaf533594ee99`. Required FEX and DXMT dependencies must be populated and

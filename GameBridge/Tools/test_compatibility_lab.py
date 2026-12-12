@@ -1,0 +1,62 @@
+"""Offline tests for planning and reading logs. No compiler or runtime is involved."""
+import contextlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SCRIPT = Path(__file__).with_name("compatibility-lab.py")
+spec = importlib.util.spec_from_file_location("compatibility_lab", SCRIPT)
+lab = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lab)
+
+
+class CompatibilityLabTests(unittest.TestCase):
+    def test_default_is_passive_even_with_an_output_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "unused"
+            stdout = io.StringIO()
+            with patch.object(sys, "argv", [str(SCRIPT), "--output", str(output)]), \
+                    patch.object(lab.subprocess, "Popen") as child, contextlib.redirect_stdout(stdout):
+                self.assertEqual(lab.main(), 0)
+            child.assert_not_called()
+            self.assertFalse(output.exists())
+            plan = json.loads(stdout.getvalue())
+            self.assertTrue(plan["passive"])
+            self.assertEqual(plan["parallelism"], 1)
+            self.assertFalse(plan["startsSteam"])
+            self.assertEqual(plan["cases"], list(lab.CASES))
+
+    def test_safe_mode_rejects_execution_before_compiling(self):
+        stderr = io.StringIO()
+        with patch.object(sys, "argv", [str(SCRIPT), "--execute"]), \
+                patch.dict(lab.os.environ, GAMEBRIDGE_SAFE_MODE="1"), \
+                patch.object(lab.subprocess, "Popen") as child, contextlib.redirect_stderr(stderr):
+            with self.assertRaises(SystemExit):
+                lab.main()
+        child.assert_not_called()
+        self.assertIn("Safe mode", stderr.getvalue())
+
+    def test_wrong_architecture_and_incomplete_frames_do_not_pass(self):
+        platform = "PLATFORM bits=32 page=4096 atomic_ms=4.2 audio_query=0 controller_query=1167\nPASS platform"
+        self.assertEqual(lab.read_metrics("wow64", platform)["bits"], 32)
+        with self.assertRaises(ValueError):
+            lab.read_metrics("platform", platform)
+        frames = "STRESS frames=210 fps=99.3 p1_fps=65.1 p95_ms=12.4 p99_ms=17.2"
+        self.assertEqual(lab.read_metrics("dx11", frames)["p99Ms"], 17.2)
+        with self.assertRaises(ValueError):
+            lab.read_metrics("dx11", frames.replace("210", "4"))
+        with self.assertRaises(ValueError):
+            lab.read_metrics("dx9", "Program exited successfully")
+
+    def test_dx12_without_upscaling_cannot_pass_the_metalfx_case(self):
+        text = ("[d3d12-scene] Render 2560x1440 | xess=OFF\n"
+                "[d3d12-scene] 160 frames: 72.0 FPS (avg 13.89 ms | p50 13.20 ms | p95 15.50 ms | p99 21.00 ms)")
+        self.assertEqual(lab.read_metrics("dx12", text)["fps"], 72)
+        with self.assertRaises(ValueError):
+            lab.read_metrics("metalfx", text)
+        self.assertEqual(lab.read_metrics("metalfx", text.replace("OFF", "ON (MetalFX4)"))["frames"], 160)

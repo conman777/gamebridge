@@ -47,7 +47,7 @@ APP_MINIMUM_OS = (14, 0, 0)
 DXMT_DLLS = ("d3d11.dll", "dxgi.dll", "d3d10core.dll", "winemetal.dll")
 VKD3D_DLLS = ("d3d12.dll", "d3d12core.dll")
 VKD3D_STAGE_DLLS = ("d3d12.dll", "d3d12core.dll", "dxgi.dll")
-VKD3D_OPTIONAL_DLLS = ("libxess.dll",)
+LEGACY_DXVK = ("d3d8.dll", "d3d9.dll")
 HOST_DYLIBS = ("libgnutls.30.dylib", "libfreetype.6.dylib", "libgmp.10.dylib", "libhogweed.7.dylib")
 VULKAN_LOADERS = ("libvulkan.1.dylib", "libvulkan.dylib")
 VULKAN_UNIXLIB = "wine/lib/wine/aarch64-unix/winevulkan.so"
@@ -721,13 +721,21 @@ def inspect_inputs(args):
         for name in VKD3D_STAGE_DLLS:
             if "vkd3d/aarch64-windows/" + name not in files:
                 raise ValueError("complete vkd3d stage is missing aarch64-windows/" + name)
+    dxmt32 = any(name.startswith("dxmt/i386-windows/") for name in files)
+    if dxmt32:
+        if not wow64:
+            raise ValueError("32-bit DXMT requires a WoW64 translator")
+        for name in DXMT_DLLS:
+            if "dxmt/i386-windows/" + name not in files:
+                raise ValueError("32-bit DXMT stage is missing i386-windows/" + name)
     # Wine searches its installed DLL directory before WINEDLLPATH. Leave
     # these names to the verified DXMT stage so builtin lookup reaches DXMT.
     omitted_graphics = []
-    for name in DXMT_DLLS:
-        relative = "wine/lib/wine/aarch64-windows/" + name
-        if files.pop(relative, None) is not None:
-            omitted_graphics.append(relative)
+    for arch in (("aarch64", "i386") if dxmt32 else ("aarch64",)):
+        for name in DXMT_DLLS:
+            relative = "wine/lib/wine/" + arch + "-windows/" + name
+            if files.pop(relative, None) is not None:
+                omitted_graphics.append(relative)
     for name in HOST_DYLIBS:
         if "host/lib/" + name not in files:
             raise ValueError("host stage is missing " + name)
@@ -755,7 +763,7 @@ def inspect_inputs(args):
             if metadata_bytes > MAX_JSON_BYTES:
                 raise ValueError("Mach-O metadata exceeds its byte limit")
             images[relative] = image
-        windows_directory = relative.startswith(("wine/lib/wine/aarch64-windows/", "dxmt/aarch64-windows/", "vkd3d/aarch64-windows/", i386_directory))
+        windows_directory = relative.startswith(("wine/lib/wine/aarch64-windows/", "dxmt/aarch64-windows/", "vkd3d/aarch64-windows/", "vkd3d/i386-windows/", "dxmt/i386-windows/", i386_directory))
         suffix = PurePosixPath(relative).suffix.lower()
         pe_required = relative.startswith("fex/") or windows_directory and suffix in WINDOWS_MODULE_SUFFIXES
         signature = b""
@@ -771,7 +779,7 @@ def inspect_inputs(args):
             except (ValueError, OSError) as error:
                 raise ValueError("invalid native Windows image " + relative + ": " + str(error)) from error
             machine = pe["machine"]
-            if relative.startswith(i386_directory):
+            if relative.startswith((i386_directory, "vkd3d/i386-windows/", "dxmt/i386-windows/")):
                 accepted = {0x14C}
             elif relative == "fex/libwow64fex.dll":
                 accepted = {0xAA64}
@@ -816,9 +824,8 @@ def inspect_inputs(args):
             #    spills on Apple M5; Metal handles D3D12 standard border colors and
             #    baseMipLevel clamping natively in hardware.
             "VKD3D_DISABLE_EXTENSIONS": "VK_KHR_maintenance7,VK_EXT_custom_border_color,VK_EXT_image_view_min_lod",
-            # Prefer local DXVK dxgi.dll (n) for DX12 games while falling back to DXMT's
-            # builtin dxgi.dll (b) for Steam CEF and D3D11 games.
-            "WINEDLLOVERRIDES": "mscoree,mshtml=;d3d11=b,n;d3d10core=b;dxgi=n,b",
+            # Exact per-executable AppDefaults for DX12 take priority over the wildcard.
+            "WINEDLLOVERRIDES": "d3d11=b,n;d3d10core=b;*dxgi=b,n",
         },
         "relativeEnvironment": {
             "WINELOADER": ["wine/bin/wine"], "WINESERVER": ["wine/bin/wineserver"],
@@ -840,12 +847,42 @@ def inspect_inputs(args):
         manifest["registryEntries"].append({
             "key": r"HKLM\Software\Microsoft\Wow64\x86", "valueName": None,
             "value": "libwow64fex.dll", "type": "REG_SZ"})
-    if has_kosmickrisp(files, components):
+    if dxmt32:
+        manifest["prefixComponents"].extend(
+            {"sourcePath": "dxmt/i386-windows/" + name, "targetPath": "drive_c/windows/syswow64/" + name}
+            for name in DXMT_DLLS)
+        manifest["graphicsCapabilities"].extend(["dxmt-d3d10-metal-x86", "dxmt-d3d11-metal-x86"])
+    vulkan = has_kosmickrisp(files, components)
+    if vulkan:
+        # A deployment target alone cannot establish Metal 4 availability.
+        # https://docs.mesa3d.org/drivers/kosmickrisp.html
+        manifest["minOS"] = version_text(max(minimum_os, (26, 0, 0)))
         manifest["graphicsCapabilities"].append("vulkan-metal")
         manifest["relativeEnvironment"]["VK_DRIVER_FILES"] = [KOSMICKRISP_ICD]
         manifest["environment"]["WINE_VULKAN_MAX_TIMESTAMP_QUERIES"] = "4096"
         manifest["environment"]["MESA_VK_WSI_METAL_OPAQUE"] = "1"
     if vkd3d_root:
+        # DXMT stays in WINEDLLPATH as a builtin. The native DXGI belongs to DXVK.
+        if vulkan:
+            for entry in manifest["prefixComponents"]:
+                if entry["sourcePath"] == "dxmt/aarch64-windows/dxgi.dll":
+                    entry["sourcePath"] = "vkd3d/aarch64-windows/dxgi.dll"
+            for arch, system in (("aarch64", "system32"), ("i386", "syswow64")):
+                folder = "vkd3d/" + arch + "-windows/"
+                if folder + "d3d8.dll" in files and folder + "d3d9.dll" not in files:
+                    raise ValueError("DXVK D3D8 requires the matching D3D9 library")
+                for name in LEGACY_DXVK:
+                    if folder + name not in files:
+                        continue
+                    if arch == "i386" and not wow64:
+                        raise ValueError("32-bit DXVK requires a WoW64 translator")
+                    manifest["prefixComponents"].append({
+                        "sourcePath": folder + name, "targetPath": "drive_c/windows/" + system + "/" + name})
+                    api = name.split(".")[0]
+                    manifest["graphicsCapabilities"].append("dxvk-" + api + "-metal" + ("-x86" if arch == "i386" else ""))
+                    clause = ";" + api + "=n,b"
+                    if clause not in manifest["environment"]["WINEDLLOVERRIDES"]:
+                        manifest["environment"]["WINEDLLOVERRIDES"] += clause
         for name in VKD3D_DLLS:
             manifest["prefixComponents"].append({
                 "sourcePath": "vkd3d/aarch64-windows/" + name,
@@ -854,9 +891,12 @@ def inspect_inputs(args):
         manifest["environment"]["WINEDLLOVERRIDES"] += ";d3d12,d3d12core=n"
         manifest["environment"]["VKD3D_FEATURE_LEVEL"] = "12_0"
         if "vkd3d/aarch64-windows/libxess.dll" in files:
-            manifest["environment"]["WINEDLLOVERRIDES"] += ";libxess=n"
-        if has_kosmickrisp(files, components):
-            manifest["graphicsCapabilities"].extend(["vkd3d-d3d12-metal", "dxmt-d3d12-metal"])
+            manifest["prefixComponents"].append({
+                "sourcePath": "vkd3d/aarch64-windows/libxess.dll",
+                "targetPath": "drive_c/windows/system32/libxess.dll",
+            })
+        if vulkan:
+            manifest["graphicsCapabilities"].append("vkd3d-d3d12-metal")
     manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")
     if len(manifest_bytes) > MAX_JSON_BYTES:
         raise ValueError("provider manifest exceeds its byte limit")

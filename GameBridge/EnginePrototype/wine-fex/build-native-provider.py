@@ -170,8 +170,11 @@ def plan(args):
     output = output_path(args.output_dir)
     host = (args.host_stage or lab / "stage/host").expanduser()
     notices = getattr(args, "notice_materials", None)
+    graphics = getattr(args, "vkd3d_stage", None)
     report = {"recipe": "build-native-provider", "output": str(output), "inputLab": str(lab),
             "hostStage": str(host),
+            "vkd3dStage": str(graphics.expanduser().absolute()) if graphics else None,
+            "dxmtX86": getattr(args, "dxmt_x86", False),
             "noticeMaterials": str(notices.expanduser()) if notices else None,
             "executed": args.build, "experimental": True, "runtimeAccepted": False,
             "launchesRuntime": False, "launchesSteamOrGames": False, "downloads": False,
@@ -217,6 +220,8 @@ class Build:
         self.lock = None
         self.lab = args.input_lab.expanduser()
         self.host_input = Path(self.specification["hostStage"])
+        self.graphics_input = Path(self.specification["vkd3dStage"]) if self.specification["vkd3dStage"] else None
+        self.dxmt_x86 = self.specification["dxmtX86"]
         self.notice_materials = Path(self.specification["noticeMaterials"]) if self.specification["noticeMaterials"] else None
         self.tools = (getattr(args, "build_tools", None) or WORKSPACE / "work/gamebridge-metal-lab/build-tools").expanduser().resolve()
         self.mingw = self.lab / "toolchains/llvm-mingw-20260908-ucrt-macos-universal/bin"
@@ -257,9 +262,31 @@ class Build:
                             sdkArm64Header=sdk / "usr/include/os/arch/arm64.h")
         return {name: {"path": str(path), "sha256": tree_digest(path)} for name, path in selected.items()}
 
+    def snapshot_inputs(self):
+        paths = ["sources", "stage/host"]
+        if self.reviewed_candidates:
+            paths.append("candidate-inputs")
+        if self.graphics_input:
+            paths.append("stage/vkd3d")
+        return paths
+
+    def snapshot_graphics(self):
+        if not self.graphics_input:
+            return
+        source = self.graphics_input
+        if source.is_symlink() or not source.is_dir():
+            raise ValueError("Select a local VKD3D stage directory")
+        # The package recipe accepts staged Windows DLLs and data. Do not
+        # dereference symlinks while creating the immutable input snapshot.
+        before = tree_digest(source)
+        dest = self.stage / "vkd3d"
+        shutil.copytree(source, dest, symlinks=True, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        if tree_digest(dest) != before or tree_digest(source) != before:
+            raise ValueError("VKD3D stage changed while copying it")
+
     def verify_snapshot(self):
         sealed = self.state.get("snapshotSeal")
-        expected = {"sources", "stage/host"} | ({"candidate-inputs"} if self.reviewed_candidates else set())
+        expected = set(self.snapshot_inputs())
         if not isinstance(sealed, dict) or set(sealed.get("artifacts", {})) != expected:
             raise ValueError("Resume requires a fully sealed snapshot; choose a new native build directory")
         verify_seals(self.root, sealed)
@@ -422,6 +449,8 @@ class Build:
                 raise ValueError("Resume requires a stopped snapshot created by this recipe")
             if (previous.get("inputLab") != str(self.lab) or previous.get("output") != str(self.root)
                     or previous.get("hostStage") != str(self.host_input)
+                    or previous.get("vkd3dStage") != self.specification["vkd3dStage"]
+                    or previous.get("dxmtX86", False) != self.dxmt_x86
                     or previous.get("noticeMaterials") != (str(self.notice_materials) if self.notice_materials else None)):
                 raise ValueError("Resume input/output paths differ from the saved snapshot")
             if bool(previous.get("nativeModeCandidates", False)) != self.native_mode:
@@ -445,11 +474,13 @@ class Build:
                 if sha256(WORKSPACE / data["patch"]) != expected[name]:
                     raise ValueError("Resume candidate artifact was changed after review")
             latest = {step["name"]: step["state"] for step in previous["steps"]}
-            required = {
-                "wine": (), "fex": ("wine-install", "portable-loader-link"),
-                "dxmt": ("wine-install", "portable-loader-link", "fex-build"),
-                "package": ("wine-install", "portable-loader-link", "fex-build", "dxmt-install"),
-            }[self.args.resume_from]
+            wine_steps = ("wine-install", "portable-loader-link")
+            fex_steps = ("fex-arm64ec-build", "fex-wow64-build")
+            if not any(step in latest for step in fex_steps):
+                fex_steps = ("fex-build",)  # earlier single-step receipts
+            dxmt_steps = ("dxmt-install", "dxmt-x86-install") if self.dxmt_x86 else ("dxmt-install",)
+            required = {"wine": (), "fex": wine_steps, "dxmt": wine_steps + fex_steps,
+                        "package": wine_steps + fex_steps + dxmt_steps}[self.args.resume_from]
             if any(latest.get(name) != "passed" for name in required):
                 raise ValueError("Resume phase requires earlier completed build/install steps")
             self.state = previous
@@ -464,7 +495,7 @@ class Build:
             return
         if self.root.exists():
             raise ValueError("Choose a new native build directory; existing snapshots are preserved")
-        if any(self.root.is_relative_to(path.resolve()) for path in (self.lab, self.tools, self.host_input)):
+        if any(self.root.is_relative_to(path.resolve()) for path in (self.lab, self.tools, self.host_input, self.graphics_input) if path):
             raise ValueError("Build output may not overlap read-only input trees")
         self.root.parent.mkdir(parents=True, exist_ok=True)
         self.root.mkdir()
@@ -513,6 +544,7 @@ class Build:
                 raise ValueError("Source changed during snapshot copying: " + name)
             self.state["inputRevisions"][name]["baselineTreeSHA256"] = baseline
         shutil.copytree(self.host_input, self.stage / "host", symlinks=False)
+        self.snapshot_graphics()
         if self.args.seed_wine_cache:
             destination = self.build / "wine-arm64"
             self.run("seed-wine-cache", ["/bin/cp", "-cR", "-P", self.lab / "build/wine-arm64", destination], timeout=600)
@@ -536,8 +568,7 @@ class Build:
         self.apply_candidates(frozen)
         if self.reviewed_candidates:
             self.verify_native_candidates()
-        self.state["snapshotSeal"] = seal_paths(self.root, ("sources", "stage/host", "candidate-inputs")
-                                                if self.reviewed_candidates else ("sources", "stage/host"))
+        self.state["snapshotSeal"] = seal_paths(self.root, self.snapshot_inputs())
         self.state["compileInputSeals"] = self.compile_inputs()
         self.record()
 
@@ -619,12 +650,15 @@ class Build:
             "        arguments += ['--target=air64-apple-macos14.0']\n" +
             "os.execv(binary, [binary, *arguments])\n")
         metal_command = f"xcrun = {[sys.executable, str(metal_driver)]!r}\n"
-        cross.write_text("[binaries]\n" + "\n".join(f"{key} = '{self.mingw / ('arm64ec-w64-mingw32-' + value)}'"
-            for key, value in (("c", "clang"), ("cpp", "clang++"), ("ar", "ar"), ("strip", "strip"), ("windres", "windres"))) +
-            "\n" + metal_command + "[built-in options]\nc_link_args = ['-Wl,--section-alignment=16384', '-static']\n"
-            "cpp_link_args = ['-Wl,--section-alignment=16384', '-static']\n"
-            "[properties]\nneeds_exe_wrapper = true\n[host_machine]\nsystem = 'windows'\n"
-            "cpu_family = 'aarch64'\ncpu = 'aarch64'\nendian = 'little'\n")
+        def write_cross(path, triple, family, cpu):
+            binaries = [("c", "clang"), ("cpp", "clang++"), ("ar", "ar"), ("strip", "strip"), ("windres", "windres")]
+            path.write_text("[binaries]\n" + "\n".join(
+                f"{key} = '{self.mingw / (triple + '-w64-mingw32-' + value)}'" for key, value in binaries) +
+                "\n" + metal_command + "[built-in options]\nc_link_args = ['-Wl,--section-alignment=16384', '-static']\n"
+                "cpp_link_args = ['-Wl,--section-alignment=16384', '-static']\n"
+                "[properties]\nneeds_exe_wrapper = true\n[host_machine]\nsystem = 'windows'\n"
+                f"cpu_family = '{family}'\ncpu = '{cpu}'\nendian = 'little'\n")
+        write_cross(cross, "arm64ec", "aarch64", "aarch64")
         native = self.root / "dxmt-native.txt"
         native.write_text("[binaries]\nc = '/usr/bin/clang'\ncpp = '/usr/bin/clang++'\n" + metal_command +
             "[built-in options]\n" + "\n".join(f"{name} = {arguments!r}" for name, arguments in (
@@ -635,13 +669,21 @@ class Build:
         meson_environment = dict(self.environment, SDKROOT=sdk, MACOSX_DEPLOYMENT_TARGET="14.0",
             PYTHONPATH=str(self.tools / "lib/python3.9/site-packages"), CFLAGS="", CXXFLAGS="", OBJCFLAGS="", LDFLAGS="")
         meson = [sys.executable, "-m", "mesonbuild.mesonmain"]
-        dxmt = self.build / "dxmt-arm64ec"
-        self.run("dxmt-configure", [*meson, "setup", *( ["--wipe"] if dxmt.exists() else []),
-            dxmt, self.source / "dxmt", f"--cross-file={cross}", f"--native-file={native}",
-            "--buildtype=release", f"--prefix={self.stage / 'dxmt'}", f"-Dnative_llvm_path={self.lab / 'stage/llvm15'}",
-            f"-Dwine_build_path={wine}", "-Dwine_builtin_dll=true", "-Dpage_size=16384"], environment=meson_environment)
-        self.run("dxmt-build", [ninja, "-C", dxmt, f"-j{self.args.workers}"], environment=meson_environment, timeout=3600)
-        self.run("dxmt-install", [*meson, "install", "-C", dxmt, "--no-rebuild"], environment=meson_environment)
+        variants = [("dxmt", "dxmt-arm64ec", cross)]
+        if self.dxmt_x86:
+            cross32 = self.root / "dxmt-x86-cross.txt"
+            write_cross(cross32, "i686", "x86", "i686")
+            variants.append(("dxmt-x86", "dxmt-i686", cross32))
+        for name, build_folder, cross_file in variants:
+            dxmt = self.build / build_folder
+            self.run(name + "-configure", [*meson, "setup", *(["--wipe"] if dxmt.exists() else []),
+                dxmt, self.source / "dxmt", f"--cross-file={cross_file}", f"--native-file={native}",
+                "--buildtype=release", f"--prefix={self.stage / 'dxmt'}", f"-Dnative_llvm_path={self.lab / 'stage/llvm15'}",
+                f"-Dwine_build_path={wine}", "-Dwine_builtin_dll=true", "-Dpage_size=16384"], environment=meson_environment)
+            self.run(name + "-build", [ninja, "-C", dxmt, f"-j{self.args.workers}"], environment=meson_environment, timeout=3600)
+            self.run(name + "-install", [*meson, "install", "-C", dxmt, "--no-rebuild"], environment=meson_environment)
+        if self.dxmt_x86 and not all((self.stage / "dxmt/i386-windows" / dll).is_file() for dll in package.DXMT_DLLS):
+            raise ValueError("DXMT build did not produce all required 32-bit DLLs")
         self.seal_phase("dxmt")
 
     def portable_loader_command(self, sdk, wine):
@@ -660,6 +702,12 @@ class Build:
         package_stage = Path(tempfile.mkdtemp(prefix="package-stage-", dir=self.root))
         for name in ("wine", "dxmt", "host"):
             shutil.copytree(self.stage / name, package_stage / name, symlinks=True)
+        graphics = None
+        if self.graphics_input:
+            graphics = package_stage / "vkd3d"
+            shutil.copytree(self.stage / "vkd3d", graphics, symlinks=True)
+            if tree_digest(graphics) != self.state["snapshotSeal"]["artifacts"]["stage/vkd3d"]:
+                raise ValueError("VKD3D input changed during packaging")
         loader = package_stage / "wine-16k-standard"
         shutil.copyfile(self.build / "wine-arm64/loader/wine-16k-standard", loader)
         loader.chmod(0o755)
@@ -732,7 +780,11 @@ class Build:
             version = "0.3.1-native.4k-x18.20261012"
         elif self.additional_candidates:
             version = "0.3.1-native.x18.20261012"
-        arguments = argparse.Namespace(wine_stage=package_stage / "wine", portable_loader=loader,
+        if self.dxmt_x86:
+            version += ".dxmt32"
+        if graphics:
+            version += ".vk-" + self.state["snapshotSeal"]["artifacts"]["stage/vkd3d"][:12]
+        arguments = argparse.Namespace(wine_stage=package_stage / "wine", portable_loader=loader, vkd3d_stage=graphics,
             fex_dll=self.build / "fex-arm64ec/Bin/libarm64ecfex.dll", dxmt_stage=package_stage / "dxmt",
             host_stage=package_stage / "host", output=self.root / "provider",
             wow64_fex_dll=self.build / "fex-wow64/Bin/libwow64fex.dll",
@@ -741,6 +793,8 @@ class Build:
         self.state["activePhase"] = "provider-inspection"
         self.record()
         inspected = package.inspect_inputs(arguments)
+        if graphics and "vkd3d-d3d12-metal" not in inspected["manifest"]["graphicsCapabilities"]:
+            raise ValueError("The VKD3D stage requires a host stage with KosmicKrisp and Wine Vulkan support")
         inspected["manifest"]["licenseRelativePaths"] = license_paths
         if self.reviewed_candidates:
             evidence = {"sourceCandidates": self.state["sourceCandidates"]}
@@ -782,6 +836,8 @@ def main():
     parser.add_argument("--resume-from", choices=("wine", "fex", "dxmt", "package"), default="wine",
                         help="First phase to repeat; requires verified earlier steps in the same stopped snapshot")
     parser.add_argument("--input-lab", type=Path, default=WORKSPACE / "work/gamebridge-wine-fex")
+    parser.add_argument("--dxmt-x86", action="store_true", help="Also build DXMT for 32-bit Windows/WoW64")
+    parser.add_argument("--vkd3d-stage", type=Path, help="Local VKD3D-Proton and DXVK stage for a Vulkan-enabled provider")
     parser.add_argument("--host-stage", type=Path, help="Verified existing host libraries; copied into the isolated build")
     parser.add_argument("--notice-materials", type=Path, help="Inventoried offline notices; copied into the private provider, without a source-closure claim")
     parser.add_argument("--output-dir", type=Path, default=WORKSPACE / "GameBridge/.build-artifacts/native-provider-build")

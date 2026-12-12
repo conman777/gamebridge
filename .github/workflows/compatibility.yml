@@ -1,0 +1,68 @@
+name: Mac compatibility checks
+on:
+  push:
+    branches: [development/windows-compatibility]
+    paths:
+      - 'GameBridge/**'
+      - '.github/workflows/compatibility.yml'
+permissions:
+  contents: read
+defaults:
+  run:
+    working-directory: GameBridge
+concurrency:
+  group: mac-compatibility
+  cancel-in-progress: true
+jobs:
+  offline:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Swift, Python and passive CLI checks
+        run: python3 Tools/verify-offline.py --run
+  windows:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Host and diagnostic
+        run: |
+          sw_vers
+          uname -m
+          sysctl -n hw.pagesize
+          swift build --product gamebridge-check
+      - name: Fetch and check the published engine and compiler
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fLsS --retry 3 --max-time 300 -o alpha.zip https://github.com/conman777/gamebridge/releases/download/v0.3.0-alpha.1/GameBridge-0.3.0-alpha.1-arm64.zip
+          echo "9f32e5021e1cfe1e2b468fbd1b2c0d5ef6e7793bc9e8899b9644d0f73544ddf3  alpha.zip" | shasum -a 256 -c -
+          ditto -x -k alpha.zip alpha
+          provider="$RUNNER_TEMP/alpha/GameBridge.app/Contents/Resources/Providers/native-wine-fex-dxmt"
+          echo "PROVIDER=$provider" >> "$GITHUB_ENV"
+          curl -fLsS --retry 3 --max-time 180 -o llvm-mingw.tar.xz https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/llvm-mingw-20261202-ucrt-macos-universal.tar.xz
+          echo "cbf33e0d169989c45f250c01e22f6db85471def1c53474a9b408419de2f2e4fa  llvm-mingw.tar.xz" | shasum -a 256 -c -
+          mkdir mingw
+          tar -xf llvm-mingw.tar.xz --strip-components=1 -C mingw
+      - name: Windows CPU and system calls without games or Steam
+        run: |
+          python3 Tools/compatibility-lab.py --execute --allow-experimental \
+            --check .build/debug/gamebridge-check --provider "$PROVIDER" \
+            --toolchain "$RUNNER_TEMP/mingw/bin" --output "$RUNNER_TEMP/guest" \
+            --case platform --case wow64 --passes 2
+      - name: Show only synthetic diagnostic results
+        if: always()
+        run: |
+          if test -e "$RUNNER_TEMP/guest/report.json"; then
+            cat "$RUNNER_TEMP/guest/report.json"
+            find "$RUNNER_TEMP/guest/data/logs" -type f -name '*.log' -exec tail -n 12 {} \; || true
+          fi
+      - name: Cross-compile all graphics probes
+        if: always() && env.PROVIDER != ''
+        run: |
+          python3 Tools/compatibility-lab.py --build-only --toolchain "$RUNNER_TEMP/mingw/bin" \
+            --output "$RUNNER_TEMP/graphics" || { cat "$RUNNER_TEMP/graphics/report.json"; exit 1; }

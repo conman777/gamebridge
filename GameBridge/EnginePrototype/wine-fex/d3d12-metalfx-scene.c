@@ -186,7 +186,11 @@ static int cmp_double(const void *a, const void *b) {
 
 int main(int argc, char **argv) {
     uint32_t out_w = 2560, out_h = 1440, max_frames = 180, draws = 300, post_passes = 6, quality = 102;
+#ifdef GB_BASELINE
+    int use_xess = 0;
+#else
     int use_xess = 1;
+#endif
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--width") && i+1 < argc) out_w = (uint32_t)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--height") && i+1 < argc) out_h = (uint32_t)atoi(argv[++i]);
@@ -232,7 +236,8 @@ int main(int argc, char **argv) {
     hr = IDXGIFactory4_CreateSwapChainForHwnd(fac, (IUnknown *)queue, hwnd, &scd, NULL, NULL, &sc1);
     if (FAILED(hr)) die("CreateSwapChainForHwnd", hr);
     IDXGISwapChain3 *sc = NULL;
-    IDXGISwapChain1_QueryInterface(sc1, &IID_IDXGISwapChain3, (void **)&sc);
+    hr = IDXGISwapChain1_QueryInterface(sc1, &IID_IDXGISwapChain3, (void **)&sc);
+    if (FAILED(hr)) die("IDXGISwapChain3", hr);
     IDXGISwapChain1_Release(sc1);
 
     /* Optional XeSS -> Apple MetalFX 4 Temporal Scaler */
@@ -509,7 +514,8 @@ int main(int argc, char **argv) {
             ep.resetHistory = (f == 0) ? 1 : 0;
             ep.inputWidth = in_w;
             ep.inputHeight = in_h;
-            pfn_xess_exec(xess_ctx, cl, &ep);
+            if (pfn_xess_exec(xess_ctx, cl, &ep) != 0)
+                die("xessD3D12Execute", E_FAIL);
 
             barrier_tex(cl, mfxOut, stOut, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE); stOut = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
             srvFinal = srvM_g;
@@ -533,7 +539,8 @@ int main(int argc, char **argv) {
         ID3D12GraphicsCommandList_Close(cl);
         ID3D12CommandList *lists[1] = { (ID3D12CommandList *)cl };
         ID3D12CommandQueue_ExecuteCommandLists(queue, 1, lists);
-        IDXGISwapChain3_Present(sc, 0, 0);
+        hr = IDXGISwapChain3_Present(sc, 0, 0);
+        if (FAILED(hr) || hr == DXGI_STATUS_OCCLUDED) die("Present", hr);
 
         cur_fv++;
         ID3D12CommandQueue_Signal(queue, fence, cur_fv);

@@ -2,7 +2,9 @@
 
 A native SwiftUI library for genuine Steam games, with independent Wine engine providers and experimental Wine/FEX/DXMT integration. The app starts with Steam and game execution disabled. Adding a game never establishes installation, ownership or compatibility.
 
-The October implementation adds a 24-game starter catalogue, general Steam installation discovery, editable profiles, recoverable local data, transactional runtime installation, durable launcher receipts and clean release packaging. See [implementation status](IMPLEMENTATION-STATUS.md), the [completion plan](COMPLETION-PLAN.md), [catalogue sources](CATALOG-SOURCES.md) and [release instructions](RELEASE.md) for evidence and remaining gates. Native Steam rendering, gameplay, performance and macOS 28 compatibility remain unverified.
+See [Windows compatibility work in progress](COMPATIBILITY.md) for launch previews, standalone programs, local rules and the deferred test plan.
+
+The October implementation added a 24-game starter catalogue, general Steam installation discovery, editable profiles, recoverable local data, transactional runtime installation, durable launcher receipts and clean release packaging. See [implementation status](IMPLEMENTATION-STATUS.md), the [completion plan](COMPLETION-PLAN.md), [catalogue sources](CATALOG-SOURCES.md) and [release instructions](RELEASE.md) for evidence and remaining gates. Native Steam rendering, gameplay, performance and macOS 28 compatibility remain unverified.
 
 ## Product requirement: multiple games
 

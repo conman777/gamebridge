@@ -120,6 +120,31 @@ class NativeBuildRecipeTests(unittest.TestCase):
         self.assertEqual(before, sorted(path.relative_to(self.workspace).as_posix() for path in self.workspace.rglob("*")))
         self.command.assert_not_called()
 
+    def test_extended_graphics_inputs_are_sealed_in_the_isolated_snapshot(self):
+        source = self.lab / "external/vkd3d"
+        self.file(source / "aarch64-windows/dxgi.dll", b"fixture")
+        build = self.owned(vkd3d_stage=source, dxmt_x86=True, resume_from="package")
+        build.snapshot_graphics()
+        build.state["snapshotSeal"] = seal_paths(build.root, build.snapshot_inputs())
+        build.state["steps"] = [{"name": name, "state": "passed"} for name in
+                                ("wine-install", "portable-loader-link", "fex-arm64ec-build",
+                                 "fex-wow64-build", "dxmt-install", "dxmt-x86-install")]
+        native.save(build.root / "build-state.json", build.state)
+        (source / "aarch64-windows/dxgi.dll").write_bytes(b"later input")
+        build.verify_snapshot()
+        (build.stage / "vkd3d/aarch64-windows/dxgi.dll").write_bytes(b"edited copy")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.resume(build)
+        self.assert_no_build_commands()
+
+    def test_resume_requires_both_fex_variants_when_separate(self):
+        build = self.owned(resume_from="package")
+        build.state["steps"].append({"name": "fex-arm64ec-build", "state": "passed"})
+        native.save(build.root / "build-state.json", build.state)
+        with self.assertRaisesRegex(ValueError, "earlier completed"):
+            self.resume(build)
+        self.assert_no_build_commands()
+
     def test_fresh_build_refuses_existing_output_without_overwriting_it(self):
         self.output.mkdir()
         marker = self.output / "preserve"

@@ -214,22 +214,34 @@ def validate_manifest(manifest):
     targets = set()
     prefix_components = manifest.get('prefixComponents', [])
     if not isinstance(prefix_components, list): raise ReleaseError('prefixComponents must be an array')
+    dxmt32 = ('d3d11.dll', 'dxgi.dll', 'd3d10core.dll', 'winemetal.dll')
     for entry in prefix_components:
         if not isinstance(entry, dict): raise ReleaseError('Invalid prefix component')
         source, target = entry.get('sourcePath'), entry.get('targetPath')
         relative_path(source); relative_path(target)
-        if (source not in indexed or not target.startswith('drive_c/windows/system32/')
+        graphics32 = any(source == backend + '/i386-windows/' + dll and target == 'drive_c/windows/syswow64/' + dll
+                         for backend, names in (('vkd3d', ('d3d8.dll', 'd3d9.dll')), ('dxmt', dxmt32)) for dll in names)
+        if (source not in indexed or not (graphics32 or target.startswith('drive_c/windows/system32/'))
                 or len(target.split('/')) != 4 or not target.lower().endswith('.dll') or target.lower() in targets):
             raise ReleaseError('Invalid/duplicate prefix component mapping')
         targets.add(target.lower())
     registry_entries = manifest.get('registryEntries', [])
     if not isinstance(registry_entries, list): raise ReleaseError('registryEntries must be an array')
     for entry in registry_entries:
-        if (not isinstance(entry, dict) or entry.get('key') != r'HKLM\Software\Microsoft\Wow64\amd64'
+        translators = {r'HKLM\Software\Microsoft\Wow64\amd64': 'libarm64ecfex.dll',
+                       r'HKLM\Software\Microsoft\Wow64\x86': 'libwow64fex.dll'}
+        if (not isinstance(entry, dict) or not isinstance(entry.get('key'), str) or entry['key'] not in translators
                 or entry.get('valueName') not in (None, '') or entry.get('type') != 'REG_SZ'
-                or entry.get('value') != 'libarm64ecfex.dll'
-                or 'drive_c/windows/system32/libarm64ecfex.dll' not in targets):
+                or entry.get('value') != translators[entry['key']]
+                or 'drive_c/windows/system32/' + entry['value'] not in targets):
             raise ReleaseError('Unsupported native provider registry entry')
+    if manifest.get('id') == 'native-wine-fex-dxmt':
+        required = {'dxmt-d3d10-metal-x86': dxmt32, 'dxmt-d3d11-metal-x86': dxmt32,
+                    'dxvk-d3d8-metal-x86': ('d3d8.dll', 'd3d9.dll'), 'dxvk-d3d9-metal-x86': ('d3d9.dll',)}
+        for capability, names in required.items():
+            if capability in capabilities and (not any(item['value'] == 'libwow64fex.dll' for item in registry_entries)
+                    or any('drive_c/windows/syswow64/' + dll not in targets for dll in names)):
+                raise ReleaseError('Missing 32-bit components for ' + capability)
     source = manifest.get('sourceURL')
     if source is not None:
         if not isinstance(source, str): raise ReleaseError('Provider sourceURL must use HTTPS')

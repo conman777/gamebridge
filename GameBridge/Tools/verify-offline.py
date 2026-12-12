@@ -31,9 +31,12 @@ PYTHON_SUITES = {
         "test_build_snapshot", "test_build_native_provider", "test_build_native_host",
         "test_build_fixture", "test_packaged_native_acceptance",
     ],
-    "EnginePrototype/loader": ["test_build_platform"],
-    "Tools": ["test_analyze_mvk_trace", "test_record_session", "test_scheduler_trial", "test_passive_cli", "test_verify_offline"],
+    "Tools": ["test_compatibility_lab", "test_analyze_mvk_trace", "test_record_session", "test_scheduler_trial", "test_passive_cli", "test_verify_offline"],
 }
+
+# The optional loader development snapshot is not part of the launcher checkout.
+if (PROJECT / "EnginePrototype/loader/build-platform.py").is_file():
+    PYTHON_SUITES["EnginePrototype/loader"] = ["test_build_platform"]
 
 
 def timestamp():
