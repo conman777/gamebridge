@@ -47,7 +47,7 @@ manifest = json.loads((provider/'provider.json').read_text())
 env.update(manifest['environment'])
 env.update({key:':'.join(str(provider / piece) for piece in values)
             for key, values in manifest['relativeEnvironment'].items()})
-env.update(WINEPREFIX=str(prefix), PATH='/usr/bin:/bin:/usr/sbin:/sbin', WINEDEBUG='-all,err+module',
+env.update(WINEPREFIX=str(prefix), PATH='/usr/bin:/bin:/usr/sbin:/sbin', WINEDEBUG='-all,err+module,warn+module',
            WINEDLLPATH=str(scratch/'dxmt')+':'+str(provider/'wine/lib/wine'),
            FEX_HOSTFEATURES='disableafp', FEX_VECTORTSOENABLED='0', FEX_MEMCPYSETTSOENABLED='0',
            FEX_HALFBARRIERTSOENABLED='1', FEX_X87REDUCEDPRECISION='1')
@@ -89,7 +89,10 @@ for mode, change in settings.items():
     for library in ('Foundation','Metal','MetalFX','CoreFoundation','QuartzCore','ColorSync','Cocoa','CoreGraphics'):
         opts.extend(['-framework',library])
     subprocess.run(opts, check=True)
-    subprocess.run(['install_name_tool', '-id', '@loader_path/winemetal.so', '-change', '@loader_path/winemetal.so', '@loader_path/airconv.so', binary], check=True)
+    subprocess.run(['install_name_tool', '-id', '@loader_path/winemetal.so', '-change', '@loader_path/winemetal.so', '@loader_path/airconv.so',
+                    '-change', '@loader_path/winemac.so', '@loader_path/../../wine/lib/wine/aarch64-unix/winemac.so',
+                    '-change', '@loader_path/ntdll.so', '@loader_path/../../wine/lib/wine/aarch64-unix/ntdll.so',
+                    binary], check=True)
     subprocess.run(['codesign', '--force', '--sign', '-', '--timestamp=none', binary], check=True)
     if mode == 'reference':
         subprocess.run(['otool', '-L', binary], check=True)
