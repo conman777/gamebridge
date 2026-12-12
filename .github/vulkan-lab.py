@@ -18,15 +18,6 @@ def main():
     tools = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'GameBridge/Tools/compatibility-lab.py'))
     wine = root / 'Wine Staging.app/Contents/Resources/wine/bin/wine'
     legacy = ['present8-x86', 'present9-x86', 'present9']
-    for case in legacy:
-        bits = 32 if case.endswith('-x86') else 64
-        cpu = 'i686' if bits == 32 else 'x86_64'
-        api = '8' if case.startswith('present8') else '9'
-        flags = ['-DGB_DX' + api, '-ld3d' + api, '-luser32']
-        tools['CASES'][case] = (cpu, 'legacy-window.c', 'automatic', flags, f'PASS present dx{api} bits={bits} frames=4 pixels=24576')
-        subprocess.run([root / 'mingw/bin' / (cpu + '-w64-mingw32-clang'), '-O2', '-Wall',
-                        Path(__file__).with_name('legacy-window.c'), *flags, '-o', root / 'programs' / (case + '.exe')],
-                       check=True, timeout=60)
     common = ['dx10', 'dx10-x86', 'readback11', 'readback11-x86', 'present11', 'present11-x86']
     variants = {
         'wined3d': ['wine-vulkan', 'wine-vulkan-x86'] + legacy + common,

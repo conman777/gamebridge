@@ -15,6 +15,61 @@ final class RuntimeTests: XCTestCase {
         XCTAssertThrowsError(try CommandPlan.game(paths, profile: .cs2))
         XCTAssertThrowsError(try CommandPlan.game(paths, profile: .cs2, install: true))
     }
+    func testInterruptedDownloadRetriesOnlyOnceAndPublishesOnlyVerifiedBytes() async throws {
+        let root = try temporaryPaths().root
+        let cached = root.appendingPathComponent("steam cache")
+        try Data("old".utf8).write(to: cached)
+        var attempts = [URL]()
+        try await Download.stageDownload(to: cached, expectedHash: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") { file in
+            XCTAssertEqual(try Data(contentsOf: cached), Data("old".utf8))
+            if let abandoned = attempts.first {
+                XCTAssertFalse(FileManager.default.fileExists(atPath: abandoned.path))
+                XCTAssertNotEqual(abandoned, file)
+            }
+            attempts.append(file)
+            if attempts.count == 1 {
+                try Data("partial".utf8).write(to: file)
+                throw URLError(.networkConnectionLost)
+            }
+            try Data("abc".utf8).write(to: file)
+        }
+        XCTAssertEqual(attempts.count, 2)
+        XCTAssertEqual(try Data(contentsOf: cached), Data("abc".utf8))
+        XCTAssertTrue(attempts.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+        try await Download.fetch(URL(string: "https://example.invalid/never-requested")!, to: cached,
+                                 expectedHash: Download.sha256(cached))
+    }
+    func testDownloadKeepsOldFileAndOriginalErrorWhenStagingFails() async throws {
+        let root = try temporaryPaths().root
+        let cached = root.appendingPathComponent("steam cache")
+        try Data("old".utf8).write(to: cached)
+        for failure in ["checksum", "cancelled", "missing", "offline"] {
+            var attempts = 0
+            do {
+                try await Download.stageDownload(to: cached, expectedHash: String(repeating: "a", count: 64)) { file in
+                    attempts += 1
+                    if failure == "missing" { throw CocoaError(.fileReadNoSuchFile) }
+                    if failure == "offline" { throw URLError(.timedOut) }
+                    try Data("incomplete".utf8).write(to: file)
+                    if failure == "cancelled" { throw CancellationError() }
+                }
+                XCTFail("Expected the transfer to fail")
+            } catch let error as BridgeError {
+                XCTAssertEqual(failure, "checksum")
+                XCTAssertTrue(error.message.contains("checksum"))
+            } catch is CancellationError { XCTAssertEqual(failure, "cancelled") }
+            catch let error as CocoaError {
+                XCTAssertEqual(failure, "missing")
+                XCTAssertEqual(error.code, .fileReadNoSuchFile)
+            } catch let error as URLError {
+                XCTAssertEqual(failure, "offline")
+                XCTAssertEqual(error.code, .timedOut)
+            }
+            XCTAssertEqual(attempts, failure == "offline" ? 2 : 1)
+            XCTAssertEqual(try Data(contentsOf: cached), Data("old".utf8))
+            XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: root.path).contains { $0.hasPrefix(".download-") })
+        }
+    }
     func testChecksumsUseBoundedRegularFilesAndRejectRedirectedInputs() throws {
         let paths = try temporaryPaths()
         let file = paths.root.appendingPathComponent("checksum fixture")

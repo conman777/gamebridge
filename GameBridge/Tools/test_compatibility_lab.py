@@ -66,6 +66,11 @@ class CompatibilityLabTests(unittest.TestCase):
         present = "PASS present dx11 bits=64 frames=4"
         self.assertEqual(lab.read_metrics("present11", present)["frames"], 4)
         dx12 = "PASS present dx12 bits=64 frames=4 pixels=61440"
+        older = "PASS present dx9 bits=32 frames=4 pixels=24576"
+        self.assertEqual(lab.read_metrics("present9-x86", older), {"frames": 4, "pixels": 24576})
+        for case in ["present8-x86", "present9", "dx9", "present11-x86"]:
+            with self.assertRaises(ValueError):
+                lab.read_metrics(case, older)
         self.assertEqual(lab.read_metrics("present12", dx12), {"frames": 4, "pixels": 61440})
         for invalid in [present, dx12.replace("61440", "61439"), dx12 + "0"]:
             with self.assertRaises(ValueError):

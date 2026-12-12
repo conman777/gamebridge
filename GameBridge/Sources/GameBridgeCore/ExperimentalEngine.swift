@@ -14,7 +14,8 @@ public enum ExperimentalEngine {
     private static let original = "68a705a29f7b869b6023222bb988bdfb4cb69cb2bf09b2844c070b7892ae4bdc"
     static let metalDriver = "dxmt/aarch64-unix/winemetal.so"
     static let originalMetal = "dxmt/aarch64-unix/airconv.so"
-    static let replacements = ["wine/bin/wineserver", metalDriver] +
+    static let viewportDriver = "mullion/viewport.so"
+    static let replacements = ["wine/bin/wineserver", metalDriver, viewportDriver] +
         ["ntdll.so", "win32u.so", "winemac.so", "winevulkan.so"].map { "wine/lib/wine/aarch64-unix/" + $0 }
 
     /// Only the limited macOS 15 virtual GPU reproduced the stale table.
@@ -51,7 +52,7 @@ public enum ExperimentalEngine {
 
     public static func graphicsWarning(_ providerID: String, on host: EngineHost = .current) -> String? {
         guard [metalID, legacyID].contains(providerID), host.appleFamily7 == false else { return nil }
-        return "This GPU may lack Metal mesh commands. For 64-bit DirectX 10 or 11, try FEX + DXMT."
+        return "Games that require mesh shaders need a compatible GPU. For 64-bit DirectX 10 or 11, try FEX + DXMT."
     }
 
     public static func installationIssue(_ providerID: String, on host: EngineHost = .current) -> String? {
@@ -99,6 +100,7 @@ public enum ExperimentalEngine {
         defer { try? fm.removeItem(at: stage) }
         let provider = stage.appendingPathComponent("provider")
         let legacy = providerID == legacyID
+        let host = providerID == id ? nil : try verifiedHost(at: hostFiles)
         if legacy {
             let support = try RosettaSupport(contents: contents)
             let wine = stage.appendingPathComponent("staging")
@@ -110,7 +112,6 @@ public enum ExperimentalEngine {
                             to: provider.appendingPathComponent("wine"))
             try await support.install(at: stage, provider: provider, progress: progress)
         } else {
-            let host = providerID == id ? nil : try verifiedHost(at: hostFiles)
             let original = try await alpha(in: stage, root: root, progress: progress)
             if var host {
                 progress(.init(phase: "Preparing a compatible Wine host…"))
@@ -122,6 +123,9 @@ public enum ExperimentalEngine {
         }
         if providerID == metalID || legacy {
             try await DirectMetal.install(at: stage, provider: provider, rosetta: legacy, progress: progress)
+            if EngineHost.current.appleFamily7 == false, let alternate = host?[viewportDriver] {
+                try DirectMetal.installViewport(alternate, at: provider, rosetta: legacy)
+            }
         }
         progress(.init(phase: "Verifying engine files…"))
         if providerID != id {
@@ -251,12 +255,13 @@ public enum ExperimentalEngine {
         } else {
             prefix += DirectMetal.libraries(rosetta: legacy)
         }
+        let suffix = components.contains { $0.path == DirectMetal.compiler(rosetta: legacy) } ? ".viewport" : ""
         let version: String
         switch providerID {
-        case legacyID: version = "11.18-mullion.0.5"
+        case legacyID: version = "11.18-mullion.0.5" + suffix
         case compatID:
             version = components.contains { $0.path == originalMetal } ? "0.3.19-compat.dxmt.rebind" : "0.3.19-compat.dxmt"
-        case metalID: version = "0.3.19-mullion.0.5"
+        case metalID: version = "0.3.19-mullion.0.5" + suffix
         default: throw BridgeError("Unsupported managed engine.")
         }
         return try EngineProviderManifest(id: providerID, name: name(providerID), version: version,
@@ -264,7 +269,8 @@ public enum ExperimentalEngine {
             rosettaRequired: legacy, wineRelativePath: "wine/bin/wine", wineserverRelativePath: "wine/bin/wineserver",
             components: components, sourceURL: "https://github.com/conman777/gamebridge/tree/development/windows-compatibility",
             licenseRelativePaths: licenses, experimental: true, environment: environment, relativeEnvironment: relatives,
-            graphicsCapabilities: dxmt ? ["dxmt-d3d10-metal", "dxmt-d3d11-metal"] : DirectMetal.capabilities(rosetta: legacy),
+            graphicsCapabilities: dxmt ? ["dxmt-d3d10-metal", "dxmt-d3d11-metal", GameRenderer.ddraw.capability]
+                                       : DirectMetal.capabilities(rosetta: legacy),
             prefixComponents: prefix, registryEntries: registry).validated()
     }
 }

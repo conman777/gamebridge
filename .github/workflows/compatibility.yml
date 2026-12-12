@@ -40,13 +40,17 @@ jobs:
           path: ${{ runner.temp }}/Interface/*.png
           retention-days: 3
           if-no-files-found: error
-  packaged-macos-15:
+  packaged-macos:
     needs: windows
-    runs-on: macos-15
+    runs-on: ${{ matrix.system }}
     strategy:
       fail-fast: false
       matrix:
+        system: [macos-15]
         engine: [wine-rosetta-mullion, native-wine-fex-compat, native-wine-fex-mullion]
+        include:
+          - system: macos-26
+            engine: wine-rosetta-mullion
     env:
       ENGINE_ID: ${{ matrix.engine }}
     timeout-minutes: 18
@@ -58,7 +62,7 @@ jobs:
         with:
           name: experimental-arm64
           path: ${{ runner.temp }}/release
-      - name: Verify the downloadable app on macOS 15
+      - name: Verify the downloadable app on the target Mac
         run: |
           sw_vers
           if [[ "$ENGINE_ID" == wine-rosetta-* ]]; then /usr/bin/arch -x86_64 /usr/bin/uname -m; fi
@@ -78,6 +82,28 @@ jobs:
       - name: Run the packaged Windows checks without Steam
         run: |
           bash Tools/check-packaged-engine.sh "$RUNNER_TEMP/legacy" "$PROVIDER"
+      - name: Verify per-game DirectDraw settings and guest architecture
+        run: |
+          names=(ddraw)
+          if [[ "$ENGINE_ID" == wine-rosetta-* ]]; then names+=(ddraw-x86); fi
+          for probe in "${names[@]}"; do
+            program="$APP/Contents/Resources/Diagnostics/$probe.exe"
+            "$CHECK" inspect-exe "$program" "$RUNNER_TEMP/legacy" --provider-root "$PROVIDER" > "$RUNNER_TEMP/auto-$probe.json"
+            "$CHECK" inspect-exe "$program" "$RUNNER_TEMP/legacy" --provider-root "$PROVIDER" --renderer ddraw > "$RUNNER_TEMP/$probe.json"
+            python3 - "$RUNNER_TEMP" "$probe" <<'PY'
+          import json, sys
+          from pathlib import Path
+          root, probe = Path(sys.argv[1]), sys.argv[2]
+          auto = json.loads((root / ('auto-' + probe + '.json')).read_text())['compatibilityPlan']
+          forced = json.loads((root / (probe + '.json')).read_text())['compatibilityPlan']
+          target = 'wined3d-ddraw-gdi' + ('-x86' if probe.endswith('-x86') else '')
+          if auto['renderer'] != 'automatic' or not any('DirectDraw 2D' in warning for warning in auto['warnings']):
+              raise SystemExit('The preview should offer DirectDraw without switching automatically')
+          if forced['blockers'] or forced['backend'] != target:
+              raise SystemExit('The requested DirectDraw route was unavailable')
+          print(probe, target)
+          PY
+          done
       - name: Verify graphics routing from actual Windows imports
         if: startsWith(matrix.engine, 'wine-rosetta-')
         run: |
@@ -140,7 +166,12 @@ jobs:
         run: |
           curl -fLsS --retry 3 --max-time 90 --max-filesize 2600000 -o "$RUNNER_TEMP/zstd.tar.gz" https://github.com/meta/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz
           curl -fLsS --retry 3 --max-time 60 --max-filesize 700000 -o "$RUNNER_TEMP/dxmt.tar.gz" https://codeload.github.com/3Shain/dxmt/tar.gz/589adb780354b461645b29999cefaf533594ee99
+          curl -fLsS --retry 3 --max-time 90 --max-filesize 4400000 -o "$RUNNER_TEMP/mullion-source.tar.gz" https://codeload.github.com/dttdrv/mullion/tar.gz/7cbbb5ef3246db07abd76193c4a0c7e357055ae5
+          curl -fLsS --retry 3 --max-time 180 --max-filesize 50000000 -o "$RUNNER_TEMP/mullion.tar.gz" https://github.com/dttdrv/mullion/releases/download/v0.5/mullion-v0.5.tar.gz
+          curl -fLsS --retry 3 --max-time 240 --max-filesize 230000000 -o "$RUNNER_TEMP/wine-intel.tar.xz" https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.18/wine-staging-11.18-macos-x64.tar.xz
           python3 Release/package_experimental.py --zstd-archive "$RUNNER_TEMP/zstd.tar.gz" \
+            --mullion-source "$RUNNER_TEMP/mullion-source.tar.gz" --mullion-release "$RUNNER_TEMP/mullion.tar.gz" \
+            --intel-wine "$RUNNER_TEMP/wine-intel.tar.xz" \
             --dxmt-archive "$RUNNER_TEMP/dxmt.tar.gz" --alpha-provider "$PROVIDER" \
             --host-build "$RUNNER_TEMP/compat" --toolchain "$RUNNER_TEMP/mingw/bin" --wine-archive "$RUNNER_TEMP/wine.tar.gz"
           cd dist/experimental

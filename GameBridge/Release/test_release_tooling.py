@@ -33,6 +33,7 @@ from update_metadata import PUBLIC_DER_PREFIX
 from build_decoder import SOURCE_SHA256 as ZSTD_SHA256, build as build_decoder
 from validate_artifact import validate, validate_rosetta_tools
 import build_dxmt
+import build_mullion
 
 
 class ReleaseTests(unittest.TestCase):
@@ -49,6 +50,33 @@ class ReleaseTests(unittest.TestCase):
                 build_decoder(source, self.root / 'gamebridge-unpack')
             archive.assert_not_called()
             child.assert_not_called()
+
+    def test_mullion_checks_source_before_extracting_or_compiling(self):
+        source = self.root / 'mullion.tar.gz'
+        source.write_bytes(b'changed')
+        with patch('subprocess.run') as compiler, patch('tarfile.open') as archive:
+            with self.assertRaisesRegex(ValueError, 'Wrong build input checksum'):
+                build_mullion.prepare(source, self.root)
+            archive.assert_not_called()
+            compiler.assert_not_called()
+
+    def test_mullion_extracts_only_expected_regular_files(self):
+        source = self.root / 'input.tar.gz'
+        output = self.root / 'chosen'
+        with tarfile.open(source, 'w:gz') as archive:
+            header = tarfile.TarInfo('./library')
+            header.size = 4
+            archive.addfile(header, io.BytesIO(b'file'))
+            link = tarfile.TarInfo('redirect')
+            link.type = tarfile.SYMTYPE
+            link.linkname = '../outside'
+            archive.addfile(link)
+        for path, size in [('redirect', 4), ('library', 3), ('missing', 4)]:
+            with self.assertRaises(ValueError):
+                build_mullion.select(source, {path: output}, size)
+            self.assertFalse(output.exists())
+        build_mullion.select(source, {'library': output}, 4)
+        self.assertEqual(output.read_bytes(), b'file')
 
     def test_dxmt_requires_pinned_source_and_compiler_before_building(self):
         source = self.root / 'dxmt.tar.gz'

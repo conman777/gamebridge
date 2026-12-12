@@ -40,18 +40,12 @@ public struct EngineCheckReport: Codable, Sendable {
     func testedAlternative(renderer: GameRenderer, architecture: WindowsExecutable.Architecture?,
                            among reports: [EngineCheckReport]) -> String? {
         guard architecture == .x86 || architecture == .x64 else { return nil }
-        let x86 = architecture == .x86
-        let required: [EngineCheckProbe]
-        switch renderer {
-        case .dx8 where x86: required = [.wow64, .dx8]
-        case .dx9: required = x86 ? [.wow64, .dx9] : [.platform, .dx9x64]
-        case .dx11: required = x86 ? [.wow64, .readback11x86, .present11x86] : [.platform, .readback11, .present11]
-        case .dx12 where !x86: required = [.platform, .readback12, .present12]
-        default: return nil
-        }
+        let graphics = EngineCheckProbe.graphics(renderer, architecture: architecture)
+        guard let final = graphics.last, final.isDirectDraw || final.pixelPrerequisite != nil else { return nil }
+        let required: [EngineCheckProbe] = [architecture == .x86 ? .wow64 : .platform] + graphics
         return reports.first { other in
             guard other.provider != provider, other.macOS == macOS, other.schemaVersion == schemaVersion,
-                  !other.gameplayVerified, other.metalDeviceAvailable else { return false }
+                  !other.gameplayVerified, final.isDirectDraw || other.metalDeviceAvailable else { return false }
             let selected = EngineCheckProbe.selected(for: other.provider)
             return required.allSatisfy { probe in
                 selected.contains(probe) && other.checks.first { $0.id == probe.rawValue }?.state == .passed
@@ -61,25 +55,12 @@ public struct EngineCheckReport: Codable, Sendable {
 
     func warning(renderer: GameRenderer, architecture: WindowsExecutable.Architecture?) -> String? {
         guard architecture != .arm64, architecture != .arm64ec else { return nil }
-        let x86 = architecture == .x86
         func check(_ probe: EngineCheckProbe) -> Entry? { checks.first { $0.id == probe.rawValue } }
         if let architecture, let cpu = check(architecture == .x86 ? .wow64 : .platform), cpu.state != .passed {
             return "\(cpu.title) did not pass the engine check. \(cpu.detail)"
         }
-        let probe: EngineCheckProbe
-        switch renderer {
-        case .dx8 where x86: probe = .dx8
-        case .dx9 where architecture != nil: probe = x86 ? .dx9 : .dx9x64
-        case .vulkan where architecture != nil: probe = x86 ? .vulkanx86 : .vulkan
-        case .dx10 where architecture != nil: probe = x86 ? .dx10x86 : .dx10
-        case .dx11 where architecture != nil: probe = x86 ? .readback11x86 : .readback11
-        case .dx12 where !x86: probe = .readback12
-        default: return nil
-        }
-        var result = check(probe)
-        if renderer == .dx11, result?.state == .passed { result = check(x86 ? .present11x86 : .present11) }
-        if renderer == .dx12, result?.state == .passed { result = check(.present12) }
-        guard let result, result.state != .passed else { return nil }
+        let probes = EngineCheckProbe.graphics(renderer, architecture: architecture)
+        guard let result = probes.compactMap(check).first(where: { $0.state != .passed }) else { return nil }
         let status = result.state == .skipped ? "was skipped" : "failed"
         var message = "\(result.title) \(status) in the last engine check. \(result.detail)"
         if renderer == .dx12, check(.readback11)?.state == .passed, check(.present11)?.state == .passed, !message.contains("DirectX 11") {
@@ -97,16 +78,50 @@ public struct EngineCheckReport: Codable, Sendable {
 
 enum EngineCheckProbe: String, CaseIterable {
     case platform, wow64, modules, modules32 = "modules-x86"
+    case ddraw, ddrawx86 = "ddraw-x86"
     case vulkan = "wine-vulkan", vulkanx86 = "wine-vulkan-x86"
-    case dx8, dx9, dx9x64 = "dx9-x64", dx10, dx10x86 = "dx10-x86"
+    case dx8, present8x86 = "present8-x86"
+    case dx9, present9x86 = "present9-x86", dx9x64 = "dx9-x64", present9
+    case dx10, dx10x86 = "dx10-x86"
     case readback11, readback11x86 = "readback11-x86", present11, present11x86 = "present11-x86"
     case readback12, present12
 
     var filename: String { rawValue + ".exe" }
+    var isDirectDraw: Bool { self == .ddraw || self == .ddrawx86 }
+    var isLegacy3DWindow: Bool { self == .present8x86 || self == .present9x86 || self == .present9 }
+    var pixelPrerequisite: Self? {
+        switch self {
+        case .present8x86: return .dx8
+        case .present9x86: return .dx9
+        case .present9: return .dx9x64
+        case .present11x86: return .readback11x86
+        case .present11: return .readback11
+        case .present12: return .readback12
+        default: return nil
+        }
+    }
+
+    static func graphics(_ renderer: GameRenderer, architecture: WindowsExecutable.Architecture?) -> [Self] {
+        let x86 = architecture == .x86
+        let last: Self
+        switch renderer {
+        case .ddraw where architecture != nil: last = x86 ? .ddrawx86 : .ddraw
+        case .dx8 where x86: last = .present8x86
+        case .dx9 where architecture != nil: last = x86 ? .present9x86 : .present9
+        case .vulkan where architecture != nil: last = x86 ? .vulkanx86 : .vulkan
+        case .dx10 where architecture != nil: last = x86 ? .dx10x86 : .dx10
+        case .dx11 where architecture != nil: last = x86 ? .present11x86 : .present11
+        case .dx12 where !x86: last = .present12
+        default: return []
+        }
+        if let first = last.pixelPrerequisite { return [first, last] }
+        return [last]
+    }
+
     var is32: Bool { self == .wow64 || self == .dx8 || self == .dx9 || rawValue.hasSuffix("-x86") }
     var requiresGPU: Bool {
         switch self {
-        case .platform, .wow64, .modules, .modules32: return false
+        case .platform, .wow64, .modules, .modules32, .ddraw, .ddrawx86: return false
         default: return true
         }
     }
@@ -116,9 +131,12 @@ enum EngineCheckProbe: String, CaseIterable {
         switch self {
         case .platform, .wow64: return "Windows \(bits)"
         case .modules, .modules32: return "Metal libraries · \(bits)"
+        case .ddraw, .ddrawx86: return "DirectDraw 2D · \(bits)"
         case .vulkan, .vulkanx86: return "Vulkan device · \(bits)"
         case .dx8: return "DirectX 8 pixels · \(bits)"
+        case .present8x86: return "DirectX 8 window · \(bits)"
         case .dx9, .dx9x64: return "DirectX 9 pixels · \(bits)"
+        case .present9, .present9x86: return "DirectX 9 window · \(bits)"
         case .dx10, .dx10x86: return "DirectX 10 device · \(bits)"
         case .readback11, .readback11x86: return "DirectX 11 pixels · \(bits)"
         case .present11, .present11x86: return "DirectX 11 window · \(bits)"
@@ -130,8 +148,8 @@ enum EngineCheckProbe: String, CaseIterable {
     static func selected(for provider: String) -> [Self] {
         switch provider {
         case ExperimentalEngine.legacyID: return allCases
-        case ExperimentalEngine.metalID: return [.platform, .modules, .dx10, .readback11, .present11, .readback12, .present12]
-        case ExperimentalEngine.compatID: return [.platform, .dx10, .readback11, .present11]
+        case ExperimentalEngine.metalID: return [.platform, .modules, .ddraw, .dx10, .readback11, .present11, .readback12, .present12]
+        case ExperimentalEngine.compatID: return [.platform, .ddraw, .dx10, .readback11, .present11]
         default: return []
         }
     }
@@ -162,6 +180,11 @@ enum EngineCheckProbe: String, CaseIterable {
             let api = self == .dx8 ? "dx8" : "dx9"
             if lines.contains(Substring("PASS \(api) readback bits=\(bits) pixels=4096")) {
                 return result(.passed, "All 4,096 pixels matched.")
+            }
+        case .ddraw, .ddrawx86, .present8x86, .present9x86, .present9:
+            let api = isDirectDraw ? "ddraw" : (self == .present8x86 ? "dx8" : "dx9")
+            if lines.contains(Substring("PASS present \(api) bits=\(bits) frames=4 pixels=24576")) {
+                return result(.passed, "All 24,576 pixels matched across four presented frames.")
             }
         case .dx10, .dx10x86:
             if lines.contains("PASS dx10 device") { return result(.passed, "A hardware render target is supported.") }
@@ -197,6 +220,12 @@ enum EngineCheckProbe: String, CaseIterable {
             return result(.failed, "Wine could not attach a Metal view to the Windows window.")
         }
         if log.contains("GPU_TIMEOUT") { return result(.failed, "The GPU did not finish the test frame in time.") }
+        if log.contains("Lost VkDevice") || log.contains("VK_ERROR_DEVICE_LOST") {
+            return result(.failed, "The graphics driver lost the device while drawing.")
+        }
+        if log.contains("DISPLAY_FORMAT_UNSUPPORTED") {
+            return result(.skipped, "This test requires a 32-bit display format.")
+        }
         if log.contains("SCENE_MISMATCH") { return result(.failed, "The scene was blank or its geometry or colors stopped updating.") }
         if log.contains("PIXEL_MISMATCH") { return result(.failed, "The rendered pixels did not match.") }
         for line in log.split(whereSeparator: \.isNewline)
@@ -287,7 +316,11 @@ extension BridgeService {
                     entries.append(probe.result(.skipped, "macOS reports no Metal device."))
                     continue
                 }
-                if manifest.usesMullion, probe == .present11 || probe == .present11x86,
+                if probe.isLegacy3DWindow, let device, !device.supportsFamily(.apple7) {
+                    entries.append(probe.result(.skipped, "Older 3D drawing stalled on this class of virtual GPU."))
+                    continue
+                }
+                if manifest.usesMullion, !manifest.hasViewportDriver, probe == .present11 || probe == .present11x86,
                    let device, !EngineCheckProbe.supportsMeshBytes(device) {
                     let suggestion = probe.is32 ? "32-bit windowed rendering needs a supported GPU." : "Try FEX + DXMT."
                     entries.append(probe.result(.skipped, "Metal mesh support is limited. " + suggestion))
@@ -298,13 +331,14 @@ extension BridgeService {
                     entries.append(probe.result(.skipped, "Metal cannot allocate a residency set. Try DirectX 11 if available."))
                     continue
                 }
-                if probe == .present12, entries.last(where: { $0.id == EngineCheckProbe.readback12.rawValue })?.state != .passed {
-                    entries.append(probe.result(.skipped, "The DirectX 12 pixel check did not pass."))
+                if let prerequisite = probe.pixelPrerequisite,
+                   entries.last(where: { $0.id == prerequisite.rawValue })?.state != .passed {
+                    entries.append(probe.result(.skipped, "The corresponding pixel check did not pass."))
                     continue
                 }
                 guard let program = programs[probe] else { throw BridgeError("A diagnostic file is missing.") }
                 progress(.init(phase: "Checking " + probe.title + "…"))
-                let wine = CommandPlan.wine(scratch, arguments: [program.path])
+                let wine = CommandPlan.wine(scratch, arguments: [program.path], directDraw2D: probe.isDirectDraw)
                 let command = CommandPlan(executable: wine.executable, arguments: wine.arguments, environment: wine.environment,
                                           activity: .runtime, workingDirectory: root)
                 do {

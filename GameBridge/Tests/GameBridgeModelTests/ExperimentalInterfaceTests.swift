@@ -51,13 +51,16 @@ final class ExperimentalInterfaceTests: XCTestCase {
                 switch probe {
                 case .readback11, .readback11x86: return probe.result(.passed, "All 153 pixels matched. Feature level 11_1.")
                 case .readback12: return probe.result(.failed, "The rendered pixels did not match.")
-                case .dx10, .dx10x86: return probe.result(.skipped, "macOS reports no Metal device.")
+                case .present12: return probe.result(.skipped, "The corresponding pixel check did not pass.")
+                case .present11, .present11x86: return probe.result(.passed, "Presented four frames with changing geometry and colors.")
+                case .ddraw, .ddrawx86, .present8x86, .present9, .present9x86:
+                    return probe.result(.passed, "All 24,576 pixels matched across four presented frames.")
                 default: return probe.result(.passed, "Synthetic test result.")
                 }
             })
         let results = EngineCheckPanel(unsaved: false, report: sample).frame(maxWidth: 710).padding()
             .environmentObject(model)
-        try await render(results, at: output.appendingPathComponent("checks.png"), height: 770)
+        try await render(results, at: output.appendingPathComponent("checks.png"), height: 900)
     }
 
     @MainActor private func render<Content: View>(_ content: Content, at output: URL, height: CGFloat = 600) async throws {

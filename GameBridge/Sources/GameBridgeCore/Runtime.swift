@@ -197,7 +197,8 @@ public struct CommandPlan {
         "VKD3D_DEBUG",
     ]
 
-    public static func wine(_ paths: BridgePaths, arguments: [String], metalFX: MetalFXUpscalingConfig? = nil) -> CommandPlan {
+    public static func wine(_ paths: BridgePaths, arguments: [String], metalFX: MetalFXUpscalingConfig? = nil,
+                            directDraw2D: Bool = false) -> CommandPlan {
         var env = [String: String]()
         for key in ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "DISPLAY",
                     "WINE_GAMEBRIDGE_VM_DIAGNOSTICS", "DXMT_FRAME_TELEMETRY_PATH",
@@ -278,6 +279,7 @@ public struct CommandPlan {
             }
             metalFX?.apply(to: &env)
         }
+        if directDraw2D { env["WINE_D3D_CONFIG"] = "renderer=gdi" }
         return CommandPlan(executable: paths.wine, arguments: arguments, environment: env, activity: .runtime)
     }
     private static func mergeDLLOverrides(_ base: String, with provider: String) -> String {
@@ -347,12 +349,12 @@ public struct CommandPlan {
 
     static func configured(_ paths: BridgePaths, arguments: [String], plan: GameCompatibilityPlan,
                            metalFX: MetalFXUpscalingConfig? = nil, directory: URL? = nil) -> CommandPlan {
-        let base = wine(paths, arguments: arguments)
+        let base = wine(paths, arguments: arguments, directDraw2D: plan.renderer == .ddraw)
         var env = base.environment
         if plan.rule.keepAFP == true && env["FEX_HOSTFEATURES"] == "disableafp" {
             env.removeValue(forKey: "FEX_HOSTFEATURES")
         }
-        if paths.providerManifest?.usesMullion == true {
+        if plan.renderer == .ddraw || paths.providerManifest?.usesMullion == true {
             return CommandPlan(executable: base.executable, arguments: arguments, environment: env,
                                activity: .game, workingDirectory: directory)
         }
@@ -605,18 +607,43 @@ public enum Download {
            try sha256(destination) == hash { return }
         var request = URLRequest(url: source)
         request.timeoutInterval = 300
-        let temporary = destination.deletingLastPathComponent().appendingPathComponent(".download-\(UUID().uuidString)")
-        defer { try? fm.removeItem(at: temporary) }
-        let transfer = DownloadTransfer(destination: temporary, allowedHostSuffixes: allowedHostSuffixes, progress: progress)
-        try await transfer.run(request)
-        try Task.checkCancellation()
-        if let hash = expectedHash, try sha256(temporary) != hash {
-            throw BridgeError("The runtime download did not match its checksum. It has not been installed.")
+        try await stageDownload(to: destination, expectedHash: expectedHash) { temporary in
+            let transfer = DownloadTransfer(destination: temporary, allowedHostSuffixes: allowedHostSuffixes, progress: progress)
+            try await transfer.run(request)
         }
-        try Task.checkCancellation()
-        // The temporary is on the destination filesystem. rename preserves the
-        // previous download until the complete replacement is ready.
-        guard rename(temporary.path, destination.path) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+    }
+
+    /// Retry just the interrupted transfer. Completed packages stay in the
+    /// cache, and a failed replacement must never discard the previous file.
+    static func stageDownload(to destination: URL, expectedHash: String?,
+                              transfer: (URL) async throws -> Void) async throws {
+        var retried = false
+        while true {
+            try Task.checkCancellation()
+            let temporary = destination.deletingLastPathComponent().appendingPathComponent(".download-\(UUID().uuidString)")
+            do {
+                try await transfer(temporary)
+                try Task.checkCancellation()
+                if let hash = expectedHash, try sha256(temporary) != hash {
+                    throw BridgeError("The download did not match its checksum. It has not been installed.")
+                }
+                try Task.checkCancellation()
+                guard rename(temporary.path, destination.path) == 0 else {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+                return
+            } catch {
+                // Only an unsuccessful transfer can leave a temporary file.
+                // Never remove a directory or mask the underlying error.
+                _ = unlink(temporary.path)
+                try Task.checkCancellation()
+                guard !retried, let network = error as? URLError,
+                      [.timedOut, .networkConnectionLost, .cannotConnectToHost,
+                       .dnsLookupFailed, .resourceUnavailable].contains(network.code) else { throw error }
+                retried = true
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
     }
 }
 
@@ -665,9 +692,16 @@ private final class DownloadTransfer: NSObject, URLSessionDownloadDelegate, @unc
     }
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         do {
-            guard let response = downloadTask.response as? HTTPURLResponse, response.statusCode == 200,
+            guard let response = downloadTask.response as? HTTPURLResponse,
                   response.url.map({ Self.allowed($0, suffixes: allowedHostSuffixes) }) == true else {
                 throw BridgeError("The download failed or redirected outside its approved source. Please try again.")
+            }
+            if [408, 500, 502, 503, 504].contains(response.statusCode),
+               response.value(forHTTPHeaderField: "Retry-After") == nil {
+                throw URLError(.resourceUnavailable)
+            }
+            guard response.statusCode == 200 else {
+                throw BridgeError("The download server returned HTTP \(response.statusCode). Please try again later.")
             }
             try FileManager.default.copyItem(at: location, to: destination)
             lock.lock(); result = .success(()); lock.unlock()

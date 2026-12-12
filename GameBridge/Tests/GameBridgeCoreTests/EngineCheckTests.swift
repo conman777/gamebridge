@@ -9,7 +9,9 @@ final class EngineCheckTests: XCTestCase {
         XCTAssertEqual(arm.last, .present12)
         XCTAssertFalse(arm.contains(where: \.is32))
         let compat = EngineCheckProbe.selected(for: ExperimentalEngine.compatID)
-        XCTAssertEqual(compat, [.platform, .dx10, .readback11, .present11])
+        XCTAssertEqual(compat, [.platform, .ddraw, .dx10, .readback11, .present11])
+        XCTAssertFalse(EngineCheckProbe.ddraw.requiresGPU)
+        XCTAssertTrue(EngineCheckProbe.present9.isLegacy3DWindow)
         let rosetta = EngineCheckProbe.selected(for: ExperimentalEngine.legacyID)
         XCTAssertTrue(rosetta.contains(.wow64))
         XCTAssertTrue(rosetta.contains(.readback11x86))
@@ -57,12 +59,24 @@ final class EngineCheckTests: XCTestCase {
     }
 
     func testLegacyChecksRequireTheRightAPIArchitectureAndPixelCount() {
+        let twoD = "PASS present ddraw bits=32 frames=4 pixels=24576\r\n"
+        XCTAssertEqual(EngineCheckProbe.ddrawx86.evaluate(twoD).state, .passed)
+        XCTAssertEqual(EngineCheckProbe.ddraw.evaluate(twoD).state, .failed)
+        XCTAssertEqual(EngineCheckProbe.present9x86.evaluate(twoD).state, .failed)
         let good = "PASS dx9 readback bits=32 pixels=4096\r\n"
         XCTAssertEqual(EngineCheckProbe.dx9.evaluate(good).state, .passed)
         XCTAssertEqual(EngineCheckProbe.dx9x64.evaluate(good).state, .failed)
         XCTAssertEqual(EngineCheckProbe.dx8.evaluate(good).state, .failed)
         XCTAssertEqual(EngineCheckProbe.dx8.evaluate("PASS dx8 adapter").state, .failed)
         XCTAssertEqual(EngineCheckProbe.dx9.evaluate("PASS dx9 readback bits=32 pixels=0").state, .failed)
+        let frames = "PASS present dx9 bits=32 frames=4 pixels=24576\r\n"
+        XCTAssertEqual(EngineCheckProbe.present9x86.evaluate(frames).state, .passed)
+        for invalid in [good, frames.replacingOccurrences(of: "24576", with: "24575"),
+                        frames.replacingOccurrences(of: "frames=4", with: "frames=1")] {
+            XCTAssertEqual(EngineCheckProbe.present9x86.evaluate(invalid).state, .failed)
+        }
+        XCTAssertEqual(EngineCheckProbe.present8x86.evaluate(frames).state, .failed)
+        XCTAssertEqual(EngineCheckProbe.present9.evaluate(frames).state, .failed)
         XCTAssertEqual(EngineCheckProbe.vulkan.evaluate("PASS vulkan bits=64 devices=0").state, .failed)
         XCTAssertEqual(EngineCheckProbe.vulkanx86.evaluate("PASS vulkan bits=64 devices=1").state, .failed)
         XCTAssertEqual(EngineCheckProbe.vulkanx86.evaluate("PASS vulkan bits=32 devices=1").state, .passed)
@@ -113,6 +127,13 @@ final class EngineCheckTests: XCTestCase {
             report(dxmt, passing, os: "26.7.3"), report(source.provider, passing), report("custom", passing)
         ]))
         XCTAssertNil(source.testedAlternative(renderer: .vulkan, architecture: .x64, among: [alternative]))
+        let legacy = ExperimentalEngine.legacyID
+        let textures = report(legacy, [.platform, .wow64, .dx8, .dx9, .dx9x64])
+        XCTAssertNil(source.testedAlternative(renderer: .dx8, architecture: .x86, among: [textures]))
+        XCTAssertNil(source.testedAlternative(renderer: .dx9, architecture: .x86, among: [textures]))
+        let x64 = report(legacy, [.platform, .dx9x64, .present9])
+        XCTAssertEqual(source.testedAlternative(renderer: .dx9, architecture: .x64, among: [x64]), legacy)
+        XCTAssertNil(source.testedAlternative(renderer: .dx9, architecture: .x86, among: [x64]))
     }
 
     func testSharingCannotIncludeRawLogsOrAFalseGameplayClaim() throws {

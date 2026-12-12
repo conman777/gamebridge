@@ -5,11 +5,11 @@ on:
     paths:
       - '.github/workflows/vulkan-lab.yml'
       - '.github/vulkan-lab.py'
-      - '.github/legacy-window.c'
 permissions:
   contents: read
 jobs:
   compare:
+    if: contains(github.event.head_commit.message, '[research-vulkan]')
     strategy:
       fail-fast: false
       matrix:
@@ -45,6 +45,7 @@ jobs:
           cp moltenvk-v12.0-universal/libMoltenVK.dylib 'Wine Staging.app/Contents/Resources/wine/lib/libMoltenVK.dylib'
           python3 "$GITHUB_WORKSPACE/GameBridge/Tools/compatibility-lab.py" --build-only --toolchain "$PWD/mingw/bin" \
             --output "$PWD/programs" --case wine-vulkan --case wine-vulkan-x86 --case dx8 --case dx9 --case dx9-x64 \
+            --case present8-x86 --case present9-x86 --case present9 \
             --case dx10 --case dx10-x86 --case readback11 --case readback11-x86 --case present11 --case present11-x86 \
             --case readback12 --case present12 || { cat programs/report.json; exit 1; }
       - name: Compare WineD3D, DXVK and VKD3D-Proton with no games or Steam

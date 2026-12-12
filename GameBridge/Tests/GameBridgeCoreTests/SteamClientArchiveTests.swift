@@ -82,8 +82,8 @@ final class SteamClientArchiveTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: existing), Data("existing game".utf8))
     }
 
-    /// Explicit network integration check. It runs the installer's staging code
-    /// without Wine, client launch, account access or any Steam library paths.
+    /// Explicit network integration check. Exercise staging and publication
+    /// into disposable folders only. Never launch Wine or the client.
     func testOptionalWindowsClientStaging() async throws {
         guard ProcessInfo.processInfo.environment["GAMEBRIDGE_VERIFY_STEAM_ARCHIVES"] == "1" else {
             throw XCTSkip("Enable the full Valve package download explicitly.")
@@ -93,8 +93,20 @@ final class SteamClientArchiveTests: XCTestCase {
         let manifest = try await SteamWin64Manifest.stageClient(in: stage, cacheDir: cache, progress: { _ in })
         XCTAssertTrue(FileManager.default.fileExists(atPath: stage.appendingPathComponent("package/steam_client_win64.manifest").path))
         XCTAssertEqual(try WindowsExecutable.inspect(stage.appendingPathComponent("steam.exe")).architecture, .x64)
+        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: cache.path).contains { $0.hasPrefix(".download-") })
+        let prefix = try workspace()
+        let steam = prefix.appendingPathComponent("Program Files (x86)/Steam")
+        let existing = steam.appendingPathComponent("steamapps/common/Existing game/data.bin")
+        try FileManager.default.createDirectory(at: existing.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("keep".utf8).write(to: existing)
+        try BridgeService.publishSteamClient(from: stage, into: steam)
+        XCTAssertEqual(try Data(contentsOf: existing), Data("keep".utf8))
+        XCTAssertEqual(try WindowsExecutable.inspect(steam.appendingPathComponent("steam.exe")).architecture, .x64)
+        XCTAssertEqual(try Data(contentsOf: cache.appendingPathComponent("steam_client_win64")),
+                       try Data(contentsOf: steam.appendingPathComponent("package/steam_client_win64.manifest")))
+        XCTAssertThrowsError(try BridgeService.publishSteamClient(from: stage, into: steam))
         print("Verified Valve client \(manifest.version), \(manifest.packages.count) packages, " +
-              "\(manifest.packages.reduce(Int64(0)) { $0 + $1.size }) bytes. Client not started.")
+              "\(manifest.packages.reduce(Int64(0)) { $0 + $1.size }) bytes. Preserved existing data. Client not started.")
     }
 
     func testOptionalPinnedValveResourceArchive() throws {

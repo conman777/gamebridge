@@ -11,6 +11,7 @@ import zipfile
 
 import build_decoder
 import build_dxmt
+import build_mullion
 from release_common import ReleaseError, sha256
 from validate_artifact import PROBES, validate
 
@@ -21,21 +22,24 @@ builder = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(builder)
 
 
-def include_source(archive, source, zstd_source, dxmt_source):
+def include_source(archive, source, zstd_source, dxmt_source, mullion_source):
     builder.require_digest(source, builder.ARCHIVE_SHA)
     inputs = [ENGINE / 'build-compat-host.py', ENGINE / 'prepare-native-provider.py',
               ENGINE / 'patches/wine-alpha-host.json', ENGINE / 'patches' / builder.THREAD_PAGES] + [
                   ENGINE / 'patches' / (name + '.patch') for name, _ in builder.SERIES]
     inputs.extend(ENGINE / 'patches' / name for name in build_dxmt.INPUTS)
+    inputs.append(build_mullion.PATCH)
     with zipfile.ZipFile(archive, 'a', compression=zipfile.ZIP_DEFLATED) as bundle:
         bundle.write(source, 'Wine-source/wine.tar.gz', compress_type=zipfile.ZIP_STORED)
         bundle.write(zstd_source, 'Wine-source/zstd.tar.gz', compress_type=zipfile.ZIP_STORED)
         bundle.write(dxmt_source, 'Wine-source/dxmt.tar.gz', compress_type=zipfile.ZIP_STORED)
-        for item in ('build_decoder.py', 'unpack-driver.c', 'build_dxmt.py'):
+        bundle.write(mullion_source, 'Wine-source/mullion.tar.gz', compress_type=zipfile.ZIP_STORED)
+        for item in ('build_decoder.py', 'unpack-driver.c', 'build_dxmt.py', 'build_mullion.py'):
             bundle.write(PROJECT / 'Release' / item, 'Wine-source/Release/' + item)
         for item in inputs:
             bundle.write(item, 'Wine-source/EnginePrototype/wine-fex/' + item.relative_to(ENGINE).as_posix())
-        for item in ('compatibility-probe.c', 'metal-readback.c', 'd3d11-stress.c', 'd3d12-window.c'):
+        for item in ('compatibility-probe.c', 'metal-readback.c', 'd3d11-stress.c', 'd3d12-window.c',
+                     'legacy-window.c', 'ddraw-window.c'):
             bundle.write(ENGINE / item, 'Wine-source/EnginePrototype/wine-fex/' + item)
         bundle.write(PROJECT / 'Tools/compatibility-lab.py', 'Wine-source/Tools/compatibility-lab.py')
         bundle.writestr('Wine-source/README.txt', f"""GameBridge Experimental 0.3.1 build 5
@@ -46,7 +50,7 @@ their build script, and checksums.
 The original compressed Wine source has SHA-256 {builder.ARCHIVE_SHA}.
 Unpack wine.tar.gz to read LICENSE, COPYING.LIB and AUTHORS.
 The app also includes GameBridge's Windows diagnostics and a small zstd decoder.
-Steam, games and graphics translators are downloaded separately.
+Steam, games and complete graphics translators are downloaded separately.
 
 To rebuild from this folder on Apple silicon with Xcode, Homebrew bison
 and freetype, and llvm-mingw 20261202 extracted in ./mingw, run
@@ -67,7 +71,21 @@ and build the Wine host first, then run
 python3 Release/build_dxmt.py dxmt.tar.gz alpha/GameBridge.app/Contents/Resources/Providers/native-wine-fex-dxmt rebuilt/host winemetal.so
 
 The app installs this driver only for FEX + DXMT on macOS 15 devices
-without Apple GPU family 7. The original library is kept as airconv.so.
+without Apple GPU family 7.
+
+The optional Mullion viewport driver (LGPL 2.1) uses revision
+{build_mullion.REVISION}, SHA-256 {build_mullion.SOURCE_SHA256}.
+Its source, license, patch and build script are included here. Use Xcode
+26.6 and the Wine host built above. Download both pinned link inputs from
+https://github.com/dttdrv/mullion/releases/download/v0.5/mullion-v0.5.tar.gz
+https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.18/wine-staging-11.18-macos-x64.tar.xz
+and run
+
+python3 Release/build_mullion.py mullion.tar.gz mullion-v0.5.tar.gz wine-staging-11.18-macos-x64.tar.xz rebuilt/host viewport.so
+
+Both modified drivers load their own original library as airconv.so for
+the compiler and shader cache. Their replacements are separate dynamic
+libraries. Rebuild the app from the release tag to use modified binaries.
 For a modified build, adjust source pins and patches to match your changes.
 """)
     with zipfile.ZipFile(archive) as bundle:
@@ -80,6 +98,9 @@ def main():
     parser.add_argument('--host-build', type=Path, required=True)
     parser.add_argument('--zstd-archive', type=Path, required=True)
     parser.add_argument('--dxmt-archive', type=Path, required=True)
+    parser.add_argument('--mullion-source', type=Path, required=True)
+    parser.add_argument('--mullion-release', type=Path, required=True)
+    parser.add_argument('--intel-wine', type=Path, required=True)
     parser.add_argument('--alpha-provider', type=Path, required=True)
     parser.add_argument('--toolchain', type=Path, required=True)
     parser.add_argument('--wine-archive', type=Path, required=True)
@@ -121,6 +142,9 @@ def main():
         dxmt_license = build_dxmt.build(args.dxmt_archive, args.alpha_provider, host, metal)
         files = json.loads((args.host_build / 'host.json').read_text())
         files[build_dxmt.LIBRARY] = dict(sha256=sha256(metal), bytes=metal.stat().st_size, executable=True)
+        viewport = host / Path(build_mullion.LIBRARY).name
+        mullion_license = build_mullion.build(args.mullion_source, args.mullion_release, args.intel_wine, host, viewport)
+        files[build_mullion.LIBRARY] = dict(sha256=sha256(viewport), bytes=viewport.stat().st_size, executable=True)
         (host / 'host.json').write_text(json.dumps(files, indent=2, sort_keys=True) + '\n')
         decoder = app / 'Contents/MacOS/gamebridge-unpack'
         decoder_license = build_decoder.build(args.zstd_archive, decoder)
@@ -133,6 +157,9 @@ def main():
                            'The complete source inputs and build instructions accompany this app in Wine-source.\n\n' +
                            wine_license + '\n\n## DXMT Metal driver with GameBridge buffer changes\n\n' +
                            'https://github.com/3Shain/dxmt/tree/' + build_dxmt.REVISION + '\n\n' + dxmt_license +
+                           '\n\n## Mullion 0.5 Metal driver with GameBridge viewport changes\n\n' +
+                           'Modified 12 December 2026. Source and build instructions accompany this app in Wine-source.\n\n' +
+                           'https://github.com/dttdrv/mullion/tree/' + build_mullion.REVISION + '\n\n' + mullion_license +
                            '\n\n## Zstandard 1.6.0\n\n' +
                            build_decoder.SOURCE_URL + '\n\n' + decoder_license + '\n\n' + notices.read_text())
         inventory = resources / 'distribution-inventory.json'
@@ -140,6 +167,7 @@ def main():
         data['application'].update(name=name, license='MIT', licenseDecision='See THIRD-PARTY-NOTICES.md')
         data['probeReceiptSHA256'] = sha256(receipt)
         data['dxmtHost'] = dict(revision=build_dxmt.REVISION, sourceSHA256=build_dxmt.SOURCE_SHA256, license='MIT')
+        data['mullionHost'] = dict(revision=build_mullion.REVISION, sourceSHA256=build_mullion.SOURCE_SHA256, license='LGPL-2.1')
         data['rosettaTools'] = dict(decoderSHA256=sha256(decoder),
                                     zstdSourceSHA256=build_decoder.SOURCE_SHA256)
         data['wineHost'] = dict(revision=builder.WINE, manifestSHA256=sha256(host / 'host.json'),
@@ -152,7 +180,7 @@ def main():
             subprocess.run(['codesign', '--verify', '--strict', item], check=True)
         candidate = Path(stage) / archive.name
         subprocess.run(['ditto', '-c', '-k', '--keepParent', '--norsrc', app, candidate], check=True)
-        include_source(candidate, args.wine_archive, args.zstd_archive, args.dxmt_archive)
+        include_source(candidate, args.wine_archive, args.zstd_archive, args.dxmt_archive, args.mullion_source)
         candidate.replace(archive)
     archive.with_suffix('.zip.sha256').write_text(f'{sha256(archive)}  {archive.name}\n')
 

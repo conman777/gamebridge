@@ -17,17 +17,20 @@ from pathlib import Path
 report = json.loads(Path(sys.argv[1]).read_text())
 features = sys.argv[2].split()
 provider = sys.argv[3]
-expected = {'platform', 'dx10', 'readback11', 'present11'}
+expected = {'platform', 'ddraw', 'dx10', 'readback11', 'present11'}
 skips = set()
 if provider.startswith('wine-rosetta-'):
-    expected.update(('wow64', 'dx10-x86', 'readback11-x86', 'present11-x86',
+    expected.update(('wow64', 'ddraw-x86', 'dx10-x86', 'readback11-x86', 'present11-x86',
+                     'present8-x86', 'present9-x86', 'present9',
                      'dx8', 'dx9', 'dx9-x64', 'wine-vulkan', 'wine-vulkan-x86'))
+    if 'apple7' not in features:
+        skips.update(('present8-x86', 'present9-x86', 'present9'))
 if provider.endswith('-mullion'):
     expected.update(('modules', 'readback12', 'present12'))
     if 'wow64' in expected:
         expected.add('modules-x86')
-    if 'apple7' not in features:
-        skips.update(expected & {'present11', 'present11-x86'})
+    if report['version'].endswith('.viewport') != ('apple7' not in features):
+        raise SystemExit('Incorrect Mullion encoder for this GPU')
     if 'residency' not in features:
         skips.update(('readback12', 'present12'))
 actual = {row['id']: row['state'] for row in report['checks']}

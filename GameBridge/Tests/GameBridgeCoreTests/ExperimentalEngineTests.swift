@@ -96,7 +96,7 @@ final class ExperimentalEngineTests: XCTestCase {
         XCTAssertFalse(selected("26.7.3", false))
     }
 
-    func testHostRequiresVerifiedWineAndDXMTFiles() throws {
+    func testHostRequiresVerifiedWineAndMetalFiles() throws {
         let folder = try workspace()
         let receipt = folder.appendingPathComponent("host.json")
         func write(_ entries: [String: [String: Any]]) throws {
@@ -110,7 +110,7 @@ final class ExperimentalEngineTests: XCTestCase {
             entries[path] = ["sha256": try Download.sha256(file), "executable": true]
         }
         try write(entries)
-        XCTAssertEqual(try ExperimentalEngine.verifiedHost(at: folder).count, 6)
+        XCTAssertEqual(try ExperimentalEngine.verifiedHost(at: folder).count, 7)
         var missing = entries
         missing[ExperimentalEngine.metalDriver] = nil
         try write(missing)
@@ -148,6 +148,9 @@ final class ExperimentalEngineTests: XCTestCase {
             let root = try workspace()
             let id = legacy ? ExperimentalEngine.legacyID : ExperimentalEngine.metalID
             var files = Array(DirectMetal.files(rosetta: legacy).values) + ["wine/bin/wine", "wine/bin/wineserver"]
+            for arch in legacy ? ["i386", "x86_64"] : ["aarch64"] {
+                files += ["ddraw.dll", "gdi32.dll", "wined3d.dll"].map { "wine/lib/wine/\(arch)-windows/" + $0 }
+            }
             if legacy { files += RosettaSupport.requiredFiles }
             if !legacy { files.append("fex/libarm64ecfex.dll") }
             for path in files {
@@ -166,10 +169,17 @@ final class ExperimentalEngineTests: XCTestCase {
             let plan = try GameCompatibilityPlan.steam(PoE2Setup.profile, paths: paths)
             XCTAssertEqual(plan.backend, "mullion-d3d12-metal")
             XCTAssertEqual(paths.prefix.lastPathComponent, id)
+            let classic = try GameProfile(steamID: "99", title: "2D fixture", renderer: .ddraw)
+            let twoD = try GameCompatibilityPlan.steam(classic, paths: paths)
+            XCTAssertEqual(twoD.backend, "wined3d-ddraw-gdi")
+            let legacyCommand = CommandPlan.plannedGame(paths, profile: classic, plan: twoD)
+            XCTAssertEqual(legacyCommand.environment["WINE_D3D_CONFIG"], "renderer=gdi")
+            let base = CommandPlan.wine(paths, arguments: ["application.exe"])
+            XCTAssertEqual(base.environment["WINE_D3D_CONFIG"], legacy ? "renderer=vulkan" : nil)
             if legacy {
                 XCTAssertTrue(Set(manifest.graphicsCapabilities).isSuperset(of: RosettaSupport.capabilities))
                 XCTAssertTrue(EngineCheckProbe.selected(for: id).contains(.present11x86))
-                for path in [RosettaSupport.driver, "wine/lib/wine/i386-windows/d3d11.dll"] {
+                for path in [RosettaSupport.driver, "wine/lib/wine/i386-windows/d3d11.dll", "wine/lib/wine/i386-windows/ddraw.dll"] {
                     let item = root.appendingPathComponent(path)
                     try FileManager.default.removeItem(at: item)
                     XCTAssertThrowsError(try ExperimentalEngine.makeManifest(for: id, at: root))
@@ -185,6 +195,21 @@ final class ExperimentalEngineTests: XCTestCase {
             XCTAssertFalse((command.environment["WINEDLLOVERRIDES"] ?? "").contains("dxgi="))
             let isolated = paths.standalone(root.appendingPathComponent("game.exe"))
             XCTAssertTrue(isolated.prefix.path.contains("/standalone/" + id + "/"))
+            XCTAssertFalse(manifest.hasViewportDriver)
+            let alternate = try workspace().appendingPathComponent("viewport.so")
+            let replacement = Data("alternate encoder".utf8)
+            try replacement.write(to: alternate)
+            try DirectMetal.installViewport(alternate, at: root, rosetta: legacy)
+            let compiler = DirectMetal.compiler(rosetta: legacy)
+            let bridge = DirectMetal.bridge(rosetta: legacy)
+            XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(compiler)), Data(bridge.utf8))
+            XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(bridge)), replacement)
+            let patched = try ExperimentalEngine.makeManifest(for: id, at: root)
+            XCTAssertTrue(patched.hasViewportDriver)
+            let inventory = Set(patched.components.map(\.path))
+            XCTAssertThrowsError(try manifest.validateDirectMetal(paths: inventory))
+            XCTAssertThrowsError(try patched.validateDirectMetal(paths: inventory.subtracting([compiler])))
+            XCTAssertThrowsError(try DirectMetal.installViewport(alternate, at: root, rosetta: legacy))
             try FileManager.default.removeItem(at: root.appendingPathComponent(DirectMetal.bridge(rosetta: legacy)))
             XCTAssertThrowsError(try ExperimentalEngine.makeManifest(for: id, at: root))
         }

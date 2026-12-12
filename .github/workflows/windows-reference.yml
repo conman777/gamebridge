@@ -6,6 +6,7 @@ on:
       - '.github/workflows/windows-reference.yml'
       - 'GameBridge/EnginePrototype/wine-fex/d3d11-stress.c'
       - 'GameBridge/EnginePrototype/wine-fex/d3d12-window.c'
+      - 'GameBridge/EnginePrototype/wine-fex/ddraw-window.c'
 permissions:
   contents: read
 jobs:
@@ -54,3 +55,16 @@ jobs:
             if ($LASTEXITCODE) { $failed += 1 }
           }
           if ($failed) { throw "$failed Windows reference tests failed" }
+      - name: Verify both DirectDraw windows on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $source = Join-Path $env:GITHUB_WORKSPACE 'GameBridge/EnginePrototype/wine-fex/ddraw-window.c'
+          Set-Location $env:RUNNER_TEMP
+          $name = 'llvm-mingw-20261202-ucrt-x86_64'
+          foreach ($target in 'x86_64', 'i686') {
+            & ".\$name\bin\$target-w64-mingw32-clang.exe" -O2 $source -lddraw -ldxguid -luser32 -o "ddraw-$target.exe"
+            if ($LASTEXITCODE) { throw "DirectDraw build failed" }
+            & ".\ddraw-$target.exe"
+            if ($LASTEXITCODE) { throw "DirectDraw failed on $target" }
+          }

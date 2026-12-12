@@ -2,12 +2,13 @@ import Foundation
 import CryptoKit
 
 public enum GameRenderer: String, Codable, CaseIterable, Sendable {
-    case automatic, dx8, dx9, dx10, dx11, dx12, vulkan
+    case automatic, dx8, dx9, dx10, dx11, dx12, vulkan, ddraw
 
     public var label: String {
         switch self {
         case .automatic: return "Automatic"
         case .vulkan: return "Vulkan"
+        case .ddraw: return "DirectDraw 2D"
         default: return "DirectX " + String(rawValue.dropFirst(2))
         }
     }
@@ -19,6 +20,7 @@ public enum GameRenderer: String, Codable, CaseIterable, Sendable {
         case .dx11: return "dxmt-d3d11-metal"
         case .dx12: return "vkd3d-d3d12-metal"
         case .vulkan: return "vulkan-metal"
+        case .ddraw: return "wined3d-ddraw-gdi"
         case .automatic: return ""
         }
     }
@@ -274,7 +276,7 @@ public struct GameCompatibilityPlan: Codable, Sendable {
         let host = EngineHost.current
         var capabilities = Set((provider?.graphicsCapabilities ?? []).map(GameRenderer.normalized))
         if is32 && (native || provider?.usesMullion == true) {
-            var separate = [GameRenderer.dx8, .dx9, .dx10, .dx11]
+            var separate = [GameRenderer.ddraw, .dx8, .dx9, .dx10, .dx11]
             if provider?.usesMullion == true && !native { separate.append(.vulkan) }
             for renderer in separate {
                 capabilities.remove(renderer.capability)
@@ -317,6 +319,10 @@ public struct GameCompatibilityPlan: Codable, Sendable {
         if let provider {
             blockers += provider.compatibilityIssues(on: host)
             if let issue = provider.graphicsIssue(for: selected, on: host) { blockers.append(issue) }
+            if provider.id == ExperimentalEngine.legacyID, host.appleFamily7 == false,
+               selected == .dx8 || selected == .dx9 {
+                warnings.append("Windowed \(selected.label) stalled on a similar virtual GPU. Use a Mac with Apple GPU family 7 or newer.")
+            }
             if let warning = ExperimentalEngine.graphicsWarning(provider.id, on: host),
                [.dx10, .dx11, .dx12].contains(selected) {
                 warnings.append(warning)
@@ -329,9 +335,16 @@ public struct GameCompatibilityPlan: Codable, Sendable {
         if macOnly {
             blockers.append("Only a Mac app was found here. Install the Windows build in a separate Steam library.")
         } else if image == nil { warnings.append("No entry point identified. Steam controls executable selection.") }
+        if selected == .ddraw {
+            warnings.append("DirectDraw 2D uses software drawing and disables WineD3D 3D acceleration for this launch. Use Automatic for 3D games.")
+            if !standaloneProgram { warnings.append("Exit Windows Steam before switching to or from DirectDraw 2D.") }
+        }
         if let image, selected == .automatic, imported.isEmpty {
             if image.imports.contains("ddraw.dll") {
-                warnings.append("DirectDraw detected. This provider has no dedicated DirectDraw route. Check older games for display and palette issues.")
+                // Direct3D 7 also uses ddraw.dll. Let the player opt into 2D.
+                warnings.append(usable(.ddraw)
+                    ? "DirectDraw detected. For a 2D game with display issues, try DirectDraw 2D."
+                    : "DirectDraw detected. This engine has no dedicated 2D mode for this program.")
             }
             if image.imports.contains("opengl32.dll") {
                 warnings.append("OpenGL detected. Windows OpenGL support depends on the selected engine and driver.")
@@ -395,7 +408,7 @@ public struct GameCompatibilityPlan: Codable, Sendable {
         var backend = provider != nil && capabilities.contains(selected.capability) ? selected.capability : ""
         if is32 && (native || provider?.usesMullion == true) && !backend.isEmpty {
             switch selected {
-            case .dx8, .dx9, .dx10, .dx11: backend += "-x86"
+            case .ddraw, .dx8, .dx9, .dx10, .dx11: backend += "-x86"
             case .vulkan where provider?.usesMullion == true && !native: backend += "-x86"
             case .dx12: backend = ""
             default: break

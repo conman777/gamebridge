@@ -1,8 +1,8 @@
 # GameBridge — macOS development preview
 
-A native SwiftUI library for genuine Steam games, with independent Wine engine providers and experimental Wine/FEX/DXMT integration. The app starts with Steam and game execution disabled. Adding a game never establishes installation, ownership or compatibility.
+The [current experimental build](COMPATIBILITY.md) lets you choose a Windows engine and test it without installing a game or signing into Steam. It uses a separate data directory at `~/Library/Application Support/GameBridge Experimental`. Run the [hosted workflow](../.github/workflows/compatibility.yml) to reproduce build, packaging and synthetic Windows checks.
 
-See [Windows compatibility work in progress](COMPATIBILITY.md) for launch previews, standalone programs, local rules and the deferred test plan.
+The older development and alpha notes below describe earlier milestones. Use [the engine guide](COMPATIBILITY.md#choosing-an-engine) for current CPU, GPU and macOS requirements.
 
 The October implementation added a 24-game starter catalogue, general Steam installation discovery, editable profiles, recoverable local data, transactional runtime installation, durable launcher receipts and clean release packaging. See [implementation status](IMPLEMENTATION-STATUS.md), the [completion plan](COMPLETION-PLAN.md), [catalogue sources](CATALOG-SOURCES.md) and [release instructions](RELEASE.md) for evidence and remaining gates. Native Steam rendering, gameplay, performance and macOS 28 compatibility remain unverified.
 
@@ -93,7 +93,7 @@ Clicking the real app's Play button started CS2 PID30403 through `Wine Metal Lab
 
 Earlier sessions reached online play. Persistent frame pacing and multiplayer jitter remain unresolved. The new UI is not evidence of improved gameplay performance, and additional games have not been compatibility-tested.
 
-## Runtime and distribution
+## Earlier runtime and distribution notes
 
 Pinned Wine Staging11.17 comes from the [Wine macOS package maintainer](https://github.com/Gcenx/macOS_Wine_builds/releases/tag/11.17) and is verified against its release SHA-256. Apple Silicon runs this x86-64 runtime through Rosetta. DXMT translates DirectX graphics to Metal. No CrossOver binaries or app are used.
 

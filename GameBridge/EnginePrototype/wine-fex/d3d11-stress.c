@@ -94,7 +94,13 @@ static HRESULT check_scene(ID3D11DeviceContext *context, ID3D11Texture2D *back,
     BOOL repeated = FALSE;
     for (unsigned i = 0; i < frame; ++i) if (hash == signatures[i]) repeated = TRUE;
     fprintf(stderr, "SCENE frame=%u geometry=%u clear=%u signature=%08lx\n", frame, filled, background, hash);
-    if (filled < WIDTH * HEIGHT / 16 || background < WIDTH * HEIGHT / 64 || repeated || stale) {
+    /* The Windows WARP reference and Metal agree on the coverage of all
+     * 384 instances. Allow 1% for rasterization differences across GPUs.
+     * A cropped or partially blank image must not pass just because it moved. */
+    static const unsigned reference[SAMPLES] = {47921, 47918, 47879, 47794};
+    const unsigned tolerance = WIDTH * HEIGHT / 100;
+    if (filled + background != WIDTH * HEIGHT || filled + tolerance < reference[frame] ||
+        filled > reference[frame] + tolerance || repeated || stale) {
         fprintf(stderr, "SCENE_MISMATCH geometry=%u clear=%u unchanged=%u stale=%u\n", filled, background, repeated, stale);
         return E_FAIL;
     }

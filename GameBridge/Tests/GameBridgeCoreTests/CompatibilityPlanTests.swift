@@ -174,6 +174,18 @@ final class CompatibilityPlanTests: XCTestCase {
         XCTAssertTrue(preview.blockers.contains { $0.contains("x86 translator") })
     }
 
+    func testDirectDrawImportDoesNotAutomaticallyDisable3D() throws {
+        let root = try workspace(), paths = try fixture(root)
+        let file = root.appendingPathComponent("Classic.exe")
+        try pe("ddraw.dll").write(to: file)
+        let automatic = try GameCompatibilityPlan.standalone(file, paths: paths)
+        XCTAssertEqual(automatic.renderer, .automatic)
+        XCTAssertTrue(automatic.warnings.contains { $0.contains("DirectDraw") })
+        let unsupported = try GameCompatibilityPlan.standalone(file, paths: paths, renderer: .ddraw)
+        XCTAssertTrue(unsupported.blockers.contains { $0.contains("DirectDraw 2D") })
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.prefix.path))
+    }
+
     func testVersionedRulesRejectPathsAndRespectExplicitArguments() throws {
         let root = try workspace(), paths = try fixture(root)
         let json = root.appendingPathComponent("compatibility.json")

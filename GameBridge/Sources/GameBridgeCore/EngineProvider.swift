@@ -214,6 +214,14 @@ public struct EngineProviderManifest: Codable, Equatable, Sendable, Identifiable
         if usesMullion || graphicsCapabilities.contains(where: { $0.hasPrefix("mullion-") }) {
             try validateDirectMetal(paths: paths)
         }
+        for (suffix, cpu) in [("", rosettaRequired ? "x86_64" : "aarch64"), ("-x86", "i386")]
+            where graphicsCapabilities.contains(GameRenderer.ddraw.capability + suffix) {
+            let folder = "wine/lib/wine/\(cpu)-windows/"
+            guard (cpu != "i386" || rosettaRequired),
+                  ["ddraw.dll", "wined3d.dll", "gdi32.dll"].allSatisfy({ paths.contains(folder + $0) }) else {
+                throw BridgeError("The engine lacks the required DirectDraw 2D libraries for \(cpu).")
+            }
+        }
         if id == "native-wine-fex-dxmt" {
             for (capability, names) in Self.graphics32Requirements where graphicsCapabilities.contains(capability) {
                 guard registryEntries.contains(where: { $0.value == "libwow64fex.dll" }),

@@ -16,6 +16,10 @@ PROBE = "compatibility-probe.c"
 CASES = {
     "platform": ("x86_64", PROBE, "automatic", ["-DGB_PLATFORM", "-lwinmm"], "PASS platform"),
     "wow64": ("i686", PROBE, "automatic", ["-DGB_PLATFORM", "-lwinmm"], "PASS platform"),
+    "ddraw": ("x86_64", "ddraw-window.c", "ddraw", ["-lddraw", "-ldxguid", "-luser32"],
+              "PASS present ddraw bits=64 frames=4 pixels=24576"),
+    "ddraw-x86": ("i686", "ddraw-window.c", "ddraw", ["-lddraw", "-ldxguid", "-luser32"],
+                  "PASS present ddraw bits=32 frames=4 pixels=24576"),
     "modules": ("x86_64", PROBE, "dx12", ["-DGB_METAL_MODULES"], "PASS metal modules 64"),
     "modules-x86": ("i686", PROBE, "dx11", ["-DGB_METAL_MODULES"], "PASS metal modules 32"),
     "readback11": ("x86_64", "metal-readback.c", "dx11", ["-DGB_READBACK_11", "-ld3d11"], "PASS readback dx11 bits=64 pixels=153"),
@@ -30,6 +34,12 @@ CASES = {
     "dx8": ("i686", PROBE, "automatic", ["-DGB_DX8", "-ld3d8", "-luser32"], "PASS dx8 readback bits=32 pixels=4096"),
     "dx9": ("i686", PROBE, "automatic", ["-DGB_DX9", "-ld3d9", "-luser32"], "PASS dx9 readback bits=32 pixels=4096"),
     "dx9-x64": ("x86_64", PROBE, "automatic", ["-DGB_DX9", "-ld3d9", "-luser32"], "PASS dx9 readback bits=64 pixels=4096"),
+    "present8-x86": ("i686", "legacy-window.c", "dx8", ["-DGB_DX8", "-ld3d8", "-luser32"],
+                     "PASS present dx8 bits=32 frames=4 pixels=24576"),
+    "present9-x86": ("i686", "legacy-window.c", "dx9", ["-ld3d9", "-luser32"],
+                     "PASS present dx9 bits=32 frames=4 pixels=24576"),
+    "present9": ("x86_64", "legacy-window.c", "dx9", ["-ld3d9", "-luser32"],
+                 "PASS present dx9 bits=64 frames=4 pixels=24576"),
     "dx10-x86": ("i686", PROBE, "dx10", ["-DGB_DX10", "-ld3d10"], "PASS dx10 device"),
     "dx11-x86": ("i686", "d3d11-stress.c", "dx11",
                  ["-ld3d11", "-ld3dcompiler", "-ldxguid", "-luser32"], "STRESS frames="),
@@ -89,8 +99,10 @@ def read_metrics(name, text):
         raise ValueError("No Vulkan device was enumerated")
     if marker.startswith("PASS ") and marker not in lines:
         raise ValueError("Incomplete Windows test result")
-    if name.startswith("present"):
-        return dict(frames=4, pixels=61440) if name == "present12" else dict(frames=4)
+    if marker.startswith("PASS present "):
+        if " pixels=" in marker:
+            return dict(frames=4, pixels=int(marker.rsplit("=", 1)[1]))
+        return dict(frames=4)
     if name in ("platform", "wow64"):
         match = re.search(r"PLATFORM bits=(\d+) page=(\d+) atomic_ms=([\d.]+) audio_query=(\d+) controller_query=(\d+)", text)
         if not match or int(match[1]) != (32 if name == "wow64" else 64):
@@ -135,7 +147,7 @@ def run_case(name, opts, work, env, result):
         raise ValueError("The compiled guest architecture differs from the fixture target")
     if name in ("modules", "modules-x86") and not preview["backend"].startswith("mullion-"):
         raise ValueError("This module probe requires a direct Metal engine")
-    if name in ("dx10-x86", "dx11-x86", "modules-x86", "readback11-x86", "present11-x86") and not preview["backend"].endswith("-x86"):
+    if name.endswith("-x86") and renderer != "automatic" and not preview["backend"].endswith("-x86"):
         raise ValueError("The selected provider does not declare the 32-bit graphics backend")
     result["samples"] = []
     for index in range(opts.passes):

@@ -27,9 +27,14 @@ extension SteamWin64Manifest {
             let destination = cacheDir.appendingPathComponent(pkg.file)
             let baseCompleted = completedBytes
             let phase = "Downloading Steam (\(index + 1)/\(manifest.packages.count))"
-            try await Download.fetch(pkg.url, to: destination, expectedHash: pkg.sha256, allowedHostSuffixes: ["steamstatic.com"]) { update in
-                let current = baseCompleted + (update.completedBytes ?? 0)
-                progress(.init(phase: phase, completedBytes: min(current, totalBytes), totalBytes: totalBytes))
+            do {
+                try await Download.fetch(pkg.url, to: destination, expectedHash: pkg.sha256, allowedHostSuffixes: ["steamstatic.com"]) { update in
+                    let current = baseCompleted + (update.completedBytes ?? 0)
+                    progress(.init(phase: phase, completedBytes: min(current, totalBytes), totalBytes: totalBytes))
+                }
+            } catch is CancellationError { throw CancellationError() }
+            catch {
+                throw BridgeError("Steam package \(index + 1) of \(manifest.packages.count) could not be downloaded. \(error.localizedDescription) Retry to reuse verified packages.")
             }
             completedBytes += pkg.size
             progress(.init(phase: phase, completedBytes: completedBytes, totalBytes: totalBytes))

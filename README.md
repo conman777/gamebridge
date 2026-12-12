@@ -2,7 +2,7 @@
 
 # GameBridge
 
-**Play 64-bit Windows Steam games natively on Apple Silicon — no Rosetta required.**
+**Run Windows games and installers on Apple silicon with Wine, FEX or Rosetta, and Metal.**
 
 [![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon%20(M1%E2%80%93M5)-111111?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/conman777/gamebridge/releases)
 [![Release](https://img.shields.io/badge/Alpha-v0.3.0--alpha.1-c5f35b?style=for-the-badge&labelColor=141818)](https://github.com/conman777/gamebridge/releases/tag/v0.3.0-alpha.1)
@@ -13,17 +13,17 @@
 
 **Experimental · optional test build**
 
-[**Download GameBridge Experimental for Apple Silicon (ZIP, 1.7 MB)**](https://github.com/conman777/gamebridge/releases/download/v0.3.1-experimental.1/GameBridge-0.3.1-experimental.1-arm64.zip) · [Setup, checksum and feedback](https://github.com/conman777/gamebridge/releases/tag/v0.3.1-experimental.1)
+[**Download GameBridge Experimental for Apple silicon**](https://github.com/conman777/gamebridge/releases/download/v0.3.1-experimental.2/GameBridge-0.3.1-experimental.2-arm64.zip) · [Setup and checksum](https://github.com/conman777/gamebridge/releases/tag/v0.3.1-experimental.2) · [Choose an engine](GameBridge/COMPATIBILITY.md#choosing-an-engine)
 
-Requires macOS 14 or newer. Choose **Install engine (516 MB)** on first launch. This app uses a separate library by default. It is ad-hoc signed and has no Apple notarization. Gameplay reports below cover earlier builds.
+Choose **Install engine**, then **Settings → Run engine check**. No Steam account or game is needed for the check. This separate application is ad-hoc signed and has no Apple notarization. The M5 gameplay reports below cover earlier builds.
 
 </div>
 
 ---
 
-GameBridge is an open-source, native macOS SwiftUI launcher powered by a self-contained **ARM64 Wine + FEX-Emu + DXMT + VKD3D-Proton + KosmicKrisp** engine. Use Windows Steam to install games from your library. Compatibility and performance vary by game, engine and Mac.
+GameBridge is a SwiftUI launcher for Windows Steam, standalone executables and supported local store manifests. The FEX engines run 64-bit Windows code without Rosetta. The optional Rosetta engine handles 32-bit programs. Compatibility varies with the game, graphics API, macOS version and GPU.
 
-[Windows compatibility work in progress](GameBridge/COMPATIBILITY.md) covers the experimental changes and the game-free validation plan. The [competitor review](GameBridge/COMPETITOR-RESEARCH.md) explains the priorities. The gameplay reports below describe earlier builds.
+[Windows compatibility](GameBridge/COMPATIBILITY.md) covers the engine checks, limitations and Path of Exile 2 file reuse. The [competitor review](GameBridge/COMPETITOR-RESEARCH.md) explains the priorities.
 
 ![GameBridge Library UI](docs/assets/gamebridge-ui.jpg)
 
@@ -31,7 +31,7 @@ GameBridge is an open-source, native macOS SwiftUI launcher powered by a self-co
 
 ## Verified Gameplay
 
-Measured live on **Apple M5 (`2294×1490` Direct)** with Metal HUD — zero Rosetta, zero mocks.
+Historical results from the original ARM64 engine on **Apple M5 (`2294×1490` Direct)**. Performance on the new engines has not been measured.
 
 | Game | Graphics Stack | Online / Anti-Cheat | Status | Observed Performance (M5) |
 |---|---|---|---|---|
@@ -57,7 +57,7 @@ Measured live on **Apple M5 (`2294×1490` Direct)** with Metal HUD — zero Rose
 
 ## Clean, Minimalist macOS UI
 
-No cluttered developer tabs, no manual Wine prefixes, and no Homebrew setup. GameBridge auto-discovers every game you install in Steam along with its Steam artwork.
+GameBridge reads local Steam libraries to discover installed games. The images below show the original alpha.
 
 <table>
   <tr>
@@ -78,62 +78,38 @@ No cluttered developer tabs, no manual Wine prefixes, and no Homebrew setup. Gam
 
 ## Quickstart
 
-These steps cover the original alpha. For the separate test app, follow the [experimental setup instructions](https://github.com/conman777/gamebridge/releases/tag/v0.3.1-experimental.1).
+For the newer experimental app, follow the [experimental setup instructions](GameBridge/COMPATIBILITY.md#first-run-without-a-game).
 
-### Requirements
-- **Mac:** Apple Silicon (`M1` / `M2` / `M3` / `M4` / `M5`)
-- **macOS:** macOS 14+ for DirectX 11 games (Counter-Strike 2); macOS 27.2 for DirectX 12 / KosmicKrisp titles (Path of Exile 2)
-- **Disk space:** ~80+ GB free for Steam + games
+### Original alpha
 
-### Install (4 Steps)
-1. Download **`GameBridge-0.3.0-alpha.1-arm64.zip`** from [**Releases**](https://github.com/conman777/gamebridge/releases/tag/v0.3.0-alpha.1) and drag **`GameBridge.app`** into **Applications**.
-2. The alpha is ad-hoc signed and has no Apple notarization. If macOS blocks it, review [Apple’s safety guidance](https://support.apple.com/en-us/102445) and stop if unsure.
-3. Open **GameBridge**, click **Install Steam**, and sign in with your own Steam account.
-4. Download **Counter-Strike 2**, **Path of Exile 2**, or any Windows Steam game — it appears in your GameBridge Library automatically.
-
-> **Privacy:** Steam sign-in, cloud saves, downloads, and game ownership stay entirely inside the official Windows Steam client. GameBridge never collects or stores your Steam credentials.
-
----
+1. Check your Mac first. The binaries bundled in the original alpha target **macOS 27.2 or later** on Apple silicon. An earlier manifest incorrectly said macOS 14. On earlier systems choose the experimental build and a compatible engine.
+2. Download [the original alpha](https://github.com/conman777/gamebridge/releases/tag/v0.3.0-alpha.1), unzip and move **GameBridge.app** to Applications. This app is ad-hoc signed and has no Apple notarization. Review [Apple’s safety guidance](https://support.apple.com/en-us/102445) if macOS blocks it.
+3. Choose **Install Steam**, sign in with your account and install the Windows build of a game. Confirm the download size and available space in Steam.
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    UI["GameBridge.app (SwiftUI)"] --> Steam["Windows Steam Client"]
-    Steam --> Wine["ARM64 Wine 11.18 + FEX-Emu (WoW64 / ARM64EC)"]
-    Wine --> DX11["DirectX 10/11 → DXMT"]
-    Wine --> DX12["DirectX 12 → VKD3D-Proton → KosmicKrisp"]
-    DX11 --> Metal["Apple Metal / MetalFX"]
-    DX12 --> Metal
-```
+Wine implements the Windows calls a game uses. CPU translation and graphics translation are separate jobs. The FEX engines use ARM64 Wine for x86-64 Windows programs. The Rosetta engine uses Intel Wine with WoW64 for 32-bit and 64-bit programs.
 
-- **Pure ARM64 Translation:** Wine 11.18 + FEX-Emu runs 64-bit and 32-bit x86 Windows games without Rosetta 2.
-- **DirectX 10/11 → Metal:** Powered by DXMT (`d3d11.dll`, `dxgi.dll`, `d3d10core.dll`, `winemetal`).
-- **DirectX 12 / Vulkan → Metal:** Powered by VKD3D-Proton + KosmicKrisp with MetalFX upscaling and frame generation.
-- **Built-in Compatibility Fixes:** Automatic Source 2 thread capping (`-threads 3`), ARM64 AFP for Steam Audio (`phonon.dll`), automated `CommonRedist` / `installscript.vdf` handling for VAC Trusted Mode, and VKD3D extension tuning for PoE2.
+- **DirectDraw 2D** uses software rendering for older 2D games. Select it manually because it disables 3D.
+- **WineD3D** targets DirectX 8 and 9 through Vulkan and Metal on the experimental Rosetta engine. Windowed drawing still needs testing on physical Macs.
+- **DXMT** translates DirectX 10 and 11 to Metal.
+- **Mullion** translates DirectX 10 through 12 to Metal. DirectX 12 requires a 64-bit program and additional GPU features.
+- **Original alpha** uses DXMT for DirectX 10 and 11, with VKD3D-Proton and KosmicKrisp for DirectX 12.
+- **Game profiles** hold launch preferences and reversible game-specific settings. Store clients manage downloads and publisher installation steps. Multiplayer eligibility depends on the publisher.
 
----
+## Remaining work
 
-## Roadmap
-
-- [x] Native ARM64 Wine + FEX + DXMT + VKD3D + KosmicKrisp bundled engine
-- [x] Counter-Strike 2 verified (local + official Valve VAC matchmaking)
-- [x] Path of Exile 2 verified (DX12 + MetalFX)
-- [x] Minimalist macOS SwiftUI Library + auto-discovery + Steam artwork
-- [ ] Universal `installscript.vdf` & VC++/DirectX baseline prefix prep for arbitrary Steam games
-- [ ] Data-driven JSON game-fixes database + per-game Compatibility Mode toggle
-- [ ] Lower KosmicKrisp macOS deployment target (macOS 15+) + DirectX 9 (`d3d9.dll`) support
-- [ ] Apple Developer ID signing & notarization (zero Gatekeeper prompts)
-- [ ] Standalone `.exe` & additional launcher support (Battle.net, GOG, Epic)
-
----
+- Test launchers, gameplay, input, audio, intro video, saves and repeated frame times on physical Macs.
+- Validate DirectX 12 rendering on a GPU supporting Metal residency sets.
+- Verify older games and their 32-bit installers independently.
+- Complete Developer ID signing and notarization before a stable release.
 
 ## Build from Source
 
-Requires an Apple Silicon Mac with Xcode command-line tools:
+Use an Apple silicon Mac with the Xcode command-line tools. The following builds the development launcher. The [experimental packaging workflow](.github/workflows/compatibility.yml) separately builds the Wine host, compiles the Windows checks and assembles the experimental archive.
 
 ```sh
-git clone https://github.com/conman777/gamebridge.git
+git clone --branch development/windows-compatibility https://github.com/conman777/gamebridge.git
 cd gamebridge/GameBridge
 
 # Run unit tests
@@ -149,5 +125,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on testing and submitting 
 
 ## Credits & Licenses
 
-GameBridge is licensed under the [MIT License](LICENSE). It builds on the incredible open-source work of:
-- [Wine](https://www.winehq.org/) · [FEX-Emu](https://fex-emu.com/) · [DXMT](https://github.com/3Shain/dxmt) · [VKD3D-Proton](https://github.com/HansKristian-Work/vkd3d-proton) · [Mesa / KosmicKrisp](https://www.mesa3d.org/)
+GameBridge is licensed under the [MIT License](LICENSE). The following upstream projects have their own licenses.
+- [Wine](https://www.winehq.org/) · [FEX-Emu](https://fex-emu.com/) · [DXMT](https://github.com/3Shain/dxmt) · [Mullion](https://github.com/dttdrv/mullion) · [VKD3D-Proton](https://github.com/HansKristian-Work/vkd3d-proton) · [Mesa / KosmicKrisp](https://www.mesa3d.org/) · [MetalVulkan](https://github.com/metalsharp/MetalVulkan) · [Zstandard](https://github.com/meta/zstd)

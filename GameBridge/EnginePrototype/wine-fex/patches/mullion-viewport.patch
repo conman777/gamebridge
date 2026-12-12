@@ -1,0 +1,75 @@
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -1264,6 +1264,19 @@
+   }
+ }
+
++/* On the macOS 15 paravirtual device an offset-only update can leave
++ * the previous draw's constants active. Keep each stage's table on the
++ * encoder, including when it spans multiple command batches. */
++static char gb_vertex_constants, gb_fragment_constants;
++static BOOL gb_rebind_constants;
++
++__attribute__((constructor)) static void
++gb_check_version(void) {
++  @autoreleasepool {
++    gb_rebind_constants = [NSProcessInfo processInfo].operatingSystemVersion.majorVersion == 15;
++  }
++}
++
+ static NTSTATUS
+ _MTLRenderCommandEncoder_encodeCommands(void *obj) {
+   struct unixcall_generic_obj_cmd_noret *params = obj;
+@@ -1299,21 +1312,39 @@
+     }
+     case WMTRenderCommandSetVertexBuffer: {
+       struct wmtcmd_render_setbuffer *body = (struct wmtcmd_render_setbuffer *)next;
++      if (gb_rebind_constants && body->index == SM50_BINDING_INDEX_CONSTANT_BUFFER)
++        objc_setAssociatedObject(encoder, &gb_vertex_constants, (id)body->buffer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+       [encoder setVertexBuffer:(id<MTLBuffer>)body->buffer offset:body->offset atIndex:body->index];
+       break;
+     }
+     case WMTRenderCommandSetVertexBufferOffset: {
+       struct wmtcmd_render_setbufferoffset *body = (struct wmtcmd_render_setbufferoffset *)next;
++      if (gb_rebind_constants && body->index == SM50_BINDING_INDEX_CONSTANT_BUFFER) {
++        id<MTLBuffer> table = objc_getAssociatedObject(encoder, &gb_vertex_constants);
++        if (table) {
++          [encoder setVertexBuffer:table offset:body->offset atIndex:body->index];
++          break;
++        }
++      }
+       [encoder setVertexBufferOffset:body->offset atIndex:body->index];
+       break;
+     }
+     case WMTRenderCommandSetFragmentBuffer: {
+       struct wmtcmd_render_setbuffer *body = (struct wmtcmd_render_setbuffer *)next;
++      if (gb_rebind_constants && body->index == SM50_BINDING_INDEX_CONSTANT_BUFFER)
++        objc_setAssociatedObject(encoder, &gb_fragment_constants, (id)body->buffer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+       [encoder setFragmentBuffer:(id<MTLBuffer>)body->buffer offset:body->offset atIndex:body->index];
+       break;
+     }
+     case WMTRenderCommandSetFragmentBufferOffset: {
+       struct wmtcmd_render_setbufferoffset *body = (struct wmtcmd_render_setbufferoffset *)next;
++      if (gb_rebind_constants && body->index == SM50_BINDING_INDEX_CONSTANT_BUFFER) {
++        id<MTLBuffer> table = objc_getAssociatedObject(encoder, &gb_fragment_constants);
++        if (table) {
++          [encoder setFragmentBuffer:table offset:body->offset atIndex:body->index];
++          break;
++        }
++      }
+       [encoder setFragmentBufferOffset:body->offset atIndex:body->index];
+       break;
+     }
+@@ -1349,6 +1380,12 @@
+     }
+     case WMTRenderCommandSetMeshBytes: {
+       struct wmtcmd_render_setbytes *body = (struct wmtcmd_render_setbytes *)next;
++      /* Mullion duplicates each viewport's raster scale to both vertex and
++       * mesh stages. The paravirtual encoder advertises setMeshBytes but
++       * throws when called. Keep the vertex update. Only omit its unused
++       * mesh copy on devices without Apple family 7. */
++      if (body->index == SM50_BINDING_INDEX_RASTER_SCALE && ![encoder.device supportsFamily:MTLGPUFamilyApple7])
++        break;
+       [encoder setMeshBytes:body->bytes.ptr length:body->length atIndex:body->index];
+       break;
+     }
