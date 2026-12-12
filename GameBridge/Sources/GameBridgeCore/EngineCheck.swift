@@ -44,10 +44,12 @@ public struct EngineCheckReport: Codable, Sendable {
         case .dx12 where !x86: probe = .readback12
         default: return nil
         }
-        guard let result = check(probe), result.state != .passed else { return nil }
+        var result = check(probe)
+        if renderer == .dx11, result?.state == .passed { result = check(x86 ? .present11x86 : .present11) }
+        guard let result, result.state != .passed else { return nil }
         let status = result.state == .skipped ? "was skipped" : "failed"
         var message = "\(result.title) \(status) in the last engine check. \(result.detail)"
-        if renderer == .dx12, check(.readback11)?.state == .passed, !message.contains("DirectX 11") {
+        if renderer == .dx12, check(.readback11)?.state == .passed, check(.present11)?.state == .passed, !message.contains("DirectX 11") {
             message += " DirectX 11 passed. If supported, select it in the game and in GameBridge."
         }
         return message
@@ -62,7 +64,7 @@ public struct EngineCheckReport: Codable, Sendable {
 
 enum EngineCheckProbe: String, CaseIterable {
     case platform, wow64, modules, modules32 = "modules-x86", dx10, dx10x86 = "dx10-x86"
-    case readback11, readback11x86 = "readback11-x86", readback12
+    case readback11, readback11x86 = "readback11-x86", present11, present11x86 = "present11-x86", readback12
 
     var filename: String { rawValue + ".exe" }
     var is32: Bool { self == .wow64 || rawValue.hasSuffix("-x86") }
@@ -80,6 +82,7 @@ enum EngineCheckProbe: String, CaseIterable {
         case .modules, .modules32: return "Metal libraries · \(bits)"
         case .dx10, .dx10x86: return "DirectX 10 device · \(bits)"
         case .readback11, .readback11x86: return "DirectX 11 pixels · \(bits)"
+        case .present11, .present11x86: return "DirectX 11 window · \(bits)"
         case .readback12: return "DirectX 12 pixels · 64-bit"
         }
     }
@@ -87,8 +90,8 @@ enum EngineCheckProbe: String, CaseIterable {
     static func selected(for provider: String) -> [Self] {
         switch provider {
         case ExperimentalEngine.legacyID: return allCases
-        case ExperimentalEngine.metalID: return [.platform, .modules, .dx10, .readback11, .readback12]
-        case ExperimentalEngine.compatID: return [.platform, .dx10, .readback11]
+        case ExperimentalEngine.metalID: return [.platform, .modules, .dx10, .readback11, .present11, .readback12]
+        case ExperimentalEngine.compatID: return [.platform, .dx10, .readback11, .present11]
         default: return []
         }
     }
@@ -111,6 +114,10 @@ enum EngineCheckProbe: String, CaseIterable {
             }
         case .dx10, .dx10x86:
             if lines.contains("PASS dx10 device") { return result(.passed, "A hardware render target is supported.") }
+        case .present11, .present11x86:
+            if lines.contains(Substring("PASS present dx11 bits=\(bits) frames=4")) {
+                return result(.passed, "Shaders drew four changing frames and presented them.")
+            }
         case .readback11, .readback11x86, .readback12:
             let api = self == .readback12 ? "dx12" : "dx11"
             let prefix = "PASS readback \(api) bits=\(bits) pixels=153 feature="
@@ -128,6 +135,7 @@ enum EngineCheckProbe: String, CaseIterable {
         if self == .readback12 && log.contains("Failed to create MTLResidencySet") {
             return result(.failed, "Metal could not allocate a residency set. Try DirectX 11 if the game supports it.")
         }
+        if log.contains("SCENE_MISMATCH") { return result(.failed, "The test scene was blank or stopped changing.") }
         if log.contains("PIXEL_MISMATCH") { return result(.failed, "The rendered pixels did not match.") }
         for line in log.split(whereSeparator: \.isNewline) where line.hasPrefix("CHECK_FAILED line=") {
             guard let field = line.split(separator: " ").last, field.hasPrefix("hr=0x"), field.count == 13,
@@ -136,6 +144,21 @@ enum EngineCheckProbe: String, CaseIterable {
         }
         if let exitCode { return result(.failed, "The Windows check exited with code \(exitCode).") }
         return result(.failed, "The Windows check did not finish normally.")
+    }
+
+    /// Mullion v0.5 sends mesh-stage data even for vertex-only shaders.
+    /// Ask a real encoder about the selector before attempting this path.
+    /// No GPU work is submitted.
+    static func supportsMeshBytes(_ device: MTLDevice) -> Bool {
+        let texture = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false)
+        texture.usage = .renderTarget
+        let pass = MTLRenderPassDescriptor()
+        guard let target = device.makeTexture(descriptor: texture), let queue = device.makeCommandQueue(),
+              let buffer = queue.makeCommandBuffer() else { return false }
+        pass.colorAttachments[0].texture = target
+        guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return false }
+        defer { encoder.endEncoding() }
+        return encoder.responds(to: NSSelectorFromString("setMeshBytes:length:atIndex:"))
     }
 
     /// The pinned DirectX 12 backend creates a Metal residency set before a device.
@@ -196,6 +219,12 @@ extension BridgeService {
                 try Task.checkCancellation()
                 if probe.requiresGPU && device == nil {
                     entries.append(probe.result(.skipped, "macOS reports no Metal device."))
+                    continue
+                }
+                if manifest.usesDirectMetal, probe == .present11 || probe == .present11x86,
+                   let device, !EngineCheckProbe.supportsMeshBytes(device) {
+                    let suggestion = probe.is32 ? "Windowed rendering is unverified." : "Try FEX + DXMT."
+                    entries.append(probe.result(.skipped, "This GPU lacks a Metal mesh command. " + suggestion))
                     continue
                 }
                 if probe == .readback12, let device, #available(macOS 15, *),

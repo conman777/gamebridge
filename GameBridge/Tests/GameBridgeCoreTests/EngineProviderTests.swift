@@ -22,6 +22,29 @@ final class EngineProviderTests: XCTestCase {
         try JSONEncoder().encode(manifest).write(to: root.appendingPathComponent("provider.json"))
         return (root, manifest)
     }
+    func testRepeatedPathLookupsObserveSameSizeEditsRemovalAndDamagedComponents() throws {
+        let (root, provider) = try fixture()
+        let paths = BridgePaths(root: root.deletingLastPathComponent(), providerRoot: root)
+        let manifest = root.appendingPathComponent(EngineProviderManifest.filename)
+        XCTAssertEqual(paths.providerManifest, provider)
+        XCTAssertEqual(paths.providerManifest, provider)
+        let previous = try Data(contentsOf: manifest)
+        let changed = String(decoding: previous, as: UTF8.self)
+            .replacingOccurrences(of: "test-provider", with: "next-provider")
+        XCTAssertEqual(changed.utf8.count, previous.count)
+        try Data(changed.utf8).write(to: manifest)
+        XCTAssertEqual(paths.providerManifest?.id, "next-provider")
+        XCTAssertTrue(paths.prefix.path.hasSuffix("/prefixes/next-provider"))
+        try Data("invalid".utf8).write(to: manifest)
+        XCTAssertNil(paths.providerManifest)
+        try previous.write(to: manifest)
+        XCTAssertEqual(paths.providerManifest, provider)
+        try Data("corrupt".utf8).write(to: root.appendingPathComponent("bin/wine"))
+        XCTAssertEqual(EngineProvider(root: root).inspect(host: host).state, .invalid)
+        try FileManager.default.removeItem(at: manifest)
+        XCTAssertNil(paths.providerManifest)
+    }
+
     func testPassiveReadinessChecksContentsAndDetectsChangedOrUnlistedFiles() throws {
         let (root, _) = try fixture()
         let provider = EngineProvider(root: root)

@@ -185,7 +185,7 @@ def main():
            ("HOME", "PATH", "TMPDIR", "LANG", "LC_ALL", "GAMEBRIDGE_SAFE_MODE")}
     env["GAMEBRIDGE_METALFX_FRAME_GEN"] = "0"
     if opts.trace_loader:
-        env["GAMEBRIDGE_WINEDEBUG"] = "-all,err+virtual,err+module"
+        env["GAMEBRIDGE_WINEDEBUG"] = "-all,err+virtual,err+module,warn+d3d,err+winediag,err+vulkan"
     report = {"version": 1, "gameplayVerified": False, "executionRequested": opts.execute,
               "cases": {}, "complete": False}
     if opts.execute:

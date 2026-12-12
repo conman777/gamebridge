@@ -16,7 +16,8 @@ public enum ExperimentalEngine {
         ["ntdll.so", "win32u.so", "winemac.so", "winevulkan.so"].map { "wine/lib/wine/aarch64-unix/" + $0 }
 
     public static func recommended(on host: EngineHost) -> String {
-        (EngineProviderManifest.osParts(host.osVersion) ?? []).lexicographicallyPrecedes([15, 0, 0]) ? compatID : metalID
+        if host.appleFamily7 == false { return compatID }
+        return (EngineProviderManifest.osParts(host.osVersion) ?? []).lexicographicallyPrecedes([15, 0, 0]) ? compatID : metalID
     }
 
     public static func name(_ providerID: String) -> String {
@@ -37,6 +38,11 @@ public enum ExperimentalEngine {
         case id: return "Original DXMT and Vulkan engine · macOS 27.2+ · 516 MB"
         default: return ""
         }
+    }
+
+    public static func graphicsWarning(_ providerID: String, on host: EngineHost = .current) -> String? {
+        guard [metalID, legacyID].contains(providerID), host.appleFamily7 == false else { return nil }
+        return "This GPU may be missing Metal mesh commands. For 64-bit DirectX 10 or 11, use FEX + DXMT."
     }
 
     public static func installationIssue(_ providerID: String, on host: EngineHost = .current) -> String? {

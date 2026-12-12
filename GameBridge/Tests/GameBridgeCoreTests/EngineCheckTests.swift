@@ -8,7 +8,7 @@ final class EngineCheckTests: XCTestCase {
         XCTAssertTrue(arm.contains(.readback12))
         XCTAssertFalse(arm.contains(where: \.is32))
         let compat = EngineCheckProbe.selected(for: ExperimentalEngine.compatID)
-        XCTAssertEqual(compat, [.platform, .dx10, .readback11])
+        XCTAssertEqual(compat, [.platform, .dx10, .readback11, .present11])
         let rosetta = EngineCheckProbe.selected(for: ExperimentalEngine.legacyID)
         XCTAssertTrue(rosetta.contains(.wow64))
         XCTAssertTrue(rosetta.contains(.readback11x86))
@@ -26,6 +26,11 @@ final class EngineCheckTests: XCTestCase {
             XCTAssertEqual(pixels.evaluate(invalid).state, .failed)
         }
         XCTAssertEqual(EngineCheckProbe.readback12.evaluate(correct).state, .failed)
+        let present = "PASS present dx11 bits=64 frames=4"
+        XCTAssertEqual(EngineCheckProbe.present11.evaluate(present).state, .passed)
+        XCTAssertEqual(EngineCheckProbe.present11.evaluate(present + "0").state, .failed)
+        XCTAssertEqual(EngineCheckProbe.present11x86.evaluate(present).state, .failed)
+        XCTAssertEqual(EngineCheckProbe.present11x86.evaluate(correct).state, .failed)
         XCTAssertEqual(EngineCheckProbe.modules.evaluate("PASS metal modules 32").state, .failed)
         let platform = "PLATFORM bits=64 page=4096 atomic_ms=0.32 audio_query=0 controller_query=1167\nPASS platform\n"
         XCTAssertEqual(EngineCheckProbe.platform.evaluate(platform).state, .passed)
@@ -48,7 +53,7 @@ final class EngineCheckTests: XCTestCase {
     func testCheckAdviceRespectsArchitectureAndNamesOnlyAnAvailableAlternative() {
         let report = EngineCheckReport(schemaVersion: 1, provider: ExperimentalEngine.legacyID,
             version: "test", macOS: "15.8", metalDeviceAvailable: true, gameplayVerified: false,
-            checks: [EngineCheckProbe.readback11.result(.passed, "OK"),
+            checks: [EngineCheckProbe.readback11.result(.passed, "OK"), EngineCheckProbe.present11.result(.passed, "OK"),
                      EngineCheckProbe.readback11x86.result(.failed, "Pixel mismatch."),
                      EngineCheckProbe.readback12.result(.skipped, "No residency sets.")])
         XCTAssertNil(report.warning(renderer: .dx11, architecture: .x64))

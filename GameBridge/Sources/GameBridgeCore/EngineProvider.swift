@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import Metal
 
 /// A relocatable inventory. Readiness means that these files match their declared
 /// identities; it does not establish that a game is compatible or performant.
@@ -257,7 +258,10 @@ public struct EngineHost: Sendable {
     public let architecture: String
     public let osVersion: String
     public let rosettaInstalled: Bool
-    public init(architecture: String, osVersion: String, rosettaInstalled: Bool) {
+    /// A VM can expose a much older GPU family than its physical Mac.
+    public let appleFamily7: Bool?
+    public init(architecture: String, osVersion: String, rosettaInstalled: Bool, appleFamily7: Bool? = nil) {
+        self.appleFamily7 = appleFamily7
         self.architecture = architecture; self.osVersion = osVersion; self.rosettaInstalled = rosettaInstalled
     }
     public static var current: Self {
@@ -268,7 +272,8 @@ public struct EngineHost: Sendable {
         #endif
         let os = ProcessInfo.processInfo.operatingSystemVersion
         return Self(architecture: architecture, osVersion: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
-                    rosettaInstalled: FileManager.default.fileExists(atPath: "/Library/Apple/usr/libexec/oah/libRosettaRuntime"))
+                    rosettaInstalled: FileManager.default.fileExists(atPath: "/Library/Apple/usr/libexec/oah/libRosettaRuntime"),
+                    appleFamily7: MTLCreateSystemDefaultDevice()?.supportsFamily(.apple7))
     }
 }
 
@@ -306,7 +311,6 @@ public struct EngineProvider: Sendable {
         do {
             let decoded = try EngineProviderManifest.load(at: manifestURL)
             manifest = decoded
-            _ = try decoded.validated()
             try verifyFiles(decoded)
             var issues = decoded.compatibilityIssues(on: host)
             let state: EngineReadiness = issues.isEmpty ? .ready : .incompatible

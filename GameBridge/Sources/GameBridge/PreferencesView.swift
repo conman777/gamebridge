@@ -65,6 +65,7 @@ struct PreferencesView: View {
                     if providerInput.isEmpty, ExperimentalEngine.choices.contains(draft.providerID) {
                         Text(ExperimentalEngine.details(draft.providerID)).font(.callout).foregroundStyle(.secondary)
                         if let reason = ExperimentalEngine.installationIssue(draft.providerID) { issueText(reason) }
+                        else if let warning = ExperimentalEngine.graphicsWarning(draft.providerID) { issueText(warning) }
                         if draft.providerID != model.settings.providerID || model.settings.runtimeRootPath != nil {
                             Text("Save to switch. Each engine has its own Windows environment and Steam installation. Existing files stay in place.")
                                 .font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -230,7 +231,7 @@ struct EngineCheckPanel: View {
                 }.buttonStyle(SecondaryButtonStyle(height: 32))
                     .disabled(unsaved || !model.canPrepareSteam || model.libraryRefreshing)
             }
-            Text("Runs small Windows programs in a temporary environment. Checks CPU and graphics support without Steam or a game. Setup may take a few minutes.")
+            Text("Runs small Windows programs in a temporary environment. A test window may appear briefly. No Steam or game needed.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let report, report.provider == model.settings.providerID {
                 Divider()

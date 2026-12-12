@@ -28,7 +28,7 @@ def include_source(archive, source):
         bundle.write(source, 'Wine-source/wine.tar.gz', compress_type=zipfile.ZIP_STORED)
         for item in inputs:
             bundle.write(item, 'Wine-source/EnginePrototype/wine-fex/' + item.relative_to(ENGINE).as_posix())
-        for item in ('compatibility-probe.c', 'metal-readback.c'):
+        for item in ('compatibility-probe.c', 'metal-readback.c', 'd3d11-stress.c'):
             bundle.write(ENGINE / item, 'Wine-source/EnginePrototype/wine-fex/' + item)
         bundle.write(PROJECT / 'Tools/compatibility-lab.py', 'Wine-source/Tools/compatibility-lab.py')
         bundle.writestr('Wine-source/README.txt', f"""GameBridge Experimental 0.3.1 build 5

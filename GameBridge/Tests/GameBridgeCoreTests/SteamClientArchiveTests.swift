@@ -1,0 +1,89 @@
+import Foundation
+import XCTest
+@testable import GameBridgeCore
+
+final class SteamClientArchiveTests: XCTestCase {
+    private func workspace() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Valve archive \(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        return dir
+    }
+
+    /// Fixture generation is development-only. The shipping installer never invokes Python.
+    private func fixture(_ name: String, under root: URL) throws -> URL {
+        let file = root.appendingPathComponent("synthetic.zip")
+        let script = #"""
+        import stat, sys, zipfile
+        with open(sys.argv[1], 'wb') as stream:
+            stream.write(bytes(range(20)))
+            with zipfile.ZipFile(stream, 'w', zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr(r'bin\folder\example.bin', b'data')
+                case = sys.argv[2]
+                if case == 'valid':
+                    archive.writestr(r'public\folder/asset name.txt', b'shared')
+                elif case == 'link':
+                    entry = zipfile.ZipInfo('linked')
+                    entry.create_system = 3
+                    entry.external_attr = (stat.S_IFLNK | 0o777) << 16
+                    archive.writestr(entry, 'bin')
+                elif case == 'collision':
+                    archive.writestr('bin/folder/example.bin', b'conflict')
+                else:
+                    archive.writestr(case, b'bad')
+        """#
+        _ = try ProcessRunner.capture("/usr/bin/python3", ["-c", script, file.path, name])
+        return file
+    }
+
+    func testHeaderAndMixedWindowsPathsExtractInAStagingDirectoryWithSpaces() throws {
+        let root = try workspace()
+        let source = try fixture("valid", under: root)
+        try SteamWin64Manifest.validateAndExtractZip(source, to: root)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("bin/folder/example.bin")), Data("data".utf8))
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("public/folder/asset name.txt")), Data("shared".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("public\\folder").path))
+    }
+
+    func testPreflightRejectsInvalidPathsAndLinksBeforeWritingTheFirstFile() throws {
+        for name in ["link", "collision", #"bin\..\other"#, #"C:\other"#, "../other"] {
+            let root = try workspace()
+            let source = try fixture(name, under: root)
+            XCTAssertThrowsError(try SteamWin64Manifest.validateAndExtractZip(source, to: root), name)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("bin").path), name)
+        }
+    }
+
+    func testRejectsRedirectedStagingFoldersAndNonZipInput() throws {
+        let root = try workspace()
+        let source = try fixture("valid", under: root)
+        let other = try workspace()
+        let bin = root.appendingPathComponent("bin")
+        try FileManager.default.createSymbolicLink(at: bin, withDestinationURL: other)
+        XCTAssertThrowsError(try SteamWin64Manifest.validateAndExtractZip(source, to: root))
+        XCTAssertThrowsError(try SteamWin64Manifest.validateAndExtractZip(source, to: bin))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: other.path), [])
+        try Data("not a zip".utf8).write(to: source)
+        XCTAssertThrowsError(try SteamWin64Manifest.validateAndExtractZip(source, to: other))
+    }
+
+    func testOptionalPinnedValveResourceArchive() throws {
+        guard let path = ProcessInfo.processInfo.environment["GAMEBRIDGE_VALVE_FIXTURE"] else {
+            throw XCTSkip("No optional public Valve resource fixture supplied.")
+        }
+        let root = try workspace()
+        let archive = URL(fileURLWithPath: path)
+        let expected = "5bdb97ec734f035c1d06a59b62980028b1b05b920c544ae3673b1a515d3d507e"
+        guard try Download.sha256(archive, maxBytes: 100_000) == expected else {
+            return XCTFail("Unexpected Steam resource fixture")
+        }
+        try SteamWin64Manifest.validateAndExtractZip(archive, to: root)
+        let first = root.appendingPathComponent("graphics/chkIndeterminate@2x.tga")
+        XCTAssertEqual(try Data(contentsOf: first).count, 7074)
+        let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey])
+        let actual = try XCTUnwrap(files?.allObjects as? [URL]).filter { url in
+            try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
+        }
+        XCTAssertEqual(actual.count, 109)
+    }
+}

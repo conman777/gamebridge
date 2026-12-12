@@ -24,7 +24,24 @@ public struct RuntimeSpec {
     public static let bundleName = "Wine Staging.app"
 }
 
+/// Path lookups (often dozens during one launch) can share a parsed manifest
+/// only when every byte still matches. Never cache a provider's readiness,
+/// inventory, checksums, permissions, compatibility, or prefix receipt.
+private final class ParsedProviderMetadata: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last: (bytes: Data, manifest: EngineProviderManifest)?
+
+    func read(_ file: URL) throws -> EngineProviderManifest {
+        let data = try EngineProviderManifest.boundedData(at: file, maxBytes: 32_000_000)
+        if let cached = lock.withLock({ last }), cached.bytes == data { return cached.manifest }
+        let value = try JSONDecoder().decode(EngineProviderManifest.self, from: data).validated()
+        if data.count <= 4_000_000 { lock.withLock { last = (data, value) } }
+        return value
+    }
+}
+
 public struct BridgePaths {
+    private static let metadata = ParsedProviderMetadata()
     public let root: URL
     public let wineOverride: URL?
     public let shaderCache: URL?
@@ -41,9 +58,7 @@ public struct BridgePaths {
     public var runtime: URL { providerRoot ?? root.appendingPathComponent("runtimes/wine-staging-11.17") }
     public var providerManifest: EngineProviderManifest? {
         // Resolving a path is passive. Full integrity is checked at service gates.
-        guard let manifest = try? EngineProviderManifest.load(at: runtime.appendingPathComponent(EngineProviderManifest.filename)),
-              (try? manifest.validated()) != nil else { return nil }
-        return manifest
+        return try? Self.metadata.read(runtime.appendingPathComponent(EngineProviderManifest.filename))
     }
     public var wine: URL { wineOverride ?? runtime.appendingPathComponent(providerManifest?.wineRelativePath ?? "\(RuntimeSpec.bundleName)/Contents/Resources/wine/bin/wine") }
     public var wineserver: URL { runtime.appendingPathComponent(providerManifest?.wineserverRelativePath ?? "\(RuntimeSpec.bundleName)/Contents/Resources/wine/bin/wineserver") }
@@ -248,10 +263,15 @@ public struct CommandPlan {
             env["WINEDLLOVERRIDES"] = mergeDLLOverrides(env["WINEDLLOVERRIDES"] ?? "", with: "mscoree,mshtml=")
         }
         if provider?.usesDirectMetal == true {
+            if provider?.id == ExperimentalEngine.legacyID {
+                // DirectX 8 and 9 use Wine's own libraries. Prefer the bundled
+                // MoltenVK driver over the deprecated macOS OpenGL stack.
+                env["WINE_D3D_CONFIG"] = "renderer=vulkan"
+            }
             // This provider supplies Wine builtins. A DXVK override or a DXMT
             // telemetry path would misrepresent which implementation ran.
             for key in Array(env.keys) where key.hasPrefix("DXMT_") || key.hasPrefix("MESA_")
-                || key.hasPrefix("VKD3D_") || key.hasPrefix("MVK_") { env.removeValue(forKey: key) }
+                || key.hasPrefix("VKD3D_") || (key.hasPrefix("MVK_") && provider?.id != ExperimentalEngine.legacyID) { env.removeValue(forKey: key) }
         } else {
             for key in vulkanEnvironmentKeys {
                 if let value = ProcessInfo.processInfo.environment[key] { env[key] = value }
@@ -951,15 +971,17 @@ public struct BridgeService {
 
         let steamDir = paths.steam.deletingLastPathComponent()
         let staging = steamDir.deletingLastPathComponent().appendingPathComponent(".steam-install-\(UUID().uuidString)", isDirectory: true)
-        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: staging) }
 
-        for (index, (pkg, archive)) in downloadedArchives.enumerated() {
+        for (index, (package, archive)) in downloadedArchives.enumerated() {
             try Task.checkCancellation()
             progress(.init(phase: "Extracting Steam (\(index + 1)/\(downloadedArchives.count))",
                            completedBytes: Int64(index), totalBytes: Int64(downloadedArchives.count)))
+            guard try Download.sha256(archive, maxBytes: package.size) == package.sha256 else {
+                throw BridgeError("A Steam package changed before extraction. Retry the installation.")
+            }
             try SteamWin64Manifest.validateAndExtractZip(archive, to: staging)
-            _ = pkg
         }
 
         let packageDir = staging.appendingPathComponent("package", isDirectory: true)
@@ -1223,42 +1245,5 @@ public struct SteamWin64Manifest: Equatable, Sendable {
             }
         }
         return tokens
-    }
-
-    public static func validateAndExtractZip(_ archive: URL, to destination: URL) throws {
-        // Valve's Windows Steam ZIPs use backslashes ('\') as path separators.
-        // Normalize '\' -> '/', reject traversal/drive/symlink entries, and extract safely.
-        let script = """
-        import os, stat, sys, zipfile
-        archive_path, dest_root = sys.argv[1], os.path.realpath(sys.argv[2])
-        with zipfile.ZipFile(archive_path, 'r') as zf:
-            for info in zf.infolist():
-                raw = info.filename
-                mode = info.external_attr >> 16
-                if stat.S_ISLNK(mode):
-                    raise SystemExit(f"The Steam archive contains an unsupported symlink: {raw}")
-                norm = raw.replace('\\\\', '/')
-                if norm.startswith('/') or ':' in norm:
-                    raise SystemExit(f"The Steam archive contains an unsafe path: {raw}")
-                parts = [p for p in norm.split('/') if p and p != '.']
-                if any(p == '..' for p in parts):
-                    raise SystemExit(f"The Steam archive contains a traversal path: {raw}")
-                if not parts:
-                    continue
-                target = os.path.realpath(os.path.join(dest_root, *parts))
-                if target != dest_root and not target.startswith(dest_root + os.sep):
-                    raise SystemExit(f"The Steam archive escapes its destination: {raw}")
-                if norm.endswith('/') or info.is_dir():
-                    os.makedirs(target, exist_ok=True)
-                else:
-                    os.makedirs(os.path.dirname(target), exist_ok=True)
-                    with zf.open(info, 'r') as src, open(target, 'wb') as dst:
-                        while True:
-                            chunk = src.read(1024 * 1024)
-                            if not chunk:
-                                break
-                            dst.write(chunk)
-        """
-        _ = try ProcessRunner.capture("/usr/bin/python3", ["-c", script, archive.path, destination.path], timeout: 120, maxBytes: 1_048_576)
     }
 }

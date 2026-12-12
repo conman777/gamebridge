@@ -301,6 +301,10 @@ public struct GameCompatibilityPlan: Codable, Sendable {
         if let provider {
             blockers += provider.compatibilityIssues(on: host)
             if let issue = provider.graphicsIssue(for: selected, on: host) { blockers.append(issue) }
+            if let warning = ExperimentalEngine.graphicsWarning(provider.id, on: host),
+               [.dx10, .dx11, .dx12].contains(selected) {
+                warnings.append(warning)
+            }
             if provider.usesDirectMetal, selected == .dx12,
                let os = EngineProviderManifest.osParts(host.osVersion), os.lexicographicallyPrecedes([26, 4, 0]) {
                 warnings.append("Mullion exposes DirectX 12 feature level 11_1 on this Mac. Games requiring 12_0 or higher need macOS 26.4 or later.")

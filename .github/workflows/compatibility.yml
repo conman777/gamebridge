@@ -21,6 +21,13 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Fetch a checksum-pinned 98 KB Valve graphics resource fixture
+        run: |
+          curl -fsSL --max-time 30 --retry 2 --max-filesize 100000 \
+            https://client-update.fastly.steamstatic.com/resources_hidpi_all.zip.a110d78e994c028dc1c412951e87a0c4e9c819f7 \
+            -o "$RUNNER_TEMP/resources.zip"
+          echo "5bdb97ec734f035c1d06a59b62980028b1b05b920c544ae3673b1a515d3d507e  $RUNNER_TEMP/resources.zip" | shasum -a 256 -c -
+          echo "GAMEBRIDGE_VALVE_FIXTURE=$RUNNER_TEMP/resources.zip" >> "$GITHUB_ENV"
       - name: Swift, Python and passive CLI checks
         run: GAMEBRIDGE_UI_OUTPUT="$RUNNER_TEMP/Interface" python3 Tools/verify-offline.py --run
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -70,13 +77,23 @@ jobs:
             --toolchain "$RUNNER_TEMP/mingw/bin" --output "$RUNNER_TEMP/wine-guest" \
             --case wow64 --case platform --case modules-x86 --case modules \
             --case dx10 --case dx10-x86 --case readback11 --case readback11-x86 $dx12 \
-            --case present11 --case present11-x86 --case dx8 --case dx9 --case dx9-x64 --case wine-vulkan --passes 1
+            --case dx8 --case dx9 --case dx9-x64 --case wine-vulkan --passes 1 --trace-loader
+      - name: Verify windowed rendering on compatible GPUs
+        run: |
+          family=$(xcrun swift -e 'import Metal; print(MTLCreateSystemDefaultDevice()!.supportsFamily(.apple7))')
+          if test "$family" = true; then
+            python3 Tools/compatibility-lab.py --execute --allow-experimental --share-prefix --check .build/debug/gamebridge-check \
+              --provider "$RUNNER_TEMP/legacy/runtimes/wine-rosetta-mullion" --toolchain "$RUNNER_TEMP/mingw/bin" \
+              --output "$RUNNER_TEMP/windows-test" --case present11 --case present11-x86
+          else
+            echo "::notice::This GPU lacks Apple GPU family 7. Mullion window tests require mesh-stage data binding."
+          fi
       - name: Show synthetic results
         if: always()
         run: |
           if test -f "$RUNNER_TEMP/wine-guest/report.json"; then
             cat "$RUNNER_TEMP/wine-guest/report.json"
-            find "$RUNNER_TEMP/wine-guest/data/logs" -type f -name '*.log' -exec tail -n 10 {} \; || true
+            find "$RUNNER_TEMP/wine-guest/data/logs" -type f -name '*.log' -exec tail -n 20 {} \; || true
           fi
   windows:
     runs-on: macos-26
@@ -139,7 +156,7 @@ jobs:
           python3 Tools/compatibility-lab.py --execute --allow-experimental --share-prefix \
             --check "$CHECK" --provider "$PROVIDER" \
             --toolchain "$RUNNER_TEMP/mingw/bin" --output "$RUNNER_TEMP/guest" \
-            --case platform --case modules --case present11 --passes 1 --trace-loader
+            --case platform --case modules --passes 1 --trace-loader
       - name: Run the packaged Windows support check
         if: always() && env.CHECK != ''
         run: |
