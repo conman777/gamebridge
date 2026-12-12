@@ -23,6 +23,11 @@ jobs:
         run: |
           bash build.sh --release
           python3 Release/package_alpha2.py
+      - name: Check independent clones and no-overwrite behavior with synthetic files
+        working-directory: GameBridge
+        run: |
+          xcrun swiftc -target arm64-apple-macosx14.0 -parse-as-library -module-name GameBridgeCore Sources/GameBridgeCore/*.swift Release/check_poe2_setup.swift -o "$RUNNER_TEMP/check-poe2"
+          "$RUNNER_TEMP/check-poe2"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: alpha2-arm64

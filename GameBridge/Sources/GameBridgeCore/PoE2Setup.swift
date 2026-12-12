@@ -22,6 +22,9 @@ public enum PoE2Setup {
     public static func windowsInstallation(roots: [URL]) -> GameInstallation {
         var pending: GameInstallation?
         for root in roots {
+            let apps = root.lastPathComponent.lowercased() == "steamapps" ? root : root.appendingPathComponent("steamapps")
+            var info = stat()
+            if lstat(apps.appendingPathComponent(manifest).path, &info) != 0 && errno == ENOENT { continue }
             let state = GameInstallationDiscovery.inspect(profile: profile, libraryRoots: [root])
             if let path = state.directory {
                 let directory = URL(fileURLWithPath: path)

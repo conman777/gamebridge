@@ -134,8 +134,15 @@ import GameBridgeCore
             let profile: GameProfile
             if let catalog = GameCatalog.entry(steamID: gameID) { profile = catalog.profile }
             else { profile = try GameProfile(steamID: gameID, title: "Steam app \(gameID)") }
-            let arguments = install ? [paths.steam.path] + CommandPlan.steamBaseFlags + ["steam://install/\(profile.steamID)"]
-                : [paths.steam.path] + CommandPlan.steamGameFlags + ["-applaunch", profile.steamID] + profile.launchArguments
+            var arguments = [paths.steam.path]
+            if install {
+                arguments += CommandPlan.steamBaseFlags
+                arguments.append("steam://install/\(profile.steamID)")
+            } else {
+                arguments += CommandPlan.steamGameFlags
+                arguments += ["-applaunch", profile.steamID]
+                arguments += profile.launchArguments
+            }
             let plan = CommandPlan.wine(paths, arguments: arguments)
             let inspection = service.runtimeInspection()
             var blockers = inspection.state == .ready ? [] : inspection.issues
