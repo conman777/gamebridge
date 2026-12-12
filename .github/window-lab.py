@@ -84,12 +84,12 @@ for mode, change in settings.items():
     file.write_text(candidate)
     opts = ['clang', '-O2', '-fblocks', '-fno-objc-arc', '-DNDEBUG', '-arch', 'arm64', '-dynamiclib',
             '-mmacosx-version-min=14.0', '-I'+str(src/'airconv'), file, link/'winemac.so', link/'ntdll.so',
-            core, '-lsqlite3', '-Wl,-headerpad_max_install_names', '-Wl,-install_name,@loader_path/winemetal.so',
+            core, '-lsqlite3', '-Wl,-headerpad_max_install_names', '-Wl,-install_name,@loader_path/research.so',
             '-o', binary]
     for library in ('Foundation','Metal','MetalFX','CoreFoundation','QuartzCore','ColorSync','Cocoa','CoreGraphics'):
         opts.extend(['-framework',library])
     subprocess.run(opts, check=True)
-    subprocess.run(['install_name_tool', '-change', '@loader_path/winemetal.so', '@loader_path/airconv.so', binary], check=True)
+    subprocess.run(['install_name_tool', '-id', '@loader_path/winemetal.so', '-change', '@loader_path/winemetal.so', '@loader_path/airconv.so', binary], check=True)
     subprocess.run(['codesign', '--force', '--sign', '-', '--timestamp=none', binary], check=True)
     if mode == 'reference':
         subprocess.run(['otool', '-L', binary], check=True)
