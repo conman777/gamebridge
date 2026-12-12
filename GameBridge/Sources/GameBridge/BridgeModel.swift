@@ -6,8 +6,9 @@ import GameBridgeCore
 @MainActor final class BridgeModel: ObservableObject {
     static let experimentalBuild = Bundle.main.bundleIdentifier == "org.gamebridge.GameBridge.experimental"
     static let appName = experimentalBuild ? "GameBridge Experimental" : "GameBridge"
+    let isExperimental: Bool
     var usesManagedEngine: Bool {
-        Self.experimentalBuild && ExperimentalEngine.choices.contains(settings.providerID) && settings.runtimeRootPath == nil
+        isExperimental && ExperimentalEngine.choices.contains(settings.providerID) && settings.runtimeRootPath == nil
     }
     var engineInstallIssue: String? {
         usesManagedEngine ? ExperimentalEngine.installationIssue(settings.providerID) : nil
@@ -84,7 +85,8 @@ import GameBridgeCore
     private let commandCache: URL?
     private var readiness = false
 
-    init(arguments args: [String] = CommandLine.arguments) {
+    init(arguments args: [String] = CommandLine.arguments, experimental: Bool? = nil) {
+        isExperimental = experimental ?? Self.experimentalBuild
         func option(_ name: String) -> String? {
             guard let index = args.firstIndex(of: name), args.count > index + 1 else { return nil }
             return args[index + 1]
@@ -123,8 +125,8 @@ import GameBridgeCore
         catch { initialProblems.append("Settings: \(error.localizedDescription)"); settingsLoadFailed = true }
         if !demoMode, loadedSettings.runtimeRootPath == nil,
            loadedSettings.providerID == "wine-staging-11.17",
-           Self.experimentalBuild || Self.bundledProviderRoot(id: ExperimentalEngine.id) != nil {
-            loadedSettings.providerID = Self.experimentalBuild ? ExperimentalEngine.recommended(on: .current) : ExperimentalEngine.id
+           isExperimental || Self.bundledProviderRoot(id: ExperimentalEngine.id) != nil {
+            loadedSettings.providerID = isExperimental ? ExperimentalEngine.recommended(on: .current) : ExperimentalEngine.id
             loadedSettings.allowExperimentalProviders = true
         }
         loadedSettings.safeMode = safeMode

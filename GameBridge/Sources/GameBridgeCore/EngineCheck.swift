@@ -87,10 +87,34 @@ enum EngineCheckProbe: String, CaseIterable {
             if let line = lines.first(where: { $0.hasPrefix(prefix) }) {
                 let levels = ["0xb000": "11_0", "0xb100": "11_1", "0xc000": "12_0", "0xc100": "12_1", "0xc200": "12_2"]
                 let level = levels[String(line.dropFirst(prefix.count))]
-                return result(.passed, "All 153 pixels matched." + (level.map { " Feature level \($0)." } ?? ""))
+                if let level { return result(.passed, "All 153 pixels matched. Feature level \(level).") }
             }
         }
         return result(.failed, "The program exited without the expected result.")
+    }
+
+    /// Return fixed text or a validated Windows result code, never log fragments.
+    func failure(_ log: String, exitCode: Int32?) -> EngineCheckReport.Entry {
+        if self == .readback12 && log.contains("Failed to create MTLResidencySet") {
+            return result(.failed, "Metal could not allocate a residency set. Try DirectX 11 if the game supports it.")
+        }
+        if log.contains("PIXEL_MISMATCH") { return result(.failed, "The rendered pixels did not match.") }
+        for line in log.split(whereSeparator: \.isNewline) where line.hasPrefix("CHECK_FAILED line=") {
+            guard let field = line.split(separator: " ").last, field.hasPrefix("hr=0x"), field.count == 13,
+                  let code = UInt32(field.dropFirst(5), radix: 16) else { continue }
+            return result(.failed, String(format: "DirectX returned 0x%08X.", code))
+        }
+        if let exitCode { return result(.failed, "The Windows check exited with code \(exitCode).") }
+        return result(.failed, "The Windows check did not finish normally.")
+    }
+
+    /// The pinned DirectX 12 backend creates a Metal residency set before a device.
+    /// Some virtual GPUs can render DirectX 11 but cannot allocate that set.
+    @available(macOS 15, *)
+    static func supportsResidencySets(_ device: MTLDevice) -> Bool {
+        let descriptor = MTLResidencySetDescriptor()
+        descriptor.initialCapacity = 1
+        return (try? device.makeResidencySet(descriptor: descriptor)) != nil
     }
 
     static func resources(in folder: URL, selected: [Self]) throws -> [Self: URL] {
@@ -126,7 +150,7 @@ extension BridgeService {
             throw BridgeError("Choose an installed experimental engine in the packaged app to run this check.")
         }
         let programs = try EngineCheckProbe.resources(in: resources, selected: probes)
-        let metal = MTLCreateSystemDefaultDevice() != nil
+        let device = MTLCreateSystemDefaultDevice()
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("GameBridgeCheck-\(UUID().uuidString)")
         let scratch = BridgePaths(root: root, providerRoot: paths.runtime)
@@ -140,8 +164,13 @@ extension BridgeService {
             try isolated.verifyPreparedPrefix()
             for probe in probes {
                 try Task.checkCancellation()
-                if probe.requiresGPU && !metal {
+                if probe.requiresGPU && device == nil {
                     entries.append(probe.result(.skipped, "macOS reports no Metal device."))
+                    continue
+                }
+                if probe == .readback12, let device, #available(macOS 15, *),
+                   !EngineCheckProbe.supportsResidencySets(device) {
+                    entries.append(probe.result(.skipped, "Metal cannot allocate a residency set. Try DirectX 11 if available."))
                     continue
                 }
                 guard let program = programs[probe] else { throw BridgeError("A diagnostic file is missing.") }
@@ -154,11 +183,8 @@ extension BridgeService {
                     entries.append(probe.evaluate(output))
                 } catch is CancellationError { throw CancellationError() }
                 catch let error as LoggedProcessError {
-                    let detail: String
-                    if error.message.contains("PIXEL_MISMATCH") { detail = "The rendered pixels did not match." }
-                    else if let code = error.exitCode { detail = "The Windows check exited with code \(code)." }
-                    else { detail = "The Windows check did not finish normally." }
-                    entries.append(probe.result(.failed, detail))
+                    let tail = ProcessRunner.logTail(error.log, maxBytes: 8192)
+                    entries.append(probe.failure(tail, exitCode: error.exitCode))
                 }
             }
         } catch {
@@ -167,8 +193,9 @@ extension BridgeService {
         }
         await isolated.finishDiagnostic()
         try Task.checkCancellation()
-        return EngineCheckReport(schemaVersion: 1, provider: manifest.id, version: manifest.version,
-            macOS: EngineHost.current.osVersion, metalDeviceAvailable: metal, gameplayVerified: false, checks: entries)
+        return EngineCheckReport(schemaVersion: 1, provider: manifest.id,
+            version: EngineProviderManifest.validIdentifier(manifest.version) ? manifest.version : "custom",
+            macOS: EngineHost.current.osVersion, metalDeviceAvailable: device != nil, gameplayVerified: false, checks: entries)
     }
 
     /// Never remove an environment still in use. Let macOS reclaim a busy

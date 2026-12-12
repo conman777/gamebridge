@@ -1,0 +1,75 @@
+import Foundation
+import XCTest
+@testable import GameBridgeCore
+
+final class EngineCheckTests: XCTestCase {
+    func testEachEngineGetsOnlyTheGuestProgramsItSupports() {
+        let arm = EngineCheckProbe.selected(for: ExperimentalEngine.metalID)
+        XCTAssertTrue(arm.contains(.readback12))
+        XCTAssertFalse(arm.contains(where: \.is32))
+        let compat = EngineCheckProbe.selected(for: ExperimentalEngine.compatID)
+        XCTAssertEqual(compat, [.platform, .dx10, .readback11])
+        let rosetta = EngineCheckProbe.selected(for: ExperimentalEngine.legacyID)
+        XCTAssertTrue(rosetta.contains(.wow64))
+        XCTAssertTrue(rosetta.contains(.readback11x86))
+        XCTAssertTrue(EngineCheckProbe.selected(for: "unknown-engine").isEmpty)
+        XCTAssertTrue(EngineCheckProbe.selected(for: ExperimentalEngine.id).isEmpty)
+    }
+
+    func testWrongBitnessOrMereLibraryLoadingCannotPassThePixelCheck() {
+        let correct = "PASS readback dx11 bits=32 pixels=153 feature=0xb100\r\n"
+        let pixels = EngineCheckProbe.readback11x86
+        XCTAssertEqual(pixels.evaluate(correct).state, .passed)
+        XCTAssertTrue(pixels.evaluate(correct).detail.contains("11_1"))
+        for invalid in [correct.replacingOccurrences(of: "0xb100", with: "other"), "", "PASS metal modules 32", correct.replacingOccurrences(of: "153", with: "152"),
+                        correct.replacingOccurrences(of: "bits=32", with: "bits=64")] {
+            XCTAssertEqual(pixels.evaluate(invalid).state, .failed)
+        }
+        XCTAssertEqual(EngineCheckProbe.readback12.evaluate(correct).state, .failed)
+        XCTAssertEqual(EngineCheckProbe.modules.evaluate("PASS metal modules 32").state, .failed)
+        let platform = "PLATFORM bits=64 page=4096 atomic_ms=0.32 audio_query=0 controller_query=1167\nPASS platform\n"
+        XCTAssertEqual(EngineCheckProbe.platform.evaluate(platform).state, .passed)
+        XCTAssertEqual(EngineCheckProbe.wow64.evaluate(platform).state, .failed)
+        XCTAssertEqual(EngineCheckProbe.platform.evaluate("PASS platform").state, .failed)
+    }
+
+    func testReportOnlyExtractsRecognizedGraphicsFailuresAndCodes() {
+        let probe = EngineCheckProbe.readback12
+        let output = "/private/name/game.exe\nCHECK_FAILED line=67 hr=0x80004005\n"
+        XCTAssertEqual(probe.failure(output, exitCode: 1).detail, "DirectX returned 0x80004005.")
+        XCTAssertEqual(probe.failure(output + "Failed to create MTLResidencySet: private", exitCode: 1).detail,
+                       "Metal could not allocate a residency set. Try DirectX 11 if the game supports it.")
+        XCTAssertEqual(probe.failure("CHECK_FAILED line=67 hr=0xNotAPath\n", exitCode: 1).detail,
+                       "The Windows check exited with code 1.")
+        XCTAssertFalse(probe.failure("private sign-in data", exitCode: nil).detail.contains("private"))
+        XCTAssertEqual(probe.failure("PIXEL_MISMATCH", exitCode: 2).state, .failed)
+    }
+
+    func testSharingCannotIncludeRawLogsOrAFalseGameplayClaim() throws {
+        let output = "private-path/account/game.exe\nPASS readback dx12 bits=64 pixels=153 feature=0xc200\n"
+        let report = EngineCheckReport(schemaVersion: 1, provider: ExperimentalEngine.metalID,
+            version: "1", macOS: "26.7", metalDeviceAvailable: true, gameplayVerified: false,
+            checks: [EngineCheckProbe.readback12.evaluate(output),
+                     EngineCheckProbe.platform.evaluate("private error text"),
+                     EngineCheckProbe.dx10.result(.skipped, "No device")])
+        XCTAssertEqual(report.summary, "1 passed · 1 failed · 1 skipped")
+        let text = try report.text()
+        XCTAssertFalse(text.contains("private"))
+        XCTAssertFalse(text.contains("account"))
+        XCTAssertTrue(text.contains("12_2"))
+        XCTAssertFalse(try JSONDecoder().decode(EngineCheckReport.self, from: Data(text.utf8)).gameplayVerified)
+    }
+
+    func testSafeModeRejectsEvenBeforeInspectingAProviderOrBuildingAPrefix() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let service = BridgeService(paths: BridgePaths(root: root),
+                                    policy: .init(safeMode: true, allowExperimentalProviders: true))
+        do {
+            _ = try await service.checkEngine()
+            XCTFail("Safe mode allowed engine execution")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Safe mode"))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+    }
+}

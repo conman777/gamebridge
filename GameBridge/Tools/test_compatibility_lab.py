@@ -53,6 +53,15 @@ class CompatibilityLabTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             lab.read_metrics("dx9", "Program exited successfully")
 
+    def test_pixel_and_dll_results_require_the_exact_architecture_and_api(self):
+        frame = "PASS readback dx11 bits=32 pixels=153 feature=0xb000"
+        self.assertEqual(lab.read_metrics("readback11-x86", frame), {})
+        for case in ("readback11", "readback12", "modules", "modules-x86"):
+            with self.assertRaises(ValueError):
+                lab.read_metrics(case, frame)
+        with self.assertRaises(ValueError):
+            lab.read_metrics("readback11-x86", frame.replace("153", "152"))
+
     def test_dx12_without_upscaling_cannot_pass_the_metalfx_case(self):
         text = ("[d3d12-scene] Render 2560x1440 | xess=OFF\n"
                 "[d3d12-scene] 160 frames: 72.0 FPS (avg 13.89 ms | p50 13.20 ms | p95 15.50 ms | p99 21.00 ms)")

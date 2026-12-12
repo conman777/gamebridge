@@ -36,8 +36,17 @@ struct PreferencesView: View {
                     Button("Cancel") { model.cancelOperation() }.buttonStyle(SecondaryButtonStyle())
                 }.padding(16).background(Color.bridgePanel, in: RoundedRectangle(cornerRadius: 12))
             }
+            if let error { Label(error, systemImage: "exclamationmark.circle").font(.system(size: 12)).foregroundStyle(.orange) }
+            if hasChanges {
+                HStack {
+                    Button("Revert") { loadDraft() }.buttonStyle(SecondaryButtonStyle(height: 36))
+                    Spacer()
+                    Button("Save changes") { save() }.buttonStyle(PrimaryButtonStyle(height: 36))
+                        .disabled(model.busy || model.settingsLoadFailed).keyboardShortcut("s")
+                }
+            }
             panel("Engine & Steam") {
-                if BridgeModel.experimentalBuild {
+                if model.isExperimental {
                     Picker("Windows engine", selection: Binding(get: {
                         providerInput.isEmpty && ExperimentalEngine.choices.contains(draft.providerID) ? draft.providerID : "custom"
                     }, set: { value in
@@ -83,7 +92,7 @@ struct PreferencesView: View {
                 ForEach(Array(model.actionableRuntimeIssues.enumerated()), id: \.offset) { _, issue in issueText(issue) }
             }
             if model.usesManagedEngine && model.settings.providerID != ExperimentalEngine.id && model.runtimeDetected {
-                EngineCheckPanel(unsaved: hasChanges)
+                EngineCheckPanel(unsaved: hasChanges, report: model.engineCheck)
             }
             panel("Steam library folders") {
                 Text("Extra folders where Steam keeps games, such as an external drive.").font(.system(size: 12)).foregroundStyle(.secondary)
@@ -159,15 +168,6 @@ struct PreferencesView: View {
                 }.padding(.horizontal, 20).padding(.bottom, 20)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).background(Color.bridgePanel, in: RoundedRectangle(cornerRadius: 12))
-            if let error { Label(error, systemImage: "exclamationmark.circle").font(.system(size: 12)).foregroundStyle(.orange) }
-            if hasChanges {
-                HStack {
-                    Button("Revert") { loadDraft() }.buttonStyle(SecondaryButtonStyle(height: 36))
-                    Spacer()
-                    Button("Save changes") { save() }.buttonStyle(PrimaryButtonStyle(height: 36))
-                        .disabled(model.busy || model.settingsLoadFailed).keyboardShortcut("s")
-                }
-            }
         }.frame(maxWidth: 760, alignment: .leading).onAppear { loadDraft() }
     }
     private func issueText(_ text: String) -> some View {
@@ -213,10 +213,11 @@ struct PreferencesView: View {
     }
 }
 
-private struct EngineCheckPanel: View {
+struct EngineCheckPanel: View {
     @EnvironmentObject private var model: BridgeModel
     @State private var copied = false
     let unsaved: Bool
+    let report: EngineCheckReport?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -231,7 +232,7 @@ private struct EngineCheckPanel: View {
             }
             Text("Runs small Windows programs in a temporary environment. Checks CPU and graphics support without Steam or a game. Setup may take a few minutes.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let report = model.engineCheck, report.provider == model.settings.providerID {
+            if let report, report.provider == model.settings.providerID {
                 Divider()
                 ForEach(report.checks) { check in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {

@@ -22,7 +22,14 @@ jobs:
         with:
           persist-credentials: false
       - name: Swift, Python and passive CLI checks
-        run: python3 Tools/verify-offline.py --run
+        run: GAMEBRIDGE_UI_OUTPUT="$RUNNER_TEMP/Interface" python3 Tools/verify-offline.py --run
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: interface-samples
+          path: ${{ runner.temp }}/Interface/*.png
+          retention-days: 3
+          if-no-files-found: error
   legacy:
     runs-on: macos-15
     timeout-minutes: 20
@@ -46,11 +53,23 @@ jobs:
           tar -xf "$RUNNER_TEMP/llvm-mingw.tar.xz" --strip-components=1 -C "$RUNNER_TEMP/mingw"
       - name: Run 32-bit and 64-bit Windows fixtures without Steam
         run: |
+          # A DX12 device requires Metal residency sets. Measure support on this
+          # runner independently of Wine, and fail on any other graphics error.
+          residency=$(xcrun swift -e 'import Metal
+          guard let gpu = MTLCreateSystemDefaultDevice() else { fatalError("Metal unavailable") }
+          let d = MTLResidencySetDescriptor()
+          d.initialCapacity = 1
+          print((try? gpu.makeResidencySet(descriptor: d)) != nil ? "available" : "unavailable")')
+          case "$residency" in
+            available) dx12="--case readback12" ;;
+            unavailable) dx12=""; echo "::notice::DirectX 12 skipped. This Metal device cannot allocate residency sets." ;;
+            *) exit 1 ;;
+          esac
           python3 Tools/compatibility-lab.py --execute --allow-experimental --share-prefix --check .build/debug/gamebridge-check \
             --provider "$RUNNER_TEMP/legacy/runtimes/wine-rosetta-mullion" \
             --toolchain "$RUNNER_TEMP/mingw/bin" --output "$RUNNER_TEMP/wine-guest" \
             --case wow64 --case platform --case modules-x86 --case modules \
-            --case dx10 --case dx10-x86 --case readback11 --case readback11-x86 --case readback12 --passes 1
+            --case dx10 --case dx10-x86 --case readback11 --case readback11-x86 $dx12 --passes 1
       - name: Show synthetic results
         if: always()
         run: |

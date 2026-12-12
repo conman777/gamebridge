@@ -87,7 +87,12 @@ def run_case(name, opts, work, env, result):
     program = work / (name + ".exe")
     compiler = opts.toolchain / (arch + "-w64-mingw32-clang")
     result["phase"] = "compile"
-    invocation([compiler, "-O2", SOURCE / source, *flags, "-o", program], work, env, 120)
+    # PE symbol tables can contain the full compiler and runner paths. Keep
+    # diagnostic release files free of build-host paths just like the Mac app.
+    options = ["-O2", "-g0", "-s", "-Wl,--no-insert-timestamp",
+               f"-ffile-prefix-map={SOURCE}=gamebridge", f"-ffile-prefix-map={work}=.",
+               f"-ffile-prefix-map={opts.toolchain.parent}=llvm-mingw"]
+    invocation([compiler, *options, SOURCE / source, *flags, "-o", program.name], work, env, 120)
     if opts.build_only:
         result["status"] = "built"
         return

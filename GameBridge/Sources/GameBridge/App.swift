@@ -109,7 +109,7 @@ struct BridgeView: View {
             HStack(spacing: 9) {
                 Image(systemName: "square.stack.3d.up.fill").font(.system(size: 18, weight: .medium)).foregroundStyle(Color.bridgeAccent)
                 Text("gamebridge").font(.system(size: 16, weight: .bold)).tracking(-0.6)
-                if BridgeModel.experimentalBuild {
+                if model.isExperimental {
                     Text("Experimental").font(.caption.bold()).foregroundStyle(.orange)
                 }
             }.accessibilityElement(children: .combine).accessibilityLabel(BridgeModel.appName)
