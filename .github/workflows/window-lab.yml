@@ -38,9 +38,14 @@ jobs:
           app="$RUNNER_TEMP/download/GameBridge Experimental.app"
           codesign --verify --strict "$app"
           "$app/Contents/MacOS/gamebridge-check" install-engine "$ENGINE" "$RUNNER_TEMP/lab" --execute --allow-experimental
-          curl -fLsS --retry 3 --max-time 180 -o tools.tar.xz https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/llvm-mingw-20261202-ucrt-macos-universal.tar.xz
-          echo 'cbf33e0d169989c45f250c01e22f6db85471def1c53474a9b408419de2f2e4fa  tools.tar.xz' | shasum -a 256 -c -
-          mkdir mingw
-          tar -xf tools.tar.xz --strip-components=1 -C mingw
-      - name: Measure the shader, buffer and swap chain in isolation
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 --max-time 60 --max-filesize 4000000 -o dxmt.tar.gz https://codeload.github.com/3Shain/dxmt/tar.gz/589adb780354b461645b29999cefaf533594ee99
+          echo 'f1a5522c3cbe46a7784bdcc7be6152c4c246e40ecb98f51816fabfa642eedc39  dxmt.tar.gz' | shasum -a 256 -c -
+          mkdir dxmt
+          tar xf dxmt.tar.gz --strip-components 1 -C dxmt
+          patches="$GITHUB_WORKSPACE/GameBridge/EnginePrototype/wine-fex/patches"
+          cd dxmt
+          git apply --no-index --whitespace=nowarn -p1 --include=src/winemetal/unix/winemetal_unix.c "$patches/dxmt-arm64ec.patch"
+          sed -n '712,865p' "$patches/dxmt-cross-process-top-level-candidate.patch" | git apply --no-index --whitespace=nowarn -p2 --include=src/winemetal/unix/winemetal_unix.c --include=src/winemetal/winemetal.h -
+      - name: Compare native Metal buffer modes using the same Windows program
         run: python3 .github/window-lab.py --execute
