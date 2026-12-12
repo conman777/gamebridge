@@ -13,22 +13,19 @@ engine = os.environ['ENGINE']
 provider = base / 'lab/runtimes' / engine
 check = base / 'download/GameBridge Experimental.app/Contents/MacOS/gamebridge-check'
 code = Path('GameBridge/EnginePrototype/wine-fex/d3d11-stress.c').read_text()
-cases = {
-    'standard': code,
-    'paced': code.replace('HRESULT hr = ID3D11DeviceContext_Map', 'Sleep(100); HRESULT hr = ID3D11DeviceContext_Map'),
-    'flip': code.replace('DXGI_SWAP_EFFECT_DISCARD', 'DXGI_SWAP_EFFECT_FLIP_DISCARD'),
-    'aligned': code.replace('WIDTH = 320, HEIGHT = 180', 'WIDTH = 256, HEIGHT = 192'),
-    'immutable': code[:code.index('        D3D11_MAPPED_SUBRESOURCE mapped;')] + '''
-        float uniform[4] = {(float)elapsed, 0, 0, 0};
-        D3D11_SUBRESOURCE_DATA data = { .pSysMem = uniform };
-        RELEASE(ID3D11Buffer, buffer);
-        buffer = NULL;
-        buffer_desc.Usage = D3D11_USAGE_IMMUTABLE;
-        buffer_desc.CPUAccessFlags = 0;
-        CHECK(ID3D11Device_CreateBuffer(device, &buffer_desc, &data, &buffer));
-        ID3D11DeviceContext_VSSetConstantBuffers(context, 0, 1, &buffer);
-''' + code[code.index('        ID3D11DeviceContext_OMSetRenderTargets'):],
-}
+code = code.replace('const float background[]', 'float background[]').replace(
+    'ID3D11DeviceContext_ClearRenderTargetView(context', 'background[0] = (5.0f + count) / 255.0f; ID3D11DeviceContext_ClearRenderTargetView(context'
+).replace('DWORD hash =', 'if (map.pData) fprintf(stderr, "CORNER frame=%u rgba=%08lx pitch=%u\\n", frame, *(DWORD *)map.pData, map.RowPitch); DWORD hash =')
+ring = code.replace('ID3D11Texture2D *readback = NULL;', 'ID3D11Texture2D *readback[SAMPLES] = {0};').replace(
+    'CHECK(ID3D11Device_CreateTexture2D(device, &readback_desc, NULL, &readback));',
+    'for (unsigned j=0; j<SAMPLES; ++j) CHECK(ID3D11Device_CreateTexture2D(device, &readback_desc, NULL, &readback[j]));'
+).replace('back, readback, ready, signatures, count', 'back, readback[count], ready, signatures, count').replace(
+    'RELEASE(ID3D11Texture2D, readback);', 'for (unsigned j=0; j<SAMPLES; ++j) RELEASE(ID3D11Texture2D, readback[j]);')
+def resize(source, x, y):
+    return source.replace('WIDTH = 320, HEIGHT = 180', f'WIDTH = {x}, HEIGHT = {y}')
+cases = {'ring': ring, 'ring-aligned': resize(ring, 256, 192), 'ring-small': resize(ring, 64, 64),
+         'single': code, 'ring-page': resize(ring, 32, 32),
+         'ring-unbind': ring.replace('CHECK(check_scene(', 'ID3D11DeviceContext_OMSetRenderTargets(context, 0, NULL, NULL); CHECK(check_scene(')}
 for bits in (['x86_64', 'i686'] if engine.startswith('wine-rosetta-') else ['x86_64']):
     for variant, contents in cases.items():
         name = bits + '-' + variant
@@ -40,16 +37,17 @@ for bits in (['x86_64', 'i686'] if engine.startswith('wine-rosetta-') else ['x86
         subprocess.run([base / 'release/mingw/bin' / (bits+'-w64-mingw32-clang'),
                         '-O2', '-DGB_PRESENT_CHECK', source, '-ld3d11', '-ld3dcompiler',
                         '-ldxguid', '-luser32', '-o', program], cwd=work, check=True)
-        data = work / 'data'
+        data = base / 'data'
+        old_logs = set((data / 'logs').glob('*.log'))
         print(name, flush=True)
         try:
-            result = subprocess.run([check, 'run-exe', program, data, '--provider-root', provider,
+            result = subprocess.run([check, 'run-exe', program, data, '--provider-root', provider, '--share-with', base / 'test.exe',
                                      '--renderer', 'dx11', '--allow-experimental', '--execute'],
                                     cwd=work, timeout=65, stdin=subprocess.DEVNULL)
             print(name, result.returncode, flush=True)
         except subprocess.TimeoutExpired:
             print(name, 'timeout', flush=True)
-        for log in (data / 'logs').glob('*.log'):
+        for log in set((data / 'logs').glob('*.log')) - old_logs:
             with log.open('rb') as f:
                 f.seek(max(0, log.stat().st_size-8192))
                 print('\n'.join(f.read().decode(errors='replace').splitlines()[-14:]), flush=True)
