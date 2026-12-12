@@ -159,6 +159,10 @@ enum EngineCheckProbe: String, CaseIterable {
         if self == .readback12 && log.contains("Failed to create MTLResidencySet") {
             return result(.failed, "Metal could not allocate a residency set. Try DirectX 11 if the game supports it.")
         }
+        if log.contains("Failed to create metal view") {
+            return result(.failed, "Wine could not attach a Metal view to the Windows window.")
+        }
+        if log.contains("GPU_TIMEOUT") { return result(.failed, "The GPU did not finish the test frame in time.") }
         if log.contains("SCENE_MISMATCH") { return result(.failed, "The test scene was blank or stopped changing.") }
         if log.contains("PIXEL_MISMATCH") { return result(.failed, "The rendered pixels did not match.") }
         for line in log.split(whereSeparator: \.isNewline) where line.hasPrefix("CHECK_FAILED line=") {
@@ -226,7 +230,7 @@ extension BridgeService {
         let manifest = try requireReadyRuntime()
         let probes = EngineCheckProbe.selected(for: manifest.id)
         guard policy.allowExperimentalProviders, manifest.experimental, !probes.isEmpty,
-              let resources = ExperimentalEngine.hostFiles?.deletingLastPathComponent().appendingPathComponent("Diagnostics") else {
+              let resources = ExperimentalEngine.contents?.appendingPathComponent("Resources/Diagnostics") else {
             throw BridgeError("Choose an installed experimental engine in the packaged app to run this check.")
         }
         let programs = try EngineCheckProbe.resources(in: resources, selected: probes)

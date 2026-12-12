@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 
+from build_decoder import SOURCE_SHA256 as ZSTD_SHA256
 from package_app import app_manifest
 from release_common import ReleaseError, regular_files, sha256
 
@@ -68,6 +69,26 @@ def validate_host(resources, inventory):
     return allowed
 
 
+def validate_rosetta_tools(app, inventory):
+    tools = inventory.get('rosettaTools', {})
+    if tools.get('zstdSourceSHA256') != ZSTD_SHA256:
+        raise ReleaseError('Missing or unexpected decoder source')
+    expected = {
+        'Contents/Resources/WineHost/winemac-x86_64.so': ('windowSHA256', 0x01000007, (6, 8)),
+        'Contents/MacOS/gamebridge-unpack': ('decoderSHA256', 0x0100000c, (2,)),
+    }
+    for path, (field, cpu, kinds) in expected.items():
+        binary = app / path
+        if (binary.is_symlink() or not binary.is_file() or not binary.stat().st_mode & 0o111 or
+                not 4096 <= binary.stat().st_size <= 64 * 1024 * 1024 or sha256(binary) != tools.get(field)):
+            raise ReleaseError('Invalid optional engine component: ' + path)
+        magic, actual_cpu, _, kind = struct.unpack_from('<IIII', binary.read_bytes())
+        if magic != 0xfeedfacf or actual_cpu != cpu or kind not in kinds:
+            raise ReleaseError('Incompatible optional engine component: ' + path)
+        subprocess.run(['/usr/bin/codesign', '--verify', '--strict', binary], check=True)
+    return set(expected)
+
+
 def validate(app, mode='release', manifest=None, *, experimental=False):
     app = Path(app).resolve(strict=True)
     files = regular_files(app)
@@ -96,6 +117,7 @@ def validate(app, mode='release', manifest=None, *, experimental=False):
             raise ReleaseError('Wine host files require the opt-in experimental package')
         allowed.update(validate_host(resources, inventory))
         allowed.update(validate_probes(resources, inventory))
+        allowed.update(validate_rosetta_tools(app, inventory))
     for notice in inventory['noticeCopies']:
         name = notice['destination']
         if '/' in name or '\\' in name or name in ('', '.', '..'):

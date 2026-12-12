@@ -13,12 +13,13 @@ enum DirectMetal {
     static let root = "wine/lib/wine/"
 
     static func capabilities(rosetta: Bool, dxmt: Bool = false) -> [String] {
+        let older = rosetta ? RosettaSupport.capabilities : []
         if dxmt {
             return ["dxmt-d3d10-metal", "dxmt-d3d11-metal"] +
-                (rosetta ? ["dxmt-d3d10-metal-x86", "dxmt-d3d11-metal-x86"] : [])
+                (rosetta ? ["dxmt-d3d10-metal-x86", "dxmt-d3d11-metal-x86"] : []) + older
         }
         return ["mullion-d3d10-metal", "mullion-d3d11-metal", "mullion-d3d12-metal"]
-            + (rosetta ? ["mullion-d3d10-metal-x86", "mullion-d3d11-metal-x86"] : [])
+            + (rosetta ? ["mullion-d3d10-metal-x86", "mullion-d3d11-metal-x86"] : []) + older
     }
 
     static func libraries(rosetta: Bool, dxmt: Bool = false) -> [EnginePrefixComponent] {
@@ -60,25 +61,31 @@ enum DirectMetal {
         let options = ["-xzf", archive.path, "-C", extraction.path, "--no-same-owner"]
         _ = try ProcessRunner.capture("/usr/bin/tar", options + entries.keys.sorted().map { directory + $0 }, timeout: 90)
         let incoming = EngineProvider(root: extraction)
-        let root = try EngineProvider.canonicalPath(provider)
         for (member, path) in entries {
             try Task.checkCancellation()
-            let source = try incoming.containedFile(directory + member)
-            let target = provider.appendingPathComponent(path)
-            guard try EngineProvider.canonicalPlannedPath(target.deletingLastPathComponent()) ==
-                    root + "/" + path.split(separator: "/").dropLast().joined(separator: "/") else {
-                throw BridgeError("An engine library directory is redirected.")
-            }
-            try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if fm.fileExists(atPath: target.path) {
-                guard try target.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]).isRegularFile == true,
-                      (try target.resourceValues(forKeys: [.isSymbolicLinkKey])).isSymbolicLink != true else {
-                    throw BridgeError("A library in the staged engine is not a regular file.")
-                }
-                try fm.removeItem(at: target)
-            }
-            try fm.copyItem(at: source, to: target)
+            try stageFile(incoming.containedFile(directory + member), at: path, in: provider)
         }
+    }
+
+    /// All destinations must be ordinary files inside the private staging tree.
+    static func stageFile(_ source: URL, at path: String, in provider: URL) throws {
+        try EngineProviderManifest.validateRelativePath(path)
+        let fm = FileManager.default
+        let root = try EngineProvider.canonicalPath(provider)
+        let target = provider.appendingPathComponent(path)
+        guard try EngineProvider.canonicalPlannedPath(target.deletingLastPathComponent()) ==
+                root + "/" + path.split(separator: "/").dropLast().joined(separator: "/") else {
+            throw BridgeError("An engine library directory is redirected.")
+        }
+        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if fm.fileExists(atPath: target.path) {
+            guard try target.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]).isRegularFile == true,
+                  (try target.resourceValues(forKeys: [.isSymbolicLinkKey])).isSymbolicLink != true else {
+                throw BridgeError("A library in the staged engine is not a regular file.")
+            }
+            try fm.removeItem(at: target)
+        }
+        try fm.copyItem(at: source, to: target)
     }
 }
 
@@ -93,6 +100,9 @@ extension EngineProviderManifest {
         let legacy = ExperimentalEngine.usesRosetta(id)
         let dxmt = id == ExperimentalEngine.rosettaDXMTID
         let minimum = Self.osParts(minOS) ?? []
+        if legacy, !paths.isSuperset(of: RosettaSupport.requiredFiles) {
+            throw BridgeError("The Rosetta engine is missing its Windows graphics libraries or Vulkan driver.")
+        }
         guard usesDirectMetal, experimental, rosettaRequired == legacy,
               architecture == (legacy ? "x86_64" : "arm64"), !minimum.lexicographicallyPrecedes([15, 0, 0]),
               Set(graphicsCapabilities) == Set(DirectMetal.capabilities(rosetta: legacy, dxmt: dxmt)),

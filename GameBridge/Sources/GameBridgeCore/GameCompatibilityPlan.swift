@@ -26,6 +26,11 @@ public enum GameRenderer: String, Codable, CaseIterable, Sendable {
         // Catalog entries express a required API. Preserve the actual translator
         // in the plan and report, even when multiple engines implement that API.
         switch name {
+        case "wined3d-d3d8-vulkan-metal-x86": return dx8.capability + "-x86"
+        case "wined3d-d3d9-vulkan-metal-x86": return dx9.capability + "-x86"
+        case "wined3d-d3d9-vulkan-metal": return dx9.capability
+        case "moltenvk-vulkan-metal": return vulkan.capability
+        case "moltenvk-vulkan-metal-x86": return vulkan.capability + "-x86"
         case "dxmt-d3d12-metal", "mullion-d3d12-metal": return dx12.capability
         case "mullion-d3d11-metal": return dx11.capability
         case "mullion-d3d10-metal": return dx10.capability
@@ -210,7 +215,8 @@ public struct GameCompatibilityPlan: Codable, Sendable {
         }
         let required = profile.requiredGraphicsCapabilities.isEmpty
             ? GameCatalog.entry(steamID: profile.id)?.profile.requiredGraphicsCapabilities ?? [] : profile.requiredGraphicsCapabilities
-        return !required.isEmpty && available.isDisjoint(with: required.map(GameRenderer.normalized))
+        let supported = required.map(GameRenderer.normalized).contains { available.contains($0) || available.contains($0 + "-x86") }
+        return !required.isEmpty && !supported
             ? "\(profile.title) requires a graphics API this provider does not provision. Game compatibility remains untested." : nil
     }
 
@@ -264,7 +270,9 @@ public struct GameCompatibilityPlan: Codable, Sendable {
         let host = EngineHost.current
         var capabilities = Set((provider?.graphicsCapabilities ?? []).map(GameRenderer.normalized))
         if is32 && (native || provider?.usesDirectMetal == true) {
-            for renderer in [GameRenderer.dx8, .dx9, .dx10, .dx11] {
+            var separate = [GameRenderer.dx8, .dx9, .dx10, .dx11]
+            if provider?.usesDirectMetal == true && !native { separate.append(.vulkan) }
+            for renderer in separate {
                 capabilities.remove(renderer.capability)
                 if capabilities.contains(renderer.capability + "-x86") { capabilities.insert(renderer.capability) }
             }
@@ -326,6 +334,10 @@ public struct GameCompatibilityPlan: Codable, Sendable {
         }
         if imported.count > 1 { warnings.append("Multiple graphics APIs detected. Match the game’s renderer in its settings.") }
         if provider != nil && selected != .automatic && !capabilities.contains(selected.capability) {
+            if native && !is32 && [.dx9, .vulkan].contains(selected),
+               let id = provider?.id, [ExperimentalEngine.compatID, ExperimentalEngine.metalID].contains(id) {
+                warnings.append("\(selected.label) is available with Rosetta + DXMT on macOS 15–27.")
+            }
             if preference == .automatic && forced == nil && (known.isEmpty || (is32 && native && selected != .dx12)) {
                 warnings.append("No dedicated \(selected.label) backend. Wine will use its defaults.")
                 selected = .automatic; reason = "Provider default"
@@ -376,12 +388,13 @@ public struct GameCompatibilityPlan: Codable, Sendable {
         if is32 && (native || provider?.usesDirectMetal == true) && !backend.isEmpty {
             switch selected {
             case .dx8, .dx9, .dx10, .dx11: backend += "-x86"
+            case .vulkan where provider?.usesDirectMetal == true && !native: backend += "-x86"
             case .dx12: backend = ""
             default: break
             }
         }
-        if !backend.isEmpty, let direct = provider?.graphicsCapabilities.first(where: {
-            $0.hasPrefix("mullion-") && GameRenderer.normalized($0) == backend
+        if !backend.isEmpty, provider?.usesDirectMetal == true, let direct = provider?.graphicsCapabilities.first(where: {
+            GameRenderer.normalized($0) == backend
         }) { backend = direct }
         return Self(executable: image, renderer: selected, selection: reason, backend: backend,
             arguments: args, missingLibraries: missing, steamInstallScript: script != nil, warnings: warnings,

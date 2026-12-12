@@ -30,7 +30,8 @@ from release_common import ReleaseError, canonical_json, write_json
 from sign_release import plan
 from update_metadata import payload, sign, verify, verify_payload
 from update_metadata import PUBLIC_DER_PREFIX
-from validate_artifact import validate
+from build_decoder import SOURCE_SHA256 as ZSTD_SHA256, build as build_decoder
+from validate_artifact import validate, validate_rosetta_tools
 
 
 class ReleaseTests(unittest.TestCase):
@@ -38,6 +39,37 @@ class ReleaseTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
+
+    def test_untrusted_decoder_source_rejected_before_extracting_or_compiling(self):
+        source = self.root / 'zstd.tar.gz'
+        source.write_bytes(bytes(2564432))
+        with patch('subprocess.run') as child, patch('tarfile.open') as archive:
+            with self.assertRaisesRegex(ValueError, 'Unverified zstd source'):
+                build_decoder(source, self.root / 'gamebridge-unpack')
+            archive.assert_not_called()
+            child.assert_not_called()
+
+    def test_window_driver_and_decoder_have_distinct_required_architectures(self):
+        def fixture(name, cpu, kind):
+            file = self.root / 'Contents' / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            data = struct.pack('<IIII', 0xfeedfacf, cpu, 0, kind) + bytes(4096)
+            file.write_bytes(data)
+            file.chmod(0o755)
+            return hashlib.sha256(data).hexdigest()
+        driver = 'Resources/WineHost/winemac-x86_64.so'
+        decoder = 'MacOS/gamebridge-unpack'
+        receipt = {'zstdSourceSHA256': ZSTD_SHA256, 'windowSHA256': fixture(driver, 0x01000007, 6),
+                   'decoderSHA256': fixture(decoder, 0x0100000c, 2)}
+        with patch('subprocess.run') as codesign:
+            self.assertEqual(len(validate_rosetta_tools(self.root, {'rosettaTools': receipt})), 2)
+            self.assertEqual(codesign.call_count, 2)
+            wrong = fixture(driver, 0x0100000c, 6)
+            with self.assertRaisesRegex(ReleaseError, 'Invalid optional'):
+                validate_rosetta_tools(self.root, {'rosettaTools': receipt})
+            receipt['windowSHA256'] = wrong
+            with self.assertRaisesRegex(ReleaseError, 'Incompatible'):
+                validate_rosetta_tools(self.root, {'rosettaTools': receipt})
 
     def application(self):
         app = self.root / 'GameBridge.app'

@@ -37,8 +37,8 @@ public enum ExperimentalEngine {
         switch providerID {
         case compatID: return "64-bit · DirectX 10–11 · macOS 14+ · 516 MB"
         case metalID: return "64-bit · DirectX 10–12 · macOS 15+ · 558 MB"
-        case rosettaDXMTID: return "32-bit and 64-bit · DirectX 10–11 · macOS 15–27 · 219 MB"
-        case legacyID: return "32-bit DirectX 10–11 and 64-bit DirectX 10–12 · macOS 15–27 · 227 MB"
+        case rosettaDXMTID: return "32-bit DirectX 8–11 and 64-bit DirectX 9–11 · macOS 15–27 · 247 MB"
+        case legacyID: return "32-bit DirectX 8–11 and 64-bit DirectX 9–12 · macOS 15–27 · 255 MB"
         case id: return "Original DXMT and Vulkan engine · macOS 27.2+ · 516 MB"
         default: return ""
         }
@@ -69,12 +69,13 @@ public enum ExperimentalEngine {
     }
 
     /// The GUI and its bundled diagnostic share the same sealed resources.
-    static var hostFiles: URL? {
+    static var contents: URL? {
         guard let binary = Bundle.main.executableURL else { return nil }
         let folder = binary.deletingLastPathComponent().deletingLastPathComponent()
         guard folder.lastPathComponent == "Contents" else { return nil }
-        return folder.appendingPathComponent("Resources/WineHost")
+        return folder
     }
+    static var hostFiles: URL? { contents?.appendingPathComponent("Resources/WineHost") }
 
     public static func install(in root: URL, providerID: String = id,
                                progress: @escaping @Sendable (RuntimeInstallProgress) -> Void) async throws -> String {
@@ -95,6 +96,7 @@ public enum ExperimentalEngine {
         let provider = stage.appendingPathComponent("provider")
         let legacy = usesRosetta(providerID)
         if legacy {
+            let support = try RosettaSupport(contents: contents)
             let wine = stage.appendingPathComponent("staging")
             let installer = RuntimeInstaller(destination: wine, downloads: stage.appendingPathComponent("downloads"),
                                              logs: stage.appendingPathComponent("logs"))
@@ -102,6 +104,7 @@ public enum ExperimentalEngine {
             try fm.createDirectory(at: provider, withIntermediateDirectories: false)
             try fm.moveItem(at: wine.appendingPathComponent(RuntimeSpec.bundleName + "/Contents/Resources/wine"),
                             to: provider.appendingPathComponent("wine"))
+            try await support.install(at: stage, provider: provider, dxmt: providerID == rosettaDXMTID, progress: progress)
         } else {
             let host = providerID == id ? nil : try verifiedHost(at: hostFiles)
             let original = try await alpha(in: stage, root: root, progress: progress)

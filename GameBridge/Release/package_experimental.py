@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import zipfile
 
+import build_decoder
 from release_common import ReleaseError, sha256
 from validate_artifact import PROBES, validate
 
@@ -19,13 +20,17 @@ builder = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(builder)
 
 
-def include_source(archive, source):
+def include_source(archive, source, zstd_source):
     builder.require_digest(source, builder.ARCHIVE_SHA)
     inputs = [ENGINE / 'build-compat-host.py', ENGINE / 'prepare-native-provider.py',
-              ENGINE / 'patches/wine-alpha-host.json', ENGINE / 'patches' / builder.THREAD_PAGES] + [
+              ENGINE / 'patches/wine-alpha-host.json', ENGINE / 'patches' / builder.THREAD_PAGES,
+              ENGINE / 'patches' / builder.DXMT_WINDOW] + [
                   ENGINE / 'patches' / (name + '.patch') for name, _ in builder.SERIES]
     with zipfile.ZipFile(archive, 'a', compression=zipfile.ZIP_DEFLATED) as bundle:
         bundle.write(source, 'Wine-source/wine.tar.gz', compress_type=zipfile.ZIP_STORED)
+        bundle.write(zstd_source, 'Wine-source/zstd.tar.gz', compress_type=zipfile.ZIP_STORED)
+        for item in ('build_decoder.py', 'unpack-driver.c'):
+            bundle.write(PROJECT / 'Release' / item, 'Wine-source/Release/' + item)
         for item in inputs:
             bundle.write(item, 'Wine-source/EnginePrototype/wine-fex/' + item.relative_to(ENGINE).as_posix())
         for item in ('compatibility-probe.c', 'metal-readback.c', 'd3d11-stress.c'):
@@ -34,19 +39,24 @@ def include_source(archive, source):
         bundle.writestr('Wine-source/README.txt', f"""GameBridge Experimental 0.3.1 build 5
 
 This folder contains Wine {builder.WINE}, its license, all GameBridge
-patches used for the five macOS host files, their build script, and checksums.
+patches used for the five ARM64 host files and the optional Intel window driver,
+their build script, and checksums.
 The original compressed Wine source has SHA-256 {builder.ARCHIVE_SHA}.
 Unpack wine.tar.gz to read LICENSE, COPYING.LIB and AUTHORS.
-This app includes five Wine host files and GameBridge's small Windows diagnostics. Steam, games,
-Mullion and the original alpha engine are not included.
+The app also includes GameBridge's Windows diagnostics and a small zstd decoder.
+Steam, games and graphics translators are downloaded separately.
 
 To rebuild from this folder on Apple silicon with Xcode, Homebrew bison
 and freetype, and llvm-mingw 20261202 extracted in ./mingw, run
 
 python3 EnginePrototype/wine-fex/build-compat-host.py --archive wine.tar.gz --mingw mingw/bin --bison "$(brew --prefix bison)/bin" --freetype "$(brew --prefix freetype)" --output rebuilt
+python3 EnginePrototype/wine-fex/build-compat-host.py --rosetta --archive wine.tar.gz --mingw mingw/bin --bison "$(brew --prefix bison)/bin" --freetype "$(brew --prefix freetype)" --output intel
+python3 Release/build_decoder.py zstd.tar.gz gamebridge-unpack
 
 Choose a new output path with no spaces. The script checks the input
 identities, builds the five files and writes rebuilt/host and rebuilt/host.json.
+The second build requires Rosetta and writes intel/winemac.so. The decoder
+uses zstd 1.6.0, SHA-256 {build_decoder.SOURCE_SHA256}.
 For a modified build, adjust source pins and patches to match your changes.
 """)
     with zipfile.ZipFile(archive) as bundle:
@@ -57,6 +67,8 @@ For a modified build, adjust source pins and patches to match your changes.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host-build', type=Path, required=True)
+    parser.add_argument('--rosetta-build', type=Path, required=True)
+    parser.add_argument('--zstd-archive', type=Path, required=True)
     parser.add_argument('--toolchain', type=Path, required=True)
     parser.add_argument('--wine-archive', type=Path, required=True)
     args = parser.parse_args()
@@ -94,6 +106,11 @@ def main():
         receipt.write_text(json.dumps(hashes, sort_keys=True, indent=2) + '\n')
         shutil.copytree(args.host_build / 'host', host, symlinks=True)
         shutil.copyfile(args.host_build / 'host.json', host / 'host.json')
+        window_driver = host / 'winemac-x86_64.so'
+        shutil.copyfile(args.rosetta_build / 'winemac.so', window_driver)
+        window_driver.chmod(0o755)
+        decoder = app / 'Contents/MacOS/gamebridge-unpack'
+        decoder_license = build_decoder.build(args.zstd_archive, decoder)
         notices = resources / 'THIRD-PARTY-NOTICES.md'
         license_text = (PROJECT.parent / 'LICENSE').read_text()
         wine_license = '\n\n'.join((args.host_build / 'wine' / file).read_text() for file in ('LICENSE', 'COPYING.LIB'))
@@ -101,22 +118,25 @@ def main():
                            '\n\n## Modified Wine 11.18 host files\n\n' +
                            'Built from Wine ' + builder.WINE + ' with GameBridge patches. '
                            'The complete source inputs and build instructions accompany this app in Wine-source.\n\n' +
-                           wine_license + '\n\n' + notices.read_text())
+                           wine_license + '\n\n## Zstandard 1.6.0\n\n' +
+                           build_decoder.SOURCE_URL + '\n\n' + decoder_license + '\n\n' + notices.read_text())
         inventory = resources / 'distribution-inventory.json'
         data = json.loads(inventory.read_text())
         data['application'].update(name=name, license='MIT', licenseDecision='See THIRD-PARTY-NOTICES.md')
         data['probeReceiptSHA256'] = sha256(receipt)
+        data['rosettaTools'] = dict(windowSHA256=sha256(window_driver), decoderSHA256=sha256(decoder),
+                                    zstdSourceSHA256=build_decoder.SOURCE_SHA256)
         data['wineHost'] = dict(revision=builder.WINE, manifestSHA256=sha256(host / 'host.json'),
                                 sourceSHA256=builder.ARCHIVE_SHA, license='LGPL-2.1-or-later',
                                 source='Wine-source', completeRuntime=False)
         inventory.write_text(json.dumps(data, indent=2) + '\n')
         subprocess.run(['codesign', '--force', '--timestamp=none', '--sign', '-', app], check=True)
         validate(app, experimental=True)
-        for item in (app / 'Contents/MacOS/gamebridge-check', app):
+        for item in (app / 'Contents/MacOS/gamebridge-check', decoder, window_driver, app):
             subprocess.run(['codesign', '--verify', '--strict', item], check=True)
         candidate = Path(stage) / archive.name
         subprocess.run(['ditto', '-c', '-k', '--keepParent', '--norsrc', app, candidate], check=True)
-        include_source(candidate, args.wine_archive)
+        include_source(candidate, args.wine_archive, args.zstd_archive)
         candidate.replace(archive)
     archive.with_suffix('.zip.sha256').write_text(f'{sha256(archive)}  {archive.name}\n')
 

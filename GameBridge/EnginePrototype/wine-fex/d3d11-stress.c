@@ -46,10 +46,27 @@ static HRESULT compile_shader(const char *entry, const char *profile, ID3DBlob *
 enum { WIDTH = 320, HEIGHT = 180, SAMPLES = 4, INSTANCES = 384 };
 
 static HRESULT check_scene(ID3D11DeviceContext *context, ID3D11Texture2D *back,
-                           ID3D11Texture2D *readback, DWORD *signature)
+                           ID3D11Texture2D *readback, ID3D11Query *ready, DWORD signatures[], unsigned frame)
 {
     D3D11_MAPPED_SUBRESOURCE map = {0};
     ID3D11DeviceContext_CopyResource(context, (ID3D11Resource *)readback, (ID3D11Resource *)back);
+    /* Use the API's completion event as a second check on staging visibility.
+     * This wait belongs only in the pixel test, never in the timing workload. */
+    ID3D11DeviceContext_End(context, (ID3D11Asynchronous *)ready);
+    ID3D11DeviceContext_Flush(context);
+    ULONGLONG deadline = GetTickCount64() + 4000;
+    BOOL completed = FALSE;
+    while (!completed) {
+        HRESULT status = ID3D11DeviceContext_GetData(context, (ID3D11Asynchronous *)ready,
+            &completed, sizeof(completed), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+        if (FAILED(status)) return status;
+        if (status == S_OK && completed) break;
+        if (GetTickCount64() >= deadline) {
+            fprintf(stderr, "GPU_TIMEOUT frame=%u\n", frame);
+            return DXGI_ERROR_DEVICE_HUNG;
+        }
+        Sleep(1);
+    }
     HRESULT hr = ID3D11DeviceContext_Map(context, (ID3D11Resource *)readback, 0, D3D11_MAP_READ, 0, &map);
     if (FAILED(hr)) return hr;
     DWORD hash = 2166136261u;
@@ -66,11 +83,14 @@ static HRESULT check_scene(ID3D11DeviceContext *context, ID3D11Texture2D *back,
         }
     }
     ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)readback, 0);
-    if (filled < WIDTH * HEIGHT / 16 || background < WIDTH * HEIGHT / 64 || hash == *signature) {
-        fprintf(stderr, "SCENE_MISMATCH geometry=%u clear=%u unchanged=%u\n", filled, background, hash == *signature);
+    BOOL repeated = FALSE;
+    for (unsigned i = 0; i < frame; ++i) if (hash == signatures[i]) repeated = TRUE;
+    fprintf(stderr, "SCENE frame=%u geometry=%u clear=%u signature=%08lx\n", frame, filled, background, hash);
+    if (filled < WIDTH * HEIGHT / 16 || background < WIDTH * HEIGHT / 64 || repeated) {
+        fprintf(stderr, "SCENE_MISMATCH geometry=%u clear=%u unchanged=%u\n", filled, background, repeated);
         return E_FAIL;
     }
-    *signature = hash;
+    signatures[frame] = hash;
     return S_OK;
 }
 #else
@@ -116,7 +136,8 @@ int main(void)
     ID3D11Texture2D *back = NULL;
 #if defined(GB_PRESENT_CHECK)
     ID3D11Texture2D *readback = NULL;
-    DWORD signature = 0;
+    ID3D11Query *ready = NULL;
+    DWORD signatures[SAMPLES] = {0};
 #endif
     ID3D11RenderTargetView *target = NULL;
     ID3D11VertexShader *vs = NULL;
@@ -145,6 +166,8 @@ int main(void)
     readback_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     readback_desc.BindFlags = readback_desc.MiscFlags = 0;
     CHECK(ID3D11Device_CreateTexture2D(device, &readback_desc, NULL, &readback));
+    D3D11_QUERY_DESC query = {.Query = D3D11_QUERY_EVENT};
+    CHECK(ID3D11Device_CreateQuery(device, &query, &ready));
 #endif
     CHECK(compile_shader("vs", "vs_5_0", &vs_code));
     CHECK(compile_shader("ps", "ps_5_0", &ps_code));
@@ -211,7 +234,7 @@ int main(void)
         ID3D11DeviceContext_ClearDepthStencilView(context, depth_view, D3D11_CLEAR_DEPTH, 1, 0);
         ID3D11DeviceContext_DrawInstanced(context, 36, INSTANCES, 0, 0);
 #if defined(GB_PRESENT_CHECK)
-        CHECK(check_scene(context, back, readback, &signature));
+        CHECK(check_scene(context, back, readback, ready, signatures, count));
         CHECK(IDXGISwapChain_Present(swap, 1, 0));
         if (hr != S_OK || IsIconic(window)) goto cleanup;
         ++count;
@@ -242,6 +265,7 @@ int main(void)
     status = 0;
 cleanup:
 #if defined(GB_PRESENT_CHECK)
+    RELEASE(ID3D11Query, ready);
     RELEASE(ID3D11Texture2D, readback);
 #endif
     if (context) ID3D11DeviceContext_ClearState(context);
