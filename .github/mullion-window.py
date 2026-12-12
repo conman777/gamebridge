@@ -46,6 +46,11 @@ binary.rename(core)
 src = base / 'mullion/src'
 file = src / 'winemetal/unix/winemetal_unix.c'
 text = file.read_text()
+# macOS 15 CI ships the 26.2 SDK. Declare the later method for
+# compilation. The upstream availability guard still excludes the call.
+if subprocess.check_output(["sw_vers", "-productVersion"], text=True).startswith("15."):
+    text = text.replace('#import <Metal/Metal.h>', '#import <Metal/Metal.h>\n@protocol GBPlacementSparse\n- (BOOL)supportsPlacementSparse;\n@end')
+    text = text.replace('[device supportsPlacementSparse]', '[(id<GBPlacementSparse>)device supportsPlacementSparse]')
 mesh = '      [encoder setMeshBytes:body->bytes.ptr length:body->length atIndex:body->index];'
 assert text.count(mesh) == 1
 file.write_text(text.replace(mesh, '''      fprintf(stderr, "MESH slot=%u target=%u responds=%d family=%d length=%u\\n",
@@ -64,22 +69,42 @@ opts = ['/usr/bin/clang', '-O2', '-fblocks', '-fno-objc-arc', '-DNDEBUG', '-arch
 opts.extend('-D' + name + '=GB' + name for name in classes)
 for fw in ['Foundation','Metal','MetalFX','CoreFoundation','QuartzCore','ColorSync','Cocoa','CoreGraphics','IOKit']:
     opts.extend(['-framework',fw])
-subprocess.run(opts, check=True)
-subprocess.run(['install_name_tool', '-change','@rpath/winemetal.so','@loader_path/airconv.so',
-                '-change', 'winemac.so', '@loader_path/winemac.so', '-change', 'ntdll.so', '@loader_path/ntdll.so',
-                '-id','@loader_path/winemetal.so',binary], check=True)
-subprocess.run(['otool','-L',binary], check=True)
-subprocess.run(['codesign','--force','--sign','-','--timestamp=none',binary],check=True)
-names = ['readback11','present11']
-if rosetta:
-    names += ['readback11-x86','present11-x86']
-for name in names:
-    print('PROBE', name, flush=True)
-    try:
-        result = subprocess.run([provider/'wine/bin/wine', fixtures/(name + '.exe')], cwd=base,
-            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
-        lines = result.stdout.decode(errors='replace').splitlines()
-        print('Result', result.returncode, flush=True)
-        print('\n'.join(lines[:33] + lines[33:][-12:]), flush=True)
-    except subprocess.TimeoutExpired:
-        print('Timed out', flush=True)
+def run():
+    failed = False
+    subprocess.run(opts, check=True)
+    subprocess.run(['install_name_tool', '-change','@rpath/winemetal.so','@loader_path/airconv.so',
+                    '-change', 'winemac.so', '@loader_path/winemac.so', '-change', 'ntdll.so', '@loader_path/ntdll.so',
+                    '-id','@loader_path/winemetal.so',binary], check=True)
+    subprocess.run(['otool','-L',binary], check=True)
+    subprocess.run(['codesign','--force','--sign','-','--timestamp=none',binary],check=True)
+    names = ['readback11','present11']
+    if rosetta:
+        names += ['readback11-x86','present11-x86']
+    for name in names:
+        print('PROBE', name, flush=True)
+        try:
+            result = subprocess.run([provider/'wine/bin/wine', fixtures/(name + '.exe')], cwd=base,
+                env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+            failed |= result.returncode != 0
+            lines = result.stdout.decode(errors='replace').splitlines()
+            print('Result', result.returncode, flush=True)
+            print('\n'.join(lines[:33] + lines[33:][-12:]), flush=True)
+        except subprocess.TimeoutExpired:
+            failed = True
+            print('Timed out', flush=True)
+    return failed
+
+
+if run() and subprocess.check_output(['sw_vers', '-productVersion'], text=True).startswith('15.'):
+    print('TRY REBIND', flush=True)
+    source = '#import <objc/runtime.h>\nstatic char gb_vertex_constants, gb_fragment_constants;\n' + file.read_text()
+    for stage in ['Vertex', 'Fragment']:
+        key = 'gb_' + stage.lower() + '_constants'
+        bind = '      [encoder set' + stage + 'Buffer:(id<MTLBuffer>)body->buffer offset:body->offset atIndex:body->index];'
+        offset = '      [encoder set' + stage + 'BufferOffset:body->offset atIndex:body->index];'
+        assert bind in source and offset in source
+        remember = '      if (body->index == SM50_BINDING_INDEX_CONSTANT_BUFFER)\n        objc_setAssociatedObject(encoder, &' + key + ', (id)body->buffer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n'
+        update = '      if (body->index == SM50_BINDING_INDEX_CONSTANT_BUFFER) {\n        id<MTLBuffer> table = objc_getAssociatedObject(encoder, &' + key + ');\n        if (table) {\n          [encoder set' + stage + 'Buffer:table offset:body->offset atIndex:body->index];\n          break;\n        }\n      }\n'
+        source = source.replace(bind, remember+bind, 1).replace(offset,update+offset,1)
+    file.write_text(source)
+    run()

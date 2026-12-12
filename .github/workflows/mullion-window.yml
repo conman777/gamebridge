@@ -40,7 +40,7 @@ jobs:
           codesign --verify --strict "$app"
           "$app/Contents/MacOS/gamebridge-check" install-engine "$ENGINE" "$RUNNER_TEMP/lab" --execute --allow-experimental
           cd "$RUNNER_TEMP"
-          if [[ -d /Applications/Xcode_26.3.app ]]; then
+          if [[ "$(sw_vers -productVersion)" == 15.* ]]; then
             export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
             echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           fi
