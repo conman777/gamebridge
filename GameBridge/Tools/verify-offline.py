@@ -167,7 +167,10 @@ def main():
         return
     environment = {key: value for key, value in os.environ.items()
                    if not key.startswith(("WINE", "DXMT", "DXVK", "FEX", "DYLD", "Steam", "STEAM"))}
-    environment.update(GAMEBRIDGE_SAFE_MODE="1", PYTHONDONTWRITEBYTECODE="1",
+    # Swift fixture tests use shell doubles in temporary directories to exercise
+    # startup and exit paths. Do not force them into the refusal path. Preserve an
+    # explicit caller setting. The CLI tests enforce safe mode in their own process.
+    environment.update(PYTHONDONTWRITEBYTECODE="1",
         CLANG_MODULE_CACHE_PATH=str(scratch / "module-cache"),
         SWIFTPM_MODULECACHE_OVERRIDE=str(scratch / "module-cache"))
     run_commands(commands, scratch, environment)

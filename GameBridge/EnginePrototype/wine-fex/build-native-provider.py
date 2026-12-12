@@ -583,7 +583,9 @@ class Build:
         self.state["sdk"] = sdk
         flags = f"-O2 -arch arm64 -isysroot {sdk} -mmacosx-version-min=14.0 -ffile-prefix-map={self.root}=gamebridge-native"
         host = self.stage / "host"
-        environment = dict(self.environment, CC="/usr/bin/clang", CXX="/usr/bin/clang++", SDKROOT=sdk,
+        # A new SDK may expose pipe2 even when the deployment target predates it.
+        # Select Wine's portable pipe + close-on-exec path at configure time.
+        environment = dict(self.environment, CC="/usr/bin/clang", CXX="/usr/bin/clang++", SDKROOT=sdk, ac_cv_func_pipe2="no",
             CFLAGS=flags, CXXFLAGS=flags, OBJCFLAGS=flags,
             LDFLAGS=f"-arch arm64 -isysroot {sdk} -mmacosx-version-min=14.0", MACOSX_DEPLOYMENT_TARGET="14.0",
             GNUTLS_CFLAGS=f"-I{host}/include", GNUTLS_LIBS=f"-L{host}/lib -lgnutls",

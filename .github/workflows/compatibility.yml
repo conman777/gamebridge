@@ -48,6 +48,19 @@ jobs:
           echo "cbf33e0d169989c45f250c01e22f6db85471def1c53474a9b408419de2f2e4fa  llvm-mingw.tar.xz" | shasum -a 256 -c -
           mkdir mingw
           tar -xf llvm-mingw.tar.xz --strip-components=1 -C mingw
+      - name: Rebuild the Wine host from pinned source
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          curl -fLsS --max-time 180 --retry 3 -o "$RUNNER_TEMP/wine.tar.gz" https://codeload.github.com/wine-mirror/wine/tar.gz/7b3fff76fa5178f6ce0141b2c776afa2a822f101
+          shasum -a 256 "$RUNNER_TEMP/wine.tar.gz"
+          test -x "$(brew --prefix bison)/bin/bison" || brew install bison
+          test -f "$(brew --prefix freetype)/include/freetype2/ft2build.h" || brew install freetype
+          python3 EnginePrototype/wine-fex/build-compat-host.py --archive "$RUNNER_TEMP/wine.tar.gz" \
+            --provider "$PROVIDER" --mingw "$RUNNER_TEMP/mingw/bin" --bison "$(brew --prefix bison)/bin" \
+            --freetype "$(brew --prefix freetype)" --output "$RUNNER_TEMP/compat"
+          echo "PROVIDER=$RUNNER_TEMP/compat/provider" >> "$GITHUB_ENV"
       - name: Windows CPU and system calls without games or Steam
         run: |
           python3 Tools/compatibility-lab.py --execute --allow-experimental \
