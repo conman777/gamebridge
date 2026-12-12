@@ -37,6 +37,31 @@ struct PreferencesView: View {
                 }.padding(16).background(Color.bridgePanel, in: RoundedRectangle(cornerRadius: 12))
             }
             panel("Engine & Steam") {
+                if BridgeModel.experimentalBuild {
+                    Picker("Windows engine", selection: Binding(get: {
+                        providerInput.isEmpty && ExperimentalEngine.choices.contains(draft.providerID) ? draft.providerID : "custom"
+                    }, set: { value in
+                        guard ExperimentalEngine.choices.contains(value) else { return }
+                        draft.providerID = value
+                        providerInput = ""
+                        prefixInput = ""
+                    })) {
+                        if !providerInput.isEmpty || !ExperimentalEngine.choices.contains(draft.providerID) {
+                            Text("Custom engine").tag("custom")
+                        }
+                        ForEach(ExperimentalEngine.choices, id: \.self) { id in
+                            Text(ExperimentalEngine.name(id)).tag(id)
+                        }
+                    }.disabled(model.busy || model.runtimeInspecting || model.settingsLoadFailed)
+                    if providerInput.isEmpty, ExperimentalEngine.choices.contains(draft.providerID) {
+                        Text(ExperimentalEngine.details(draft.providerID)).font(.callout).foregroundStyle(.secondary)
+                        if let reason = ExperimentalEngine.installationIssue(draft.providerID) { issueText(reason) }
+                        if draft.providerID != model.settings.providerID || model.settings.runtimeRootPath != nil {
+                            Text("Save to switch. Each engine has its own Windows environment and Steam installation. Existing files stay in place.")
+                                .font(.callout).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
                 HStack(spacing: 12) {
                     Image(systemName: model.runtimeDetected ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
                         .font(.system(size: 22)).foregroundStyle(model.runtimeDetected ? Color.bridgeAccent : .orange)
@@ -46,11 +71,12 @@ struct PreferencesView: View {
                     }
                     Spacer()
                     if !model.steamInstalled {
-                        Button(model.steamActionTitle) { model.runSteamAction() }.disabled(!model.canRunSteamAction).help(model.steamActionBlocker ?? "")
+                        Button(model.steamActionTitle) { model.runSteamAction() }.disabled(!model.canRunSteamAction || hasChanges).help(model.steamActionBlocker ?? "")
                     }
-                    Button(model.runtimeDetected ? "Inspect files" : (model.usesAlphaEngine ? "Install engine (516 MB)" : "Install runtime")) {
+                    Button(model.runtimeDetected ? "Inspect files" : (model.usesManagedEngine ? "Install engine" : "Install runtime")) {
                         if model.runtimeDetected { Task { await model.checkRuntime() } } else { model.installRuntime() }
-                    }.disabled(model.busy || model.demoMode || model.runtimeInspecting || (model.usesAlphaEngine && !model.runtimeDetected && model.safeMode))
+                    }.disabled(model.busy || model.demoMode || model.runtimeInspecting || hasChanges ||
+                        (model.usesManagedEngine && !model.runtimeDetected && (model.safeMode || model.engineInstallIssue != nil)))
                 }.buttonStyle(SecondaryButtonStyle(height: 32))
                 if let issue = model.prefixOwnershipIssue { issueText(issue) }
                 if let issue = model.selectedGame.flatMap(model.graphicsIssue) { issueText(issue) }
@@ -121,7 +147,7 @@ struct PreferencesView: View {
                     HStack(spacing: 10) {
                         Button("Repair runtime") { model.installRuntime(repair: true) }.disabled(model.busy || model.demoMode || model.libraryRefreshing)
                         Button("Restore previous runtime") { model.rollbackRuntime() }.disabled(model.busy || model.demoMode || model.libraryRefreshing)
-                    }.buttonStyle(SecondaryButtonStyle(height: 32)).disabled(model.usesAlphaEngine)
+                    }.buttonStyle(SecondaryButtonStyle(height: 32)).disabled(model.usesManagedEngine)
                     if model.runtimeProviderID == "wine-staging-11.17" && !model.prefixReady && model.steamInstalled {
                         Button("Migrate legacy environment receipt") { model.migrateLegacyEnvironment() }
                             .buttonStyle(.link).disabled(model.busy || model.demoMode || model.libraryRefreshing)

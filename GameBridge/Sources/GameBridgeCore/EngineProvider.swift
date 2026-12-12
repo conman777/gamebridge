@@ -190,7 +190,8 @@ public struct EngineProviderManifest: Codable, Equatable, Sendable, Identifiable
             let graphics32 = component.targetPath == "drive_c/windows/syswow64/" + name &&
                 ((["d3d8.dll", "d3d9.dll"].contains(name) && component.sourcePath == "vkd3d/i386-windows/" + name) ||
                  (["d3d11.dll", "d3d10core.dll", "dxgi.dll", "winemetal.dll"].contains(name)
-                    && component.sourcePath == "dxmt/i386-windows/" + name))
+                    && (component.sourcePath == "dxmt/i386-windows/" + name ||
+                        (id == ExperimentalEngine.legacyID && component.sourcePath == "wine/lib/wine/i386-windows/" + name))))
             guard paths.contains(component.sourcePath), graphics32 || component.targetPath.hasPrefix("drive_c/windows/system32/"),
                   component.targetPath.split(separator: "/").count == 4,
                   component.targetPath.lowercased().hasSuffix(".dll"), prefixTargets.insert(component.targetPath.lowercased()).inserted else {
@@ -208,6 +209,9 @@ public struct EngineProviderManifest: Codable, Equatable, Sendable, Identifiable
                   prefixTargets.contains("drive_c/windows/system32/\(entry.value)") else {
                 throw BridgeError("The provider registry entry is outside the supported translator configuration.")
             }
+        }
+        if usesDirectMetal || graphicsCapabilities.contains(where: { $0.hasPrefix("mullion-") }) {
+            try validateDirectMetal(paths: paths)
         }
         if id == "native-wine-fex-dxmt" {
             for (capability, names) in Self.graphics32Requirements where graphicsCapabilities.contains(capability) {
@@ -304,7 +308,7 @@ public struct EngineProvider: Sendable {
             manifest = decoded
             _ = try decoded.validated()
             try verifyFiles(decoded)
-            var issues = compatibilityIssues(decoded, host: host)
+            var issues = decoded.compatibilityIssues(on: host)
             let state: EngineReadiness = issues.isEmpty ? .ready : .incompatible
             if decoded.experimental { issues.append("Experimental provider. Enable experimental provider launches in Preferences or pass --allow-experimental.") }
             if decoded.graphicsCapabilities.isEmpty { issues.append("This provider does not declare a provisioned Metal graphics translator. File readiness does not establish DirectX game support.") }
@@ -419,15 +423,35 @@ public struct EngineProvider: Sendable {
         }
     }
 
-    private func compatibilityIssues(_ manifest: EngineProviderManifest, host: EngineHost) -> [String] {
+}
+
+extension EngineProviderManifest {
+    /// The alpha's metadata said 14.0. Its Darwin ntdll targets 27.2 and imports
+    /// pipe2, missing even on 26.7.2. Match that binary, never a provider name alone.
+    var hasOriginalAlphaHost: Bool {
+        components.contains { $0.path == "wine/lib/wine/aarch64-unix/ntdll.so" &&
+            $0.sha256 == "6bd8be11add358b9521701693762ef8f9ef5620970237c8e8b1d45e02f0572c2" }
+    }
+
+    public var effectiveMinimumOS: String {
+        if hasOriginalAlphaHost && (Self.osParts(minOS) ?? []).lexicographicallyPrecedes([27, 2, 0]) { return "27.2" }
+        return minOS
+    }
+
+    func compatibilityIssues(on host: EngineHost) -> [String] {
         var issues: [String] = []
-        if let minimum = EngineProviderManifest.osParts(manifest.minOS), let current = EngineProviderManifest.osParts(host.osVersion),
-           current.lexicographicallyPrecedes(minimum) { issues.append("This provider requires macOS \(manifest.minOS) or newer.") }
-        if manifest.architecture == "arm64" && host.architecture != "arm64" { issues.append("This provider requires an Apple Silicon Mac.") }
-        if host.architecture == "arm64" && manifest.architecture == "x86_64" && !manifest.rosettaRequired {
+        let minimumOS = effectiveMinimumOS
+        if let minimum = Self.osParts(minimumOS), let current = Self.osParts(host.osVersion),
+           current.lexicographicallyPrecedes(minimum) {
+            issues.append(hasOriginalAlphaHost
+                ? "The original alpha’s Wine library targets macOS \(minimumOS) and uses pipe2. Select a compatible engine in Preferences."
+                : "This provider requires macOS \(minimumOS) or newer.")
+        }
+        if architecture == "arm64" && host.architecture != "arm64" { issues.append("This provider requires an Apple Silicon Mac.") }
+        if host.architecture == "arm64" && architecture == "x86_64" && !rosettaRequired {
             issues.append("The x86-64 provider must declare its Rosetta requirement on Apple Silicon.")
         }
-        if host.architecture == "arm64" && manifest.rosettaRequired {
+        if host.architecture == "arm64" && rosettaRequired {
             if !host.rosettaInstalled { issues.append("Rosetta is not detected. Install it through Apple's supported macOS flow before using this provider.") }
             if (EngineProviderManifest.osParts(host.osVersion)?.first ?? 0) >= 28 {
                 issues.append("This Rosetta provider is not supported by GameBridge on macOS 28 or newer.")

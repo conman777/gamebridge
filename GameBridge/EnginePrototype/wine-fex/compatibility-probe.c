@@ -8,7 +8,36 @@
 
 #define REQUIRE(expr) do { if (!(expr)) { fprintf(stderr, "FAIL %s line=%d\n", #expr, __LINE__); return 1; } } while (0)
 
-#if defined(GB_PLATFORM)
+#if defined(GB_METAL_MODULES)
+/* Check the Windows loader boundary even when the host has no GPU. A DLL
+ * export proves neither device creation nor a rendered frame. */
+static int loads(const WCHAR *dll, const char *name) {
+    HMODULE module = LoadLibraryW(dll);
+    FARPROC symbol = module ? GetProcAddress(module, name) : NULL;
+    if (!symbol) {
+        fprintf(stderr, "FAIL load %ls!%s error=%lu\n", dll, name, GetLastError());
+        return 0;
+    }
+    printf("LOADED %ls!%s\n", dll, name);
+    fflush(stdout);
+    return 1;
+}
+
+int main(void) {
+    REQUIRE(loads(L"winemetal.dll", "CreateMetalViewFromHWND"));
+    REQUIRE(loads(L"dxgi.dll", "CreateDXGIFactory1"));
+    REQUIRE(loads(L"d3d11.dll", "D3D11CreateDevice"));
+    REQUIRE(loads(L"d3d10core.dll", "D3D10CoreCreateDevice"));
+#ifdef _WIN64
+    REQUIRE(loads(L"d3d12.dll", "D3D12CreateDevice"));
+    REQUIRE(LoadLibraryW(L"d3d12core.dll"));
+    puts("PASS metal modules 64");
+#else
+    puts("PASS metal modules 32");
+#endif
+    return 0;
+}
+#elif defined(GB_PLATFORM)
 #include <mmsystem.h>
 #include <xinput.h>
 

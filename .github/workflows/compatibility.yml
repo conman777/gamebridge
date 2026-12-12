@@ -37,18 +37,18 @@ jobs:
           swift build --product gamebridge-check
       - name: Install the pinned Wine package into a fresh directory
         run: |
-          .build/debug/gamebridge-check install-runtime "$RUNNER_TEMP/legacy" --execute
-          .build/debug/gamebridge-check status "$RUNNER_TEMP/legacy"
+          .build/debug/gamebridge-check install-engine wine-rosetta-mullion "$RUNNER_TEMP/legacy" --execute --allow-experimental
+          .build/debug/gamebridge-check status "$RUNNER_TEMP/legacy" --provider-root "$RUNNER_TEMP/legacy/runtimes/wine-rosetta-mullion"
           curl -fLsS --retry 3 --max-time 180 -o "$RUNNER_TEMP/llvm-mingw.tar.xz" https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/llvm-mingw-20261202-ucrt-macos-universal.tar.xz
           echo "cbf33e0d169989c45f250c01e22f6db85471def1c53474a9b408419de2f2e4fa  $RUNNER_TEMP/llvm-mingw.tar.xz" | shasum -a 256 -c -
           mkdir "$RUNNER_TEMP/mingw"
           tar -xf "$RUNNER_TEMP/llvm-mingw.tar.xz" --strip-components=1 -C "$RUNNER_TEMP/mingw"
       - name: Run 32-bit and 64-bit Windows fixtures without Steam
         run: |
-          python3 Tools/compatibility-lab.py --execute --check .build/debug/gamebridge-check \
-            --provider "$RUNNER_TEMP/legacy/runtimes/wine-staging-11.17" \
+          python3 Tools/compatibility-lab.py --execute --allow-experimental --share-prefix --check .build/debug/gamebridge-check \
+            --provider "$RUNNER_TEMP/legacy/runtimes/wine-rosetta-mullion" \
             --toolchain "$RUNNER_TEMP/mingw/bin" --output "$RUNNER_TEMP/wine-guest" \
-            --case wow64 --case platform --passes 2
+            --case wow64 --case platform --case modules-x86 --case modules --passes 1
       - name: Show synthetic results
         if: always()
         run: |
@@ -68,7 +68,7 @@ jobs:
           sw_vers
           uname -m
           sysctl -n hw.pagesize
-          swift build --product gamebridge-check
+          bash build.sh --release
       - name: Fetch and check the published engine and compiler
         run: |
           cd "$RUNNER_TEMP"
@@ -91,15 +91,32 @@ jobs:
           test -x "$(brew --prefix bison)/bin/bison" || brew install bison
           test -f "$(brew --prefix freetype)/include/freetype2/ft2build.h" || brew install freetype
           python3 EnginePrototype/wine-fex/build-compat-host.py --archive "$RUNNER_TEMP/wine.tar.gz" \
-            --provider "$PROVIDER" --mingw "$RUNNER_TEMP/mingw/bin" --bison "$(brew --prefix bison)/bin" \
+            --mingw "$RUNNER_TEMP/mingw/bin" --bison "$(brew --prefix bison)/bin" \
             --freetype "$(brew --prefix freetype)" --output "$RUNNER_TEMP/compat"
-          echo "PROVIDER=$RUNNER_TEMP/compat/provider" >> "$GITHUB_ENV"
-      - name: Run 64-bit FEX without games or Steam
+      - name: Validate the experimental app, source archive and installed engine
         run: |
-          python3 Tools/compatibility-lab.py --execute --allow-experimental \
-            --check .build/debug/gamebridge-check --provider "$PROVIDER" \
+          python3 Release/package_experimental.py --host-build "$RUNNER_TEMP/compat" --wine-archive "$RUNNER_TEMP/wine.tar.gz"
+          cd dist/experimental
+          shasum -a 256 -c GameBridge-*.zip.sha256
+          ditto -x -k GameBridge-*.zip "$RUNNER_TEMP/candidate"
+          app="$RUNNER_TEMP/candidate/GameBridge Experimental.app"
+          codesign --verify --strict "$app"
+          python3 ../../Release/validate_artifact.py --experimental "$app"
+          check="$app/Contents/MacOS/gamebridge-check"
+          engine="$RUNNER_TEMP/Engine Test"
+          mkdir -p "$engine/runtimes"
+          mv "$PROVIDER" "$engine/runtimes/native-wine-fex-dxmt"
+          "$check" install-engine native-wine-fex-mullion "$engine" --execute --allow-experimental
+          provider="$engine/runtimes/native-wine-fex-mullion"
+          "$check" status "$engine" --provider-root "$provider"
+          echo "PROVIDER=$provider" >> "$GITHUB_ENV"
+          echo "CHECK=$check" >> "$GITHUB_ENV"
+      - name: Run 64-bit FEX and load Metal modules without games or Steam
+        run: |
+          python3 Tools/compatibility-lab.py --execute --allow-experimental --share-prefix \
+            --check "$CHECK" --provider "$PROVIDER" \
             --toolchain "$RUNNER_TEMP/mingw/bin" --output "$RUNNER_TEMP/guest" \
-            --case platform --passes 2
+            --case platform --case modules --passes 1
       - name: Show only synthetic diagnostic results
         if: always()
         run: |
@@ -112,3 +129,9 @@ jobs:
         run: |
           python3 Tools/compatibility-lab.py --build-only --toolchain "$RUNNER_TEMP/mingw/bin" \
             --output "$RUNNER_TEMP/graphics" || { cat "$RUNNER_TEMP/graphics/report.json"; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: experimental-arm64
+          path: GameBridge/dist/experimental/GameBridge-*.zip*
+          if-no-files-found: error
+          retention-days: 7

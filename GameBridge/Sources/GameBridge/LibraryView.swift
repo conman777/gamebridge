@@ -21,16 +21,21 @@ struct LibraryView: View {
                 Label("Safe preview — Steam and game launches are disabled.", systemImage: "lock.shield")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
             }
-            if model.usesAlphaEngine && !model.safeMode && !model.runtimeDetected && !model.runtimeInspecting && !model.busy {
+            if model.usesManagedEngine && !model.safeMode && (!model.runtimeDetected || model.engineInstallIssue != nil)
+                && !model.runtimeInspecting && !model.busy {
                 HStack(spacing: 16) {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text("Set up the experimental engine").font(.headline)
-                        Text("Download the GameBridge alpha from GitHub and verify its engine. Steam and games install separately.")
+                        Text(ExperimentalEngine.name(model.settings.providerID)).font(.headline)
+                        Text(model.engineInstallIssue ?? ExperimentalEngine.details(model.settings.providerID))
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text("Experimental. Steam and games install separately.").font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Install engine (516 MB)") { model.installRuntime() }
-                        .buttonStyle(PrimaryButtonStyle()).disabled(model.libraryRefreshing)
+                    Button("Choose engine") { model.selection = "Preferences" }.buttonStyle(SecondaryButtonStyle())
+                    if model.engineInstallIssue == nil {
+                        Button("Install engine") { model.installRuntime() }
+                            .buttonStyle(PrimaryButtonStyle()).disabled(model.libraryRefreshing)
+                    }
                 }.padding(18).background(Color.bridgePanel, in: RoundedRectangle(cornerRadius: 12))
             }
             if model.busy {

@@ -13,6 +13,32 @@ from package_app import app_manifest
 from release_common import ReleaseError, regular_files, sha256
 
 
+HOST_FILES = {'wine/bin/wineserver', *('wine/lib/wine/aarch64-unix/' + name
+              for name in ('ntdll.so', 'win32u.so', 'winemac.so', 'winevulkan.so'))}
+
+
+def validate_host(resources, inventory):
+    receipt = resources / 'WineHost' / 'host.json'
+    if sha256(receipt) != inventory['wineHost'].get('manifestSHA256'):
+        raise ReleaseError('Wine host receipt mismatch')
+    entries = json.loads(receipt.read_text())
+    if set(entries) != HOST_FILES:
+        raise ReleaseError('Unrecognized Wine host component list')
+    allowed = {'Contents/Resources/WineHost/host.json'}
+    for path, item in entries.items():
+        binary = receipt.parent / Path(path).name
+        info = binary.stat()
+        if (binary.is_symlink() or not binary.is_file() or not info.st_mode & 0o111 or
+                item.get('executable') is not True or info.st_size != item.get('bytes') or sha256(binary) != item.get('sha256')):
+            raise ReleaseError('Invalid Wine host file: ' + path)
+        header = binary.read_bytes()[:32]
+        if len(header) != 32 or struct.unpack_from('<II', header) != (0xfeedfacf, 0x0100000c):
+            raise ReleaseError('Wine host must be arm64: ' + path)
+        subprocess.run(['/usr/bin/codesign', '--verify', '--strict', binary], check=True)
+        allowed.add('Contents/Resources/WineHost/' + binary.name)
+    return allowed
+
+
 def validate(app, mode='release', manifest=None, *, experimental=False):
     app = Path(app).resolve(strict=True)
     files = regular_files(app)
@@ -36,6 +62,10 @@ def validate(app, mode='release', manifest=None, *, experimental=False):
     allowed = {'Contents/Info.plist', 'Contents/MacOS/GameBridge', 'Contents/MacOS/gamebridge-check',
                'Contents/Resources/GameBridge.icns', 'Contents/Resources/build-configuration.json',
                'Contents/Resources/distribution-inventory.json', 'Contents/Resources/THIRD-PARTY-NOTICES.md'}
+    if 'wineHost' in inventory:
+        if not experimental or mode != 'release':
+            raise ReleaseError('Wine host files require the opt-in experimental package')
+        allowed.update(validate_host(resources, inventory))
     for notice in inventory['noticeCopies']:
         name = notice['destination']
         if '/' in name or '\\' in name or name in ('', '.', '..'):

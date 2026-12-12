@@ -16,6 +16,8 @@ PROBE = "compatibility-probe.c"
 CASES = {
     "platform": ("x86_64", PROBE, "automatic", ["-DGB_PLATFORM", "-lwinmm"], "PASS platform"),
     "wow64": ("i686", PROBE, "automatic", ["-DGB_PLATFORM", "-lwinmm"], "PASS platform"),
+    "modules": ("x86_64", PROBE, "dx12", ["-DGB_METAL_MODULES"], "PASS metal modules 64"),
+    "modules-x86": ("i686", PROBE, "dx11", ["-DGB_METAL_MODULES"], "PASS metal modules 32"),
     "dx8": ("i686", PROBE, "automatic", ["-DGB_DX8", "-ld3d8"], "PASS dx8 adapter"),
     "dx9": ("i686", PROBE, "automatic", ["-DGB_DX9", "-ld3d9", "-luser32"], "PASS dx9 readback"),
     "dx9-x64": ("x86_64", PROBE, "automatic", ["-DGB_DX9", "-ld3d9", "-luser32"], "PASS dx9 readback"),
@@ -87,6 +89,8 @@ def run_case(name, opts, work, env, result):
         result["status"] = "built"
         return
     common = [program, work / "data", "--provider-root", opts.provider, "--renderer", renderer]
+    if opts.share_prefix:
+        common += ["--share-with", work / "lab-environment.exe"]
     result["phase"] = "inspect"
     preview = json.loads(invocation([opts.check, "inspect-exe", *common], work, env, 60))["compatibilityPlan"]
     result["backend"] = preview["backend"] or "Wine default"
@@ -95,7 +99,9 @@ def run_case(name, opts, work, env, result):
         raise ValueError(" ".join(preview["blockers"]))
     if preview["executable"]["architecture"] != ("x86" if arch == "i686" else "x64"):
         raise ValueError("The compiled guest architecture differs from the fixture target")
-    if name in ("dx10-x86", "dx11-x86") and not preview["backend"].endswith("-x86"):
+    if name in ("modules", "modules-x86") and not preview["backend"].startswith("mullion-"):
+        raise ValueError("This module probe requires a direct Metal engine")
+    if name in ("dx10-x86", "dx11-x86", "modules-x86") and not preview["backend"].endswith("-x86"):
         raise ValueError("The selected provider does not declare the 32-bit graphics backend")
     result["samples"] = []
     for index in range(opts.passes):
@@ -123,6 +129,8 @@ def main():
     mode.add_argument("--build-only", action="store_true")
     mode.add_argument("--execute", action="store_true")
     parser.add_argument("--toolchain", type=Path, help="LLVM-MinGW bin directory")
+    parser.add_argument("--share-prefix", action="store_true",
+                        help="Reuse one private Windows environment across the selected synthetic cases")
     parser.add_argument("--check", type=Path, help="Built gamebridge-check executable")
     parser.add_argument("--provider", type=Path, help="Verified provider directory")
     parser.add_argument("--output", type=Path, help="New, private directory for fixtures, prefixes and results")
@@ -165,8 +173,10 @@ def main():
         print(f"GameBridge lab · {name}", flush=True)
         try:
             run_case(name, opts, work, env, row)
+            print(name, row["status"], flush=True)
         except (OSError, RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
             row.update(status="failed", reason=str(error)[:1800])
+            print(name, row["reason"], file=sys.stderr, flush=True)
         except KeyboardInterrupt:
             row["status"] = "interrupted"
             save()

@@ -23,7 +23,16 @@ public enum GameRenderer: String, Codable, CaseIterable, Sendable {
         }
     }
     static func normalized(_ name: String) -> String {
-        name == "dxmt-d3d12-metal" ? GameRenderer.dx12.capability : name
+        // Catalog entries express a required API. Preserve the actual translator
+        // in the plan and report, even when multiple engines implement that API.
+        switch name {
+        case "dxmt-d3d12-metal", "mullion-d3d12-metal": return dx12.capability
+        case "mullion-d3d11-metal": return dx11.capability
+        case "mullion-d3d10-metal": return dx10.capability
+        case "mullion-d3d10-metal-x86": return dx10.capability + "-x86"
+        case "mullion-d3d11-metal-x86": return dx11.capability + "-x86"
+        default: return name
+        }
     }
     static func detected(in imports: [String]) -> [Self] {
         let names: [String: Self] = ["d3d8.dll": .dx8, "d3d9.dll": .dx9, "d3d10.dll": .dx10,
@@ -60,7 +69,7 @@ struct GameRule: Codable, Equatable, Sendable {
         "730": Self(renderer: .dx11, executables: ["cs2.exe"], workerThreads: 3,
                     keepAFP: true, defaultFPSLimit: 120),
         "2694490": Self(renderer: .dx12,
-            executables: ["PathOfExileSteam.exe", "PathOfExileSteam_x64.exe", "PathOfExile.exe", "PathOfExile_x64.exe"],
+            executables: ["PathOfExileSteam.exe", "PathOfExile_x64Steam.exe", "PathOfExileSteam_x64.exe", "PathOfExile.exe", "PathOfExile_x64.exe"],
             pipelineCache: true, maskGeometryShader: true)
     ]
 
@@ -114,6 +123,14 @@ struct GameRule: Codable, Equatable, Sendable {
 }
 
 extension EngineProviderManifest {
+    func graphicsIssue(for renderer: GameRenderer, on host: EngineHost) -> String? {
+        if relativeEnvironment["VK_DRIVER_FILES"]?.contains(where: { $0.hasSuffix("libkosmickrisp_icd.json") }) == true,
+           (Self.osParts(host.osVersion)?.first ?? 0) < 26, [GameRenderer.dx8, .dx9, .dx12, .vulkan].contains(renderer) {
+            return "This graphics route uses KosmicKrisp and requires Metal 4 on macOS 26 or newer."
+        }
+        return nil
+    }
+
     /// DXMT is a Wine builtin in WINEDLLPATH. DXVK is a native PE and must be
     /// present in system32 to be reachable through an app-specific native override.
     /// Derive the same layout for alpha packages which shipped both files already.
@@ -243,12 +260,18 @@ public struct GameCompatibilityPlan: Codable, Sendable {
         let image = found?.1
         let native = provider?.rosettaRequired == false
         let is32 = image?.architecture == .x86
+        let host = EngineHost.current
         var capabilities = Set((provider?.graphicsCapabilities ?? []).map(GameRenderer.normalized))
-        if is32 && native {
+        if is32 && (native || provider?.usesDirectMetal == true) {
             for renderer in [GameRenderer.dx8, .dx9, .dx10, .dx11] {
                 capabilities.remove(renderer.capability)
                 if capabilities.contains(renderer.capability + "-x86") { capabilities.insert(renderer.capability) }
             }
+        }
+        func usable(_ renderer: GameRenderer) -> Bool {
+            capabilities.contains(renderer.capability)
+                && !(is32 && (native || provider?.usesDirectMetal == true) && renderer == .dx12)
+                && provider?.graphicsIssue(for: renderer, on: host) == nil
         }
         let imported = GameRenderer.detected(in: image?.imports ?? [])
         let allowed = requirements.map(GameRenderer.normalized)
@@ -267,19 +290,19 @@ public struct GameCompatibilityPlan: Codable, Sendable {
             for api in imported where known.isEmpty || known.contains(api) { choices.append((api, "Executable imports")) }
             for api in known { choices.append((api, "Catalog")) }
             let candidates = choices.filter { $0.0 != .automatic }
-            if let match = candidates.first(where: { capabilities.contains($0.0.capability) }) ?? candidates.first {
+            if let match = candidates.first(where: { usable($0.0) }) ?? candidates.first {
                 (selected, reason) = match
+                if let first = candidates.first?.0, first != selected {
+                    warnings.append("The first graphics choice (\(first.label)) is unavailable here. Select \(selected.label) in the game too.")
+                }
             }
         }
         if let provider {
-            let host = EngineHost.current
-            if let minimum = EngineProviderManifest.osParts(provider.minOS),
-               let running = EngineProviderManifest.osParts(host.osVersion), running.lexicographicallyPrecedes(minimum) {
-                blockers.append("This engine requires macOS " + provider.minOS + " or newer.")
-            } else if provider.relativeEnvironment["VK_DRIVER_FILES"]?.contains(where: { $0.hasSuffix("libkosmickrisp_icd.json") }) == true,
-                      ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 26,
-                      [GameRenderer.dx8, .dx9, .dx12, .vulkan].contains(selected) {
-                blockers.append("This graphics route uses KosmicKrisp and requires Metal 4 on macOS 26 or newer.")
+            blockers += provider.compatibilityIssues(on: host)
+            if let issue = provider.graphicsIssue(for: selected, on: host) { blockers.append(issue) }
+            if provider.usesDirectMetal, selected == .dx12,
+               let os = EngineProviderManifest.osParts(host.osVersion), os.lexicographicallyPrecedes([26, 4, 0]) {
+                warnings.append("Mullion exposes DirectX 12 feature level 11_1 on this Mac. Games requiring 12_0 or higher need macOS 26.4 or later.")
             }
         } else { warnings.append("No valid engine manifest is selected. The graphics route is provisional.") }
         if image == nil { warnings.append("No entry point identified. Steam controls executable selection.") }
@@ -302,13 +325,22 @@ public struct GameCompatibilityPlan: Codable, Sendable {
             } else { blockers.append("The selected provider does not provision \(selected.label).") }
         }
         if is32 && native {
-            if provider?.registryEntries.contains(where: { $0.value == "libwow64fex.dll" }) != true {
+            if provider?.hasOriginalAlphaHost == true || provider?.id == ExperimentalEngine.metalID ||
+                provider?.id == ExperimentalEngine.compatID {
+                blockers.append("This 32-bit program needs low-address memory. Select Rosetta + Mullion in Preferences on macOS 15–27.")
+            } else if provider?.registryEntries.contains(where: { $0.value == "libwow64fex.dll" }) != true {
                 blockers.append("The selected ARM64 provider lacks the x86 translator.")
             }
             if selected != .automatic && selected != .vulkan && provider?.architecture == "arm64" {
                 warnings.append("32-bit rendering uses the provider’s separate WoW64 libraries.")
                 if selected == .dx12 { blockers.append("The bundled DX12 route requires a 64-bit executable.") }
             }
+        }
+        if is32 && provider?.usesDirectMetal == true && !native && selected == .dx12 {
+            blockers.append("DirectX 12 requires a 64-bit executable.")
+        }
+        if let image, [.arm64, .arm64ec].contains(image.architecture), provider?.architecture == "x86_64" {
+            blockers.append("This Windows ARM program needs an ARM64 Wine provider.")
         }
         var targets = rule.executables ?? []
         if let image, GameRule.validExecutable(image.name),
@@ -334,13 +366,16 @@ public struct GameCompatibilityPlan: Codable, Sendable {
         let version = provider.map { $0.id + "/" + $0.version } ?? "unmanaged"
         let tag = SHA256.hash(data: Data(version.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
         var backend = provider != nil && capabilities.contains(selected.capability) ? selected.capability : ""
-        if is32 && native && !backend.isEmpty {
+        if is32 && (native || provider?.usesDirectMetal == true) && !backend.isEmpty {
             switch selected {
             case .dx8, .dx9, .dx10, .dx11: backend += "-x86"
             case .dx12: backend = ""
             default: break
             }
         }
+        if !backend.isEmpty, let direct = provider?.graphicsCapabilities.first(where: {
+            $0.hasPrefix("mullion-") && GameRenderer.normalized($0) == backend
+        }) { backend = direct }
         return Self(executable: image, renderer: selected, selection: reason, backend: backend,
             arguments: args, missingLibraries: missing, steamInstallScript: script != nil, warnings: warnings,
             blockers: blockers, cacheKey: "\(key)/\(tag)/\(selected.rawValue)", gameKey: standaloneProgram ? storeKey : key,

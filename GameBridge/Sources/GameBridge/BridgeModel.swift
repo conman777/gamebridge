@@ -6,8 +6,11 @@ import GameBridgeCore
 @MainActor final class BridgeModel: ObservableObject {
     static let experimentalBuild = Bundle.main.bundleIdentifier == "org.gamebridge.GameBridge.experimental"
     static let appName = experimentalBuild ? "GameBridge Experimental" : "GameBridge"
-    var usesAlphaEngine: Bool {
-        Self.experimentalBuild && settings.providerID == ExperimentalEngine.id && settings.runtimeRootPath == nil
+    var usesManagedEngine: Bool {
+        Self.experimentalBuild && ExperimentalEngine.choices.contains(settings.providerID) && settings.runtimeRootPath == nil
+    }
+    var engineInstallIssue: String? {
+        usesManagedEngine ? ExperimentalEngine.installationIssue(settings.providerID) : nil
     }
     @Published var selection = "Library"
     @Published var selectedID = ""
@@ -116,7 +119,7 @@ import GameBridgeCore
         if !demoMode, loadedSettings.runtimeRootPath == nil,
            loadedSettings.providerID == "wine-staging-11.17",
            Self.experimentalBuild || Self.bundledProviderRoot(id: ExperimentalEngine.id) != nil {
-            loadedSettings.providerID = ExperimentalEngine.id
+            loadedSettings.providerID = Self.experimentalBuild ? ExperimentalEngine.recommended(on: .current) : ExperimentalEngine.id
             loadedSettings.allowExperimentalProviders = true
         }
         loadedSettings.safeMode = safeMode
@@ -209,7 +212,9 @@ import GameBridgeCore
     var readinessSummary: String {
         if safeMode { return "Safe preview · launches disabled" }
         if runtimeInspecting { return "Checking engine…" }
+        if let issue = engineInstallIssue { return issue }
         if !runtimeDetected { return "Runtime needs setup" }
+        if !readiness { return runtimeIssues.first ?? "Check the selected engine in Settings" }
         if !programs.isEmpty && readiness && (!steamInstalled || games.isEmpty) { return "Windows engine ready" }
         if !steamInstalled { return "Install Steam or open a program" }
         if !prefixReady { return "Steam needs setup" }
@@ -217,6 +222,11 @@ import GameBridgeCore
         return "Ready to play"
     }
     func effectiveCompatibility(_ game: GameProfile) -> GameCompatibility {
+        if usesManagedEngine && settings.providerID != ExperimentalEngine.id,
+           game.compatibility.status != .unsupported,
+           GameCatalog.entry(steamID: game.id)?.profile.compatibility.status == .verified {
+            return .untested
+        }
         if game.compatibility.status == .untested,
            let catalog = GameCatalog.entry(steamID: game.id)?.profile.compatibility,
            catalog.status != .untested {
@@ -506,7 +516,8 @@ import GameBridgeCore
             problem = "Resolve active launchers in Activity before replacing runtime files."; return
         }
         guard !demoMode else { record("Runtime setup is disabled in safe preview.", severity: .warning); return }
-        if usesAlphaEngine && (safeMode || repair || runtimeDetected || runtimeInspecting) {
+        if let issue = engineInstallIssue { problem = issue; return }
+        if usesManagedEngine && (safeMode || repair || runtimeDetected || runtimeInspecting) {
             problem = "This download only installs a missing engine outside safe mode."
             return
         }
@@ -516,8 +527,8 @@ import GameBridgeCore
             let progress: @Sendable (RuntimeInstallProgress) -> Void = { [weak self] update in
                 Task { @MainActor [weak self] in self?.updateProgress(update, generation: generation) }
             }
-            if self.usesAlphaEngine {
-                self.runtimeVersion = try await ExperimentalEngine.install(in: self.dataRoot, progress: progress)
+            if self.usesManagedEngine {
+                self.runtimeVersion = try await ExperimentalEngine.install(in: self.dataRoot, providerID: self.settings.providerID, progress: progress)
             } else {
                 self.runtimeVersion = try await (repair ? activeService.repairRuntime(progress: progress) : activeService.installRuntime(progress: progress))
             }

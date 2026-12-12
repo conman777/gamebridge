@@ -212,7 +212,8 @@ public struct CommandPlan {
             env["MESA_SHADER_CACHE_DIR"] = mesaCache.path
             env["VKD3D_SHADER_CACHE_PATH"] = vkd3dCache.path
         }
-        if let manifest = paths.providerManifest {
+        let provider = paths.providerManifest
+        if let manifest = provider {
             for (key, value) in manifest.environment {
                 env[key] = key == "WINEDLLOVERRIDES" ? mergeDLLOverrides(env[key] ?? "", with: value) : value
             }
@@ -246,10 +247,17 @@ public struct CommandPlan {
         if arguments.first == "wineboot" {
             env["WINEDLLOVERRIDES"] = mergeDLLOverrides(env["WINEDLLOVERRIDES"] ?? "", with: "mscoree,mshtml=")
         }
-        for key in vulkanEnvironmentKeys {
-            if let value = ProcessInfo.processInfo.environment[key] { env[key] = value }
+        if provider?.usesDirectMetal == true {
+            // This provider supplies Wine builtins. A DXVK override or a DXMT
+            // telemetry path would misrepresent which implementation ran.
+            for key in Array(env.keys) where key.hasPrefix("DXMT_") || key.hasPrefix("MESA_")
+                || key.hasPrefix("VKD3D_") || key.hasPrefix("MVK_") { env.removeValue(forKey: key) }
+        } else {
+            for key in vulkanEnvironmentKeys {
+                if let value = ProcessInfo.processInfo.environment[key] { env[key] = value }
+            }
+            metalFX?.apply(to: &env)
         }
-        metalFX?.apply(to: &env)
         return CommandPlan(executable: paths.wine, arguments: arguments, environment: env, activity: .runtime)
     }
     private static func mergeDLLOverrides(_ base: String, with provider: String) -> String {
@@ -311,7 +319,7 @@ public struct CommandPlan {
             env["FEX_X87REDUCEDPRECISION"] = "0"
             env.removeValue(forKey: "FEX_HOSTFEATURES")
         }
-        if let log, profile.recordFrames, !plan.backend.isEmpty, [GameRenderer.dx10, .dx11].contains(plan.renderer) {
+        if let log, profile.recordFrames, plan.backend.hasPrefix("dxmt-"), [GameRenderer.dx10, .dx11].contains(plan.renderer) {
             env["DXMT_FRAME_TELEMETRY_PATH"] = log.appendingPathExtension("csv").path
         }
         return CommandPlan(executable: command.executable, arguments: args, environment: env, activity: .game)
@@ -323,6 +331,10 @@ public struct CommandPlan {
         var env = base.environment
         if plan.rule.keepAFP == true && env["FEX_HOSTFEATURES"] == "disableafp" {
             env.removeValue(forKey: "FEX_HOSTFEATURES")
+        }
+        if paths.providerManifest?.usesDirectMetal == true {
+            return CommandPlan(executable: base.executable, arguments: arguments, environment: env,
+                               activity: .game, workingDirectory: directory)
         }
         if plan.rule.maskGeometryShader == true && env["WINE_VULKAN_MASK_UNSUPPORTED_GEOMETRY_SHADER"] == nil {
             env["WINE_VULKAN_MASK_UNSUPPORTED_GEOMETRY_SHADER"] = "1"

@@ -1,24 +1,68 @@
-"""Create an opt-in ad-hoc launcher from a clean release build. Never run the app."""
+"""Package the opt-in app and the complete source inputs for its Wine host."""
+import argparse
+import importlib.util
 import json
 from pathlib import Path
 import plistlib
 import shutil
 import subprocess
 import tempfile
+import zipfile
 
-from release_common import sha256
+from release_common import ReleaseError, sha256
 from validate_artifact import validate
+
+PROJECT = Path(__file__).resolve().parents[1]
+ENGINE = PROJECT / 'EnginePrototype/wine-fex'
+SPEC = importlib.util.spec_from_file_location('host_builder', ENGINE / 'build-compat-host.py')
+builder = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(builder)
+
+
+def include_source(archive, source):
+    builder.require_digest(source, builder.ARCHIVE_SHA)
+    inputs = [ENGINE / 'build-compat-host.py', ENGINE / 'prepare-native-provider.py',
+              ENGINE / 'patches/wine-alpha-host.json'] + [
+                  ENGINE / 'patches' / (name + '.patch') for name, _ in builder.SERIES]
+    with zipfile.ZipFile(archive, 'a', compression=zipfile.ZIP_DEFLATED) as bundle:
+        bundle.write(source, 'Wine-source/wine.tar.gz', compress_type=zipfile.ZIP_STORED)
+        for item in inputs:
+            bundle.write(item, 'Wine-source/EnginePrototype/wine-fex/' + item.relative_to(ENGINE).as_posix())
+        bundle.writestr('Wine-source/README.txt', f"""GameBridge Experimental 0.3.1 build 5
+
+This folder contains Wine {builder.WINE}, its license, all GameBridge
+patches used for the five macOS host files, their build script, and checksums.
+The original compressed Wine source has SHA-256 {builder.ARCHIVE_SHA}.
+Unpack wine.tar.gz to read LICENSE, COPYING.LIB and AUTHORS.
+Only the five host components are in this application. Steam, games,
+Mullion and the original alpha engine are not included.
+
+To rebuild from this folder on Apple silicon with Xcode, Homebrew bison
+and freetype, and llvm-mingw 20261202 extracted in ./mingw, run
+
+python3 EnginePrototype/wine-fex/build-compat-host.py --archive wine.tar.gz --mingw mingw/bin --bison "$(brew --prefix bison)/bin" --freetype "$(brew --prefix freetype)" --output rebuilt
+
+Choose a new output path with no spaces. The script checks the input
+identities, builds the five files and writes rebuilt/host and rebuilt/host.json.
+For a modified build, adjust source pins and patches to match your changes.
+""")
+    with zipfile.ZipFile(archive) as bundle:
+        if bundle.testzip() is not None:
+            raise ReleaseError('Experimental archive failed its CRC check')
 
 
 def main():
-    project = Path(__file__).resolve().parents[1]
-    release = project / 'dist/release'
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--host-build', type=Path, required=True)
+    parser.add_argument('--wine-archive', type=Path, required=True)
+    args = parser.parse_args()
+    release = PROJECT / 'dist/release'
     source = release / 'GameBridge.app'
     validate(source, manifest=release / 'GameBridge.manifest.json')
-    output = project / 'dist/experimental'
+    output = PROJECT / 'dist/experimental'
     output.mkdir(parents=True, exist_ok=True)
     name = 'GameBridge Experimental'
-    archive = output / 'GameBridge-0.3.1-experimental.1-arm64.zip'
+    archive = output / 'GameBridge-0.3.1-experimental.2-arm64.zip'
     with tempfile.TemporaryDirectory(dir=output) as stage:
         app = Path(stage) / (name + '.app')
         shutil.copytree(source, app)
@@ -26,15 +70,26 @@ def main():
         info = plistlib.loads(plist.read_bytes())
         info.update(CFBundleIdentifier='org.gamebridge.GameBridge.experimental',
                     CFBundleName=name, CFBundleDisplayName=name,
-                    CFBundleShortVersionString='0.3.1', CFBundleVersion='4')
+                    CFBundleShortVersionString='0.3.1', CFBundleVersion='5')
         plist.write_bytes(plistlib.dumps(info))
         resources = app / 'Contents/Resources'
+        host = resources / 'WineHost'
+        shutil.copytree(args.host_build / 'host', host, symlinks=True)
+        shutil.copyfile(args.host_build / 'host.json', host / 'host.json')
         notices = resources / 'THIRD-PARTY-NOTICES.md'
-        license_text = (project.parent / 'LICENSE').read_text()
-        notices.write_text('# GameBridge Experimental\n\n' + license_text + '\n\n' + notices.read_text())
+        license_text = (PROJECT.parent / 'LICENSE').read_text()
+        wine_license = '\n\n'.join((args.host_build / 'wine' / file).read_text() for file in ('LICENSE', 'COPYING.LIB'))
+        notices.write_text('# GameBridge Experimental\n\n' + license_text +
+                           '\n\n## Modified Wine 11.18 host files\n\n' +
+                           'Built from Wine ' + builder.WINE + ' with GameBridge patches. '
+                           'The complete source inputs and build instructions accompany this app in Wine-source.\n\n' +
+                           wine_license + '\n\n' + notices.read_text())
         inventory = resources / 'distribution-inventory.json'
         data = json.loads(inventory.read_text())
         data['application'].update(name=name, license='MIT', licenseDecision='See THIRD-PARTY-NOTICES.md')
+        data['wineHost'] = dict(revision=builder.WINE, manifestSHA256=sha256(host / 'host.json'),
+                                sourceSHA256=builder.ARCHIVE_SHA, license='LGPL-2.1-or-later',
+                                source='Wine-source', completeRuntime=False)
         inventory.write_text(json.dumps(data, indent=2) + '\n')
         subprocess.run(['codesign', '--force', '--timestamp=none', '--sign', '-', app], check=True)
         validate(app, experimental=True)
@@ -42,6 +97,7 @@ def main():
             subprocess.run(['codesign', '--verify', '--strict', item], check=True)
         candidate = Path(stage) / archive.name
         subprocess.run(['ditto', '-c', '-k', '--keepParent', '--norsrc', app, candidate], check=True)
+        include_source(candidate, args.wine_archive)
         candidate.replace(archive)
     archive.with_suffix('.zip.sha256').write_text(f'{sha256(archive)}  {archive.name}\n')
 

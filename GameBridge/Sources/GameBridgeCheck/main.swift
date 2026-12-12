@@ -12,6 +12,7 @@ import GameBridgeCore
       gamebridge-check run-exe <program.exe> <data-directory> --provider-root PATH --execute [--renderer dx11] [--share-with setup.exe]
       gamebridge-check telemetry <frames.csv>
       gamebridge-check update-plan <signed-update.json> <public-key-base64.txt>
+      gamebridge-check install-engine <provider-id> <data-directory> --execute --allow-experimental
       gamebridge-check install-provider <signed-update.json> <public-key-base64.txt> <data-directory> --execute
       gamebridge-check <install-runtime|prepare|install-steam|install-steam-silent|open-steam|play-cs2> <data-directory> --execute
       gamebridge-check network
@@ -78,6 +79,18 @@ import GameBridgeCore
         guard !reportOnly || (!execute && !install && ["plan", "inspect-exe"].contains(command)),
               folder == nil || ["plan", "inspect-exe"].contains(command),
               (shareWith == nil && requestedRenderer == nil) || ["inspect-exe", "run-exe"].contains(command) else { throw BridgeError(usage) }
+        if command == "install-engine" {
+            guard args.count == 2, experimental, execute, !install, prefix == nil, providerRoot == nil,
+                  ExperimentalEngine.choices.contains(args[0]) else { throw BridgeError(usage) }
+            try RuntimePolicy(safeMode: false, allowExperimentalProviders: experimental).requireExecutionPermission()
+            let root = URL(fileURLWithPath: args[1]).standardizedFileURL
+            let lock = try DataRootLock(root: root)
+            defer { withExtendedLifetime(lock) {} }
+            try requireNoUnresolvedSessions(BridgePaths(root: root))
+            let version = try await ExperimentalEngine.install(in: root, providerID: args[0]) { _ in }
+            try printJSON(["provider": args[0], "version": version, "gameplayVerified": false])
+            return
+        }
         if command == "telemetry" {
             guard args.count == 1 else { throw BridgeError(usage) }
             let report = try FrameTelemetryReport.parse(fileAt: URL(fileURLWithPath: args[0]))
@@ -183,6 +196,8 @@ import GameBridgeCore
             let inspection = service.runtimeInspection()
             try printJSON(["passive": true, "provider": inspection.manifest?.id ?? "unmanaged",
                            "runtimeState": inspection.state.rawValue, "issues": inspection.issues,
+                           "minimumOS": inspection.manifest?.effectiveMinimumOS ?? "unknown",
+                           "graphics": inspection.manifest?.graphicsCapabilities ?? [],
                            "integrityChecked": inspection.state == .ready, "gameplayVerified": false, "executionEnabled": false,
                            "prefixMarkerPresent": paths.prefixReady, "steamExecutablePresent": paths.steamInstalled])
         case "library":

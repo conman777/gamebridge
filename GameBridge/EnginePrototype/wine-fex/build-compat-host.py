@@ -55,10 +55,11 @@ def build(args):
     if dest.exists() or any(c.isspace() for c in str(dest)):
         raise ValueError('Choose a new output folder without spaces')
     require_digest(args.archive, ARCHIVE_SHA)
-    require_digest(args.provider / 'provider.json', MANIFEST_SHA)
-    args.provider = args.provider.resolve()
-    if dest.is_relative_to(args.provider):
-        raise ValueError('Choose an output outside the base provider')
+    if args.provider:
+        require_digest(args.provider / 'provider.json', MANIFEST_SHA)
+        args.provider = args.provider.resolve()
+        if dest.is_relative_to(args.provider):
+            raise ValueError('Choose an output outside the base provider')
     src, obj = dest / 'wine', dest / 'build'
     src.mkdir(parents=True)
     obj.mkdir()
@@ -130,7 +131,8 @@ def build(args):
         run('/usr/bin/codesign', '--verify', '--strict', binary)
         items[path] = {'sha256': digest(binary), 'bytes': binary.stat().st_size, 'executable': True}
     (dest / 'host.json').write_text(json.dumps(items, sort_keys=True, indent=2) + '\n')
-    prepare_provider(args.provider, output, items, dest / 'provider')
+    if args.provider:
+        prepare_provider(args.provider, output, items, dest / 'provider')
 
 
 def prepare_provider(base, host, items, target):
@@ -166,6 +168,7 @@ def prepare_provider(base, host, items, target):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    for arg in ('archive', 'provider', 'mingw', 'bison', 'freetype', 'output'):
+    parser.add_argument('--provider', type=Path, help='Also stage the baseline alpha engine for comparison')
+    for arg in ('archive', 'mingw', 'bison', 'freetype', 'output'):
         parser.add_argument('--' + arg, type=Path, required=True)
     build(parser.parse_args())
