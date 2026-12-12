@@ -52,34 +52,54 @@ env.update(WINEPREFIX=str(prefix), PATH='/usr/bin:/bin:/usr/sbin:/sbin', WINEDEB
            FEX_HOSTFEATURES='disableafp', FEX_VECTORTSOENABLED='0', FEX_MEMCPYSETTSOENABLED='0',
            FEX_HALFBARRIERTSOENABLED='1', FEX_X87REDUCEDPRECISION='1')
 # Keep the shipped test unchanged. A pass still needs all four signatures.
-settings = {
-  'reference': '',
-  'hazards': 'info->options = (info->options & ~MTLResourceHazardTrackingModeMask) | MTLResourceHazardTrackingModeTracked;',
-  'cpu-cache': 'info->options &= ~MTLResourceCPUCacheModeMask;',
-  'managed': '''if (!(info->options & MTLResourceStorageModeMask) && !info->memory.ptr)
-                    info->options |= MTLResourceStorageModeManaged;''',
-  'residency': '',
-  'vertex': '',
-}
-for mode, change in settings.items():
+
+# Instrument the fixture's vertex constant table. It has exactly one float4
+# binding and a single table entry. These copies only apply to that fixture.
+for index, mode in enumerate(('inspect', 'bytes', 'copy-constant', 'snapshot-table', 'bind-copy', 'managed-constant')):
     print('VARIANT', mode, flush=True)
-    candidate = code.replace('id<MTLBuffer> buffer;', 'id<MTLBuffer> buffer;\n  ' + change, 1)
+    candidate = '#define MODE ' + str(index) + '\n' + code
     candidate = candidate.replace('struct unixcall_mtldevice_newbuffer *params = obj;',
         'static int printed; if (!printed++) fprintf(stderr, "TEST_DRIVER ' + mode + '\\n");\n  struct unixcall_mtldevice_newbuffer *params = obj;', 1)
+    start = '    switch ((enum WMTRenderCommandType)next->type) {'
+    candidate = candidate.replace(start, '''    static _Thread_local id<MTLBuffer> table, data;
+''' + start)
+    bind = '      [encoder setVertexBuffer:(id<MTLBuffer>)body->buffer offset:body->offset atIndex:body->index];'
+    candidate = candidate.replace(bind, '''      if (body->index == 29) table = (id<MTLBuffer>)body->buffer;
+''' + bind)
     marker = '      [encoder useResource:(id<MTLResource>)body->resource\n'
-    if mode == 'managed':
-        candidate = candidate.replace(marker, '''      if ([(id)body->resource conformsToProtocol:@protocol(MTLBuffer)]) {
-        id<MTLBuffer> b = (id<MTLBuffer>)body->resource;
-        if (b.storageMode == MTLStorageModeManaged && (body->usage & MTLResourceUsageRead))
-          [b didModifyRange:NSMakeRange(0,b.length)];
+    candidate = candidate.replace(marker, r'''      if ([(id)body->resource respondsToSelector:@selector(contents)] && (body->stages & MTLRenderStageVertex)) {
+        data = (id<MTLBuffer>)body->resource;
+        fprintf(stderr, "DATA length=%lu mode=%lu read=%d\n", data.length, data.storageMode, (int)body->usage);
       }
 ''' + marker)
-    if mode == 'residency':
-        candidate = candidate.replace(marker, '      [encoder useResource:(id<MTLResource>)body->resource usage:MTLResourceUsageRead | MTLResourceUsageWrite];\n'+marker)
-    if mode == 'vertex':
-        candidate = candidate.replace(marker, '''      if ([(id)body->resource conformsToProtocol:@protocol(MTLBuffer)] && (body->stages & MTLRenderStageVertex))
-        [encoder setVertexBuffer:(id<MTLBuffer>)body->resource offset:0 atIndex:28];
-''' + marker)
+    offset = '      [encoder setVertexBufferOffset:body->offset atIndex:body->index];'
+    candidate = candidate.replace(offset, r'''      if (body->index == 29 && table && table.contents && body->offset+8 <= table.length) {
+        uint64_t address = *(uint64_t *)((char *)table.contents + body->offset);
+        BOOL matched = data && data.contents && address >= data.gpuAddress &&
+                       address-data.gpuAddress+16 <= data.length;
+        void *cpu = matched ? (char *)data.contents + (address-data.gpuAddress) : NULL;
+        fprintf(stderr, "TABLE %lu matched=%d offset=%llu clock=%.2f\n", (unsigned long)body->offset,
+                matched, matched ? address-data.gpuAddress : 0ull, matched ? *(float *)cpu : -1.0f);
+        if (MODE != 0 && matched) {
+          id<MTLBuffer> fresh = nil;
+          if (MODE == 2 || MODE == 4 || MODE == 5) {
+            fresh = [encoder.device newBufferWithBytes:cpu length:16
+                  options:MODE == 5 ? MTLResourceStorageModeManaged : MTLResourceStorageModeShared];
+            [encoder useResource:fresh usage:MTLResourceUsageRead stages:MTLRenderStageVertex];
+            address = fresh.gpuAddress;
+          }
+          if (MODE == 3 || MODE == 4) {
+            id<MTLBuffer> temp = [encoder.device newBufferWithBytes:&address length:8 options:MTLResourceStorageModeShared];
+            [encoder setVertexBuffer:temp offset:0 atIndex:29];
+            [temp release];
+          } else {
+            [encoder setVertexBytes:&address length:8 atIndex:29];
+          }
+          [fresh release];
+          break;
+        }
+      }
+''' + offset)
     file = original.with_name('research.m')
     file.write_text(candidate)
     opts = ['clang', '-O2', '-fblocks', '-fno-objc-arc', '-DNDEBUG', '-arch', 'arm64', '-dynamiclib',
@@ -94,7 +114,7 @@ for mode, change in settings.items():
                     '-change', '@loader_path/ntdll.so', '@loader_path/../../wine/lib/wine/aarch64-unix/ntdll.so',
                     binary], check=True)
     subprocess.run(['codesign', '--force', '--sign', '-', '--timestamp=none', binary], check=True)
-    if mode == 'reference':
+    if mode == 'inspect':
         subprocess.run(['otool', '-L', binary], check=True)
     try:
         proc = subprocess.run([env['WINELOADER'], fixtures/'present11.exe'], env=env, cwd=scratch,
@@ -103,7 +123,7 @@ for mode, change in settings.items():
         print('Timeout', flush=True)
         continue
     text = proc.stdout.decode(errors='replace')
-    print(text[-1800:], flush=True)
+    print(text[-3100:], flush=True)
     if 'TEST_DRIVER '+mode not in text:
         sys.exit('The test did not load the new library')
     if proc.returncode == 0 and 'PASS present dx11 bits=64 frames=4' in text:
